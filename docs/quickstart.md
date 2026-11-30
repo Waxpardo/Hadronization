@@ -94,7 +94,14 @@ inspect the attempt logs and use `sample status` before deciding how to
 recover. A failed or interrupted source retains its reserved identity.
 Supply `--pythia-prefix` to point a local run at an existing PYTHIA installation.
 
-The independent workflow currently reaches raw validation. The downstream
-analysis and reduction commands still use the historical source-block
+Use `sample run --sample /path/to/sample --stage analyze`, then the same
+command with `--stage query` and `--stage merge`. Analysis groups inputs by
+estimated bytes. Query and merge retain the ten tune-local event groups
+independently of file layout. Keep the exact query shards and receipts with
+the merged files. Merged sparse histograms support inspection and projections
+inside the retained axes.
+
+Independent sample reduction and automatic packaging are still under
+development. The published numerical commands use the historical source-block
 contract. The 250,000-event plan defines job targets. Measured CPU, disk and
 runtime budgets for those jobs are a separate qualification.

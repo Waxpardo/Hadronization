@@ -117,11 +117,8 @@ def merge(index_path, expected_sha256, output):
                             if merged is None:
                                 merged = [_empty_like(hist, _component_name(family, block, 0))
                                           for block in range(1, index["block_count"] + 1)]
-                            counts = native.Entries(source, family,
-                                [m["tune_ordinal"] for m in shard["members"]],
-                                [m["block"] for m in shard["members"]], ordinal, index["block_count"],
-                                "associate_status" in layout["sparse"]["pairs"],
-                                "trigger_selection" in layout["sparse"]["triggers"])
+                            counts = c.member_entry_counts(native, source, family, shard["members"],
+                                                           ordinal, index["block_count"], layout)
                             if any(count > c.MAX_COMPONENT_FILLS for count in counts):
                                 raise ValueError("single source exceeds sparse component fill bound")
                             if any(old + count > c.MAX_COMPONENT_FILLS
@@ -130,7 +127,7 @@ def merge(index_path, expected_sha256, output):
                                     flush(block)
                             native.Accumulate(hist, merged, ordinal)
                             for block, count in enumerate(counts, 1):
-                                if any(m["tune_ordinal"] == ordinal and m["block"] == block
+                                if any(m["tune_ordinal"] == ordinal and block in c.member_blocks(m)
                                        for m in shard["members"]):
                                     entries[block-1] += int(count)
                                     sources[block-1].append(shard["ordinal"])

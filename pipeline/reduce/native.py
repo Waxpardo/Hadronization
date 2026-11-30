@@ -108,7 +108,8 @@ class NativeCollection:
                 events=proof['events'],candidate_pairs=proof['candidate_pairs']))
         self.ordinal_to_tune = {ordinal: tune for tune, ordinal in
                                 self.index['tune_ordinals'].items()}
-        self.membership = {(m['tune'], m['block']) for m in self.index['sources']}
+        self.membership = {(m['tune'], block) for m in self.index['sources']
+                           for block in (range(1, 11) if 'ordinal_start' in m else (m['block'],))}
 
     def source_lineage(self, requested_tunes=None):
         """Bind A's checked native parent lineage to this exact collection.
@@ -682,8 +683,12 @@ def collect_t1(source, selected_tunes, boundary_axes=None, *, row_upper_bounds=F
                     for token in (member['tune'],):
                         if not token or any(char.isspace() for char in token):
                             raise ValueError('support tune token differs')
-                    stream.write('MEMBER\t{}\t{}\t{}\t{}\n'.format(
-                        local, member['tune'], member['block'], member['events']))
+                    fields = [local, member['tune'], member['block'], member['events']]
+                    if 'ordinal_start' in member:
+                        stream.write('ORDINAL_MEMBER\t' + '\t'.join(
+                            map(str, [*fields, member['ordinal_start']])) + '\n')
+                    else:
+                        stream.write('MEMBER\t{}\t{}\t{}\t{}\n'.format(*fields))
         field = 'eta1' if event_activity_field == 'a15_eta1' else 'eta4'
         command = [str(binary), str(mapping), field, str(output)]
         if verify_pairs:
@@ -859,9 +864,18 @@ def collect_t1(source, selected_tunes, boundary_axes=None, *, row_upper_bounds=F
             for profile in profiles}
         if scanned_profiles != expected_profiles:
             raise ValueError('compiled exact profile oracle definitions differ')
-        expected = {(m['tune'], m['block']) for shard in included
-                    for m in shard['members'] if m['tune'] in selected_tunes}
-        if expected != {key for key in moments if key[0] in selected_tunes}:
+        expected = {}
+        for shard in included:
+            for member in shard['members']:
+                if member['tune'] not in selected_tunes:
+                    continue
+                counts = (enumerate(member['block_counts'], 1) if 'block_counts' in member
+                          else ((member['block'], member['events']),))
+                for block, count in counts:
+                    key = (member['tune'], block)
+                    expected[key] = expected.get(key, 0) + count
+        if expected != {key: moment.events for key, moment in moments.items()
+                        if key[0] in selected_tunes}:
             raise ValueError('compiled exact-support tune/block exposure differs')
         if verify_pairs:
             if (set(pair_proofs) != set(moments) or

@@ -23,7 +23,12 @@ using Key = std::pair<std::string, unsigned>;
 using HeavyKey = std::tuple<std::string, unsigned, int>;
 using OriginKey = std::tuple<std::string, unsigned, int, int, int>;
 using ClosureKey = std::tuple<std::string, unsigned, int, int, int>;
-struct Member {std::string tune; unsigned block; std::uint64_t events;};
+struct Member {
+  std::string tune;
+  unsigned block;
+  std::uint64_t events;
+  std::int64_t ordinalStart = -1;
+};
 struct Shard {std::string path; std::map<unsigned, Member> members;
   std::map<int,std::set<int>> associates;};
 struct Profile {std::string id; double trigger_min,associate_min;};
@@ -95,11 +100,16 @@ InputsResult Inputs(const std::string& path){
         throw std::runtime_error("support profile differs");
       result.profiles.push_back({id,trigger,associate});
     }
-    else if(tag=="MEMBER"){
+    else if(tag=="MEMBER" || tag=="ORDINAL_MEMBER"){
       if(shards.empty())throw std::runtime_error("support member precedes shard");
       unsigned local,block;std::string tune;std::uint64_t events;in>>local>>tune>>block>>events;
-      if(!in||tune.empty()||block==0||events==0||!shards.back().members.emplace(
-         local,Member{tune,block,events}).second)throw std::runtime_error("repeated/invalid support source");
+      std::int64_t start = -1;
+      const bool ordinal = tag == "ORDINAL_MEMBER";
+      if (ordinal) in >> start;
+      if(!in || tune.empty() || (block == 0) != ordinal || events == 0 ||
+         (ordinal && (start < 0 || start >= 1000000000 || events > 1000000000ULL - start)) ||
+         !shards.back().members.emplace(local,Member{tune,block,events,start}).second)
+        throw std::runtime_error("repeated/invalid support source");
     } else if(tag=="ASSOCIATE"){
       int sector,pdg;in>>sector>>pdg;
       if(shards.empty()||!in||(sector!=4&&sector!=5)||pdg==0||
@@ -147,6 +157,31 @@ void Scan(const std::vector<Shard>& shards,bool eta1,const std::string& output,
       seen[rr.source_id]=true;intervals.push_back({rr.first_id,rr.first_id+rr.count,rr.source_id,0});
     }
     if(seen.size()!=shard.members.size())throw std::runtime_error("support source range missing");
+    if (std::any_of(shard.members.begin(), shard.members.end(),
+                    [](const auto& item){ return item.second.ordinalStart >= 0; })) {
+      TTree* assignments = Tree(file, "source_blocks");
+      UInt_t sourceId{}, assignmentId{}, block{};
+      Bind(assignments, "source_id", "UInt_t", &sourceId);
+      Bind(assignments, "assignment_id", "UInt_t", &assignmentId);
+      Bind(assignments, "block", "UInt_t", &block);
+      if (assignments->GetEntries() != static_cast<Long64_t>(shard.members.size()))
+        throw std::runtime_error("support event-assignment cardinality differs");
+      for (Long64_t i = 0; i < assignments->GetEntries(); ++i) {
+        if (assignments->GetEntry(i) <= 0 || sourceId != static_cast<UInt_t>(i))
+          throw std::runtime_error("support event-assignment order differs");
+        const auto& member = shard.members.at(sourceId);
+        if (member.ordinalStart < 0 || block != 0 ||
+            assignmentId != static_cast<UInt_t>(member.ordinalStart + 1))
+          throw std::runtime_error("support event assignment differs from pinned member");
+        for (unsigned group = 1; group <= 10; ++group) {
+          const Key key{member.tune, group};
+          moments.try_emplace(key);
+          diagnostics.try_emplace(key);
+          if (verifyPairs) pairProofs.try_emplace(key);
+        }
+      }
+      assignments->ResetBranchAddresses();
+    }
     std::sort(intervals.begin(),intervals.end(),[](auto& a,auto& b){return a.first<b.first;});
     for(std::size_t i=1;i<intervals.size();++i)if(intervals[i-1].end>intervals[i].first)
       throw std::runtime_error("support source ranges overlap");
@@ -219,8 +254,16 @@ void Scan(const std::vector<Shard>& shards,bool eta1,const std::string& output,
       while(range_at<intervals.size()&&ev.event_id>=intervals[range_at].end)++range_at;
       if(range_at==intervals.size()||ev.event_id<intervals[range_at].first)
         throw std::runtime_error("support event lacks source range");
-      auto& range=intervals[range_at];++range.observed;
-      const auto& member=shard.members.at(range.local);Key key{member.tune,member.block};
+      auto& range=intervals[range_at];
+      const auto& source=shard.members.at(range.local);
+      const bool ordinal = source.ordinalStart >= 0;
+      if (ordinal && (ev.weight != 1.0 || ev.event_id != range.first + range.observed))
+        throw std::runtime_error("support event weight or exact ordinal differs");
+      const struct { const std::string& tune; unsigned block; } member{
+        source.tune, ordinal ? 1U + static_cast<unsigned>(
+            (source.ordinalStart + range.observed) % 10) : source.block};
+      ++range.observed;
+      Key key{member.tune,member.block};
       moments[key].add(ev,eta1);
       if((has_p&&pair.event_id<ev.event_id)||(has_c&&cl.event_id<ev.event_id)||
          (has_h&&h.event_id<ev.event_id)||(has_t&&trigger.event_id<ev.event_id)||

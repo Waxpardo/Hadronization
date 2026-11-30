@@ -135,6 +135,30 @@ def source_inventory(tunes, cap, seed_start):
     return sources
 
 
+def resource_requirements(definition):
+    reference = read_json(ROOT / "data/bulk-storage.json")
+    baseline_events = read_json(ROOT / "data/analyzed-inventory.json")["events"]
+    planned_events = sum(tune["events"] for tune in definition["tunes"])
+    historical = {name: row["root_bytes"] for name, row in reference["planes"].items()}
+    projected = {name: (size * planned_events + baseline_events - 1) // baseline_events
+                 for name, size in historical.items()}
+    return {
+        "cpu_guard_seconds": 3600, "wall_guard_seconds": 14400,
+        "local_workers": 1, "measured_250k_runtime": None,
+        "historical_storage_basis": {"campaign": reference["campaign"],
+                                     "events": baseline_events, "root_bytes": historical},
+        "linear_storage_extrapolation": {
+            "events": planned_events, "root_bytes": projected,
+            "subtotal_root_bytes": sum(projected.values()),
+            "excludes": ["numerics", "figures", "packages", "temporary copies",
+                         "failed attempts", "retention replicas"],
+        },
+        "qualification": "pending",
+        "measure": ["wall time", "user/system CPU", "peak RSS", "query occupancy",
+                    "numerical and figure products", "simultaneous stage files", "peak scratch"],
+    }
+
+
 def historical_intervals():
     recorded = read_json(ROOT / "data/campaign.json")
     seed = recorded["seed"]
@@ -418,6 +442,31 @@ def run_query(directory, definition):
     return artifacts
 
 
+def run_merge(directory, definition):
+    from pipeline.query import collection
+    from pipeline.query.merge import merge
+
+    query_receipt = read_json(artifact_path(directory, "receipts/query.json"))
+    manifests = [artifact_path(directory, name) for name in sorted(query_receipt["artifacts"])
+                 if name.endswith("/manifest.json")]
+    workspaces = [path.parent for path in manifests]
+    content_pins = [read_json(path)["scientific_content_sha256"] for path in manifests]
+    ordinals = {row["name"]: row["ordinal"] for row in definition["tunes"]}
+    expected = [{
+        "source_id": index, "tune": row["tune"], "tune_ordinal": ordinals[row["tune"]],
+        "logical_id": row["logical_id"], "block": 0, "events": row["successful_events"],
+        "ordinal_start": row["ordinal_start"], "block_counts": row["block_counts"],
+    } for index, row in enumerate(definition["sources"])]
+    work = artifact_path(directory, "merge-work")
+    work.mkdir(exist_ok=True)
+    index = work / "collection.json"
+    collection.create(workspaces, content_pins, expected, index, work)
+    output = artifact_path(directory, "merged")
+    merge(index, sha(index), output)
+    return {path.relative_to(directory).as_posix(): sha(path)
+            for path in [index, *sorted(output.iterdir())]}
+
+
 def add_parser(sub):
     sample = sub.add_parser("sample", help="define and inspect an independent sample")
     commands = sample.add_subparsers(dest="sample_command", required=True)
@@ -437,7 +486,7 @@ def add_parser(sub):
     run = commands.add_parser("run", help="run a local stage on the independent sample")
     run.add_argument("--sample", type=Path, required=True)
     run.add_argument("--definition-sha256", help="independent sample definition pin")
-    run.add_argument("--stage", choices=("generate", "analyze", "query"), required=True)
+    run.add_argument("--stage", choices=("generate", "analyze", "query", "merge"), required=True)
     run.add_argument("--backend", choices=("local",), default="local")
     run.add_argument("--pythia-prefix", type=Path,
                      help="existing PYTHIA 8.317 installation for this local run")
@@ -467,17 +516,11 @@ def command(args):
                 else:
                     if args.pythia_prefix is not None:
                         raise ValueError("--pythia-prefix is only used by the generation stage")
-                    work = {"analyze": run_analysis, "query": run_query}[args.stage]
+                    work = {"analyze": run_analysis, "query": run_query, "merge": run_merge}[args.stage]
                     value = run_local_stage(directory, definition, pin, args.stage, work)
             else:
                 value = dict(definition, definition_sha256=pin, stage_dependencies=PARENTS)
-                value["resource_requirements"] = {
-                    "measured_250k_runtime": None, "cpu_guard_seconds": 3600,
-                    "wall_guard_seconds": 14400, "local_workers": 1,
-                    "qualification": "pending",
-                    "measure": ["raw", "analyzed", "query", "merge", "numerics",
-                                "plots", "package", "temporary copies", "peak scratch"],
-                }
+                value["resource_requirements"] = resource_requirements(definition)
         print(canonical(value).decode(), end="")
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error,

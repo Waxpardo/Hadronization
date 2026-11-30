@@ -26,6 +26,19 @@ Inspect its syntax before use:
 ./hadronization doctor --help
 ```
 
+### `./hadronization sample`
+
+Use `init` to reserve a local definition, `plan` to inspect its exact job
+and group populations, and `status` to verify local stage receipts.
+`run --stage generate|analyze|query|merge` invokes the corresponding local
+stage. See the [sample quickstart](quickstart.md#plan-an-independent-sample).
+
+### `./hadronization results`
+
+Use `list` for available numerical and figure roles, `verify` for the exact
+portable fileset and `export` for filtered saved measurements with covariance
+keys. See the [saved-result quickstart](quickstart.md#read-or-visualize-saved-numbers).
+
 ### `./hadronization generate`
 
 Inventory by default. With --submit, default purpose becomes continuation and scheduler contact is explicit.

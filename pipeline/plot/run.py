@@ -4092,7 +4092,15 @@ def resolve_cold_inputs(args, *, verify=False):
         if any(getattr(args, field, None) is not None for field in fields):
             raise ValueError("use --results or explicit numerical and companion pins")
         saved = saved_results(args)
-        for name, value in saved.plot_inputs(getattr(args, "role", None), verify).items():
+        requested = getattr(args, "role", None)
+        if requested:
+            if len(requested) != len(set(requested)):
+                raise ValueError("duplicate figure role; select each role only once")
+            unknown = set(requested) - set(saved.roles())
+            if unknown:
+                raise ValueError("unknown saved figure role(s): " + ", ".join(sorted(unknown))
+                                 + "; use plot list")
+        for name, value in saved.plot_inputs(requested, verify).items():
             if name != "plot_config" or args.plot_config is None:
                 setattr(args, name, value)
     elif getattr(args, "result_manifest_sha256", None):

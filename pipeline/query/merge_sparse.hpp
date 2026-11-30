@@ -47,13 +47,23 @@ inline void Accumulate(THnSparseD* source, const std::vector<THnSparseD*>& block
 }
 inline std::vector<Long64_t> Entries(TFile* file, const std::string& family,
         const std::vector<int>& tunes, const std::vector<int>& blocks, int tune, int count,
-        bool allHeavy, bool allOrigin = false) {
+        bool allHeavy, bool allOrigin = false,
+        const std::vector<Long64_t>& ordinalStarts = {}) {
     struct Range {ULong64_t first,end;UInt_t source;};
     std::vector<Range> ranges;
     TTreeReader rr("event_ranges",file);
     TTreeReaderValue<ULong64_t> first(rr,"first_id"), size(rr,"count");
     TTreeReaderValue<UInt_t> source(rr,"source_id");
     while(rr.Next()) ranges.push_back({*first,*first+*size,*source});
+    if (!ordinalStarts.empty() && (ordinalStarts.size() != tunes.size() || count != 10))
+        throw std::runtime_error("merge event-ordinal topology differs");
+    const auto blockFor = [&](const Range& range, ULong64_t event) {
+        if (ordinalStarts.empty()) return blocks.at(range.source);
+        const Long64_t start = ordinalStarts.at(range.source);
+        if (start < 0 || blocks.at(range.source) != 0)
+            throw std::runtime_error("merge event ordinal is missing");
+        return 1 + static_cast<int>((start + event - range.first) % 10);
+    };
     std::vector<Long64_t> result(count,0);
     if ((family=="pairs" && allHeavy) || (family=="triggers" && allOrigin)) {
         // The old pair cache is narrower than the constructed broad sparse.
@@ -81,7 +91,7 @@ inline std::vector<Long64_t> Entries(TFile* file, const std::string& family,
                 if((allOrigin || !*rejection) &&
                    std::find(associates.begin(),associates.end(),*triggerIndex)!=associates.end() &&
                    tunes.at(at->source)==tune)
-                    result.at(blocks.at(at->source)-1)+=
+                    result.at(blockFor(*at,*eventId)-1)+=
                         family=="pairs" ? static_cast<Long64_t>(associates.size()-1) : 1;
                 haveTrigger=triggers.Next();
             }
@@ -109,7 +119,7 @@ inline std::vector<Long64_t> Entries(TFile* file, const std::string& family,
             [](ULong64_t id,const Range& range){return id<range.first;});
         if(at==ranges.begin() || *event >= (--at)->end)
             throw std::runtime_error("support event has no source range");
-        if(tunes.at(at->source)==tune) ++result.at(blocks.at(at->source)-1);
+        if(tunes.at(at->source)==tune) ++result.at(blockFor(*at,*event)-1);
     }
     if(rows.GetEntryStatus()!=TTreeReader::kEntryBeyondEnd)
         throw std::runtime_error("cannot read sparse entry support");

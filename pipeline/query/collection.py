@@ -174,6 +174,8 @@ def _members(metadata):
                        "tune_ordinal": binding["tune_ordinals"][row["tune"]],
                        "logical_id": row["logical_id"], "block": row["block"],
                        "events": row["successful_events"]})
+        if "ordinal_start" in row:
+            result[-1].update(ordinal_start=row["ordinal_start"], block_counts=row["block_counts"])
     if [m["source_id"] for m in result] != binding["source_ids"]:
         raise ValueError("query source-local/global mapping differs")
     return result
@@ -202,6 +204,22 @@ def scientific_identity(index):
                               for s in index["shards"]]}
 
 
+def member_blocks(member):
+    if "block_counts" in member:
+        return [block for block, count in enumerate(member["block_counts"], 1) if count]
+    return [member["block"]]
+
+
+def member_entry_counts(native, file, family, members, tune, count, layout):
+    ordinal_options = ([[member["ordinal_start"] for member in members]]
+                       if "ordinal_start" in members[0] else [])
+    return native.Entries(file, family, [m["tune_ordinal"] for m in members],
+                          [m["block"] for m in members], tune, count,
+                          "associate_status" in layout["sparse"]["pairs"],
+                          "trigger_selection" in layout["sparse"]["triggers"],
+                          *ordinal_options)
+
+
 def _check_members(index, expected_sources):
     sources = [m for s in index["shards"] for m in s["members"]]
     ids = [m["source_id"] for m in sources]
@@ -212,11 +230,25 @@ def _check_members(index, expected_sources):
         raise ValueError("collection source membership differs from independent expected domain")
     if sources != index["sources"]:
         raise ValueError("collection source mapping differs")
+    modes = {"ordinal_start" in member for member in sources}
+    if len(modes) > 1:
+        raise ValueError("collection mixes source and event-ordinal grouping")
+    ordinal = True in modes
+    source_adapter = r.analyzer_module() if ordinal else None
+    starts = {tune: 0 for tune in index["tune_ordinals"]}
     for member in sources:
         if (member["tune_ordinal"] != index["tune_ordinals"][member["tune"]] or
-                member["block"] != member["logical_id"] % index["block_count"] + 1 or
+                member["block"] != (0 if ordinal else
+                    member["logical_id"] % index["block_count"] + 1) or
                 member["events"] <= 0):
             raise ValueError("collection natural tune/block membership differs")
+        if ordinal:
+            name = member["tune"]
+            start, events = member["ordinal_start"], member["events"]
+            if (index["block_count"] != 10 or start != starts[name] or
+                    member["block_counts"] != source_adapter.success_ordinal_counts(start, events)):
+                raise ValueError("collection event group interval or counts differ")
+            starts[name] += events
 
 
 def create(workspaces, content_pins, expected_sources, output, work_root, test_only=False,
@@ -316,9 +348,10 @@ def read(path, expected_sha256, verify_roots=True, *, fact_cache=None):
                         raise ValueError("sparse component block coverage differs")
                     partitioned = "part" in objects[0]
                     if partitioned:
-                        wanted = {(shard["ordinal"], member["block"])
+                        wanted = {(shard["ordinal"], block)
                                   for shard in index["shards"] for member in shard["members"]
-                                  if member["tune"] == part["tune"]}
+                                  if member["tune"] == part["tune"]
+                                  for block in member_blocks(member)}
                         assigned = []
                         part_ids = [[] for _ in range(index["block_count"])]
                     elif [obj.get("block") for obj in objects] != list(
@@ -353,7 +386,9 @@ def read(path, expected_sha256, verify_roots=True, *, fact_cache=None):
                         r.lower_sha(obj["cell_digest"], "sparse component digest")
                     if partitioned and (set(assigned) != wanted or len(assigned) != len(wanted) or
                             any(sorted(parts) != list(range(len(parts))) for parts in part_ids) or
-                            any(not parts for parts in part_ids)):
+                            any(not part_ids[block-1] for _, block in wanted) or
+                            ("ordinal_start" not in index["sources"][0] and
+                             any(not parts for parts in part_ids))):
                         raise ValueError("sparse component source/block coverage differs")
     elif index["partitions"]:
         raise ValueError("sharded index cannot contain merged partitions")
@@ -598,12 +633,8 @@ def _partitioned_content_equal(sharded, merged):
                                        source_ordinal in by_block[block]["source_ordinals"])
                                    for block in range(1, sharded["block_count"] + 1)]
                         native.AccumulateSelected(hist, expected, ordinal, allowed)
-                        counts = native.Entries(file, family,
-                            [m["tune_ordinal"] for m in shard["members"]],
-                            [m["block"] for m in shard["members"]], ordinal,
-                            sharded["block_count"],
-                            "associate_status" in layout["sparse"]["pairs"],
-                            "trigger_selection" in layout["sparse"]["triggers"])
+                        counts = member_entry_counts(native, file, family, shard["members"],
+                                                     ordinal, sharded["block_count"], layout)
                         entry_counts = [old + int(count) if include else old
                                         for old, count, include in zip(entry_counts, counts, allowed)]
                     finally:
@@ -841,11 +872,13 @@ def _verify_sparse_roots(index):
     ROOT = _root()
     layout = layout_for_index(index)
     baseline = {}
-    source_map = {(m["tune_ordinal"], m["block"]) for m in index["sources"]}
-    paths = [(s["query_root"]["path"], {(m["tune_ordinal"], m["block"]) for m in s["members"]}, True, None)
+    def covered(members):
+        return {(m["tune_ordinal"], block) for m in members for block in member_blocks(m)}
+    source_map = covered(index["sources"])
+    paths = [(s["query_root"]["path"], covered(s["members"]), True, None)
              for s in index["shards"]]
-    paths += [(p["root"]["path"], {(index["tune_ordinals"][p["tune"]], m["block"])
-                                      for m in index["sources"] if m["tune"] == p["tune"]}, False, p)
+    paths += [(p["root"]["path"], covered(
+                   m for m in index["sources"] if m["tune"] == p["tune"]), False, p)
               for p in index["partitions"]]
     for path, allowed, is_shard, partition in paths:
         file = ROOT.TFile.Open(path, "READ")

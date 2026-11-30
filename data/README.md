@@ -40,30 +40,25 @@ Numerical portable verification does not require the original production filesys
 ```sh
 mkdir -p data/work/tmp
 export TMPDIR="$PWD/data/work/tmp"
-PACKAGE_SHA=dcf9e826d084d45138b62715b6efe3e5025c2d9c7bb5061a689bff1e4514dbc7
+PACKAGE_SHA=7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e
 ./hadronization package verify \
   --package data/results --manifest-sha256 "$PACKAGE_SHA" \
   --work-dir data/work/release-verification
 ```
 
-The checked-out Git revision supplies the trusted manifest bytes. Record the checked-out commit before verification. The verifier checks every packaged file against the manifest.
+Verify the distributed bytes with `./hadronization results verify`. The
+manifest pin identifies the release. Full runtime verification of the original
+canvases uses the original renderer source and build identity.
 
 Every normal render writes matching `pdfs/<stem>.pdf` and `pngs/<stem>.png` files below its output directory. Ghostscript creates opaque, white-background PNGs from the final PDFs at 300 dpi. ROOT, CSV, drawing-record and manifest companions remain at the figure root. The verifier checks PNG integrity and recreates each raster from its PDF.
 
-To change the presentation, copy `config/plot.json` and edit its display settings. Use the example below with a new output directory. The numerical ROOT and its statistical results remain unchanged.
+To change the presentation, copy `data/results/config/plot.json` and edit its
+display settings. Use the example below with a new output directory.
 
 ```sh
-cp config/plot.json data/work/custom-plot.json
+cp data/results/config/plot.json data/work/custom-plot.json
 ./hadronization plot render-cold \
-  --numerics-root data/results/numerical/numerics.root \
-  --expected-root-sha256 f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4 \
-  --expected-value-sha256 fdc681d5cec7ddc8e4728eafa4b07caaa0b9bd8c9d4c2bf1f38ba0fe87b00271 \
-  --trigger-comparison-root data/results/figures/trigger-comparison.root \
-  --expected-trigger-comparison-sha256 f25d964055851bc2c3c28a269975d7bb81e4155a4c7410b29603779110d8483c \
-  --baryon-meson-comparison-root data/results/figures/baryon-meson-comparison.root \
-  --expected-baryon-meson-comparison-sha256 b27349b4b55189f69b0e2d00ef0e5dd226314041c0d8a990d596ea8ba4141468 \
-  --family-products data/results/numerical/family-products \
-  --family-manifest-sha256 e3794ee1cac79592c2ea339216b8ccd1854196fcc3dc525649c28799430dbb64 \
+  --results published --role multiplicity.composite \
   --plot-config data/work/custom-plot.json \
   --work-dir data/work/custom-render --output data/work/custom-figures
 ```
