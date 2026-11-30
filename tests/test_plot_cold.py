@@ -2572,6 +2572,7 @@ class DualFormatFigures(unittest.TestCase):
                     plot.rasterize_pdf(root / 'single.pdf', root / 'failed.png')
             self.assertFalse((root / 'manifest.json').exists())
             args = SimpleNamespace(output=root/'result', numerics_root=root/'input.root',
+                                   expected_root_sha256='a'*64, expected_value_sha256='b'*64,
                                    plot_config=ROOT/'config/plot.json', work_dir=root/'work')
             record = b'TEST_ONLY_RASTER_TRANSACTION\n'
             def native(command, **kwargs):

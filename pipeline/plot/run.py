@@ -4076,10 +4076,11 @@ def selected_drawing_plan(args, payload, context, adapter, config, *, verify=Fal
         add_trigger_comparison(args, payload, context, adapter, config, plan, verify=verify)
     if not requested or "balancing.baryon_meson.all_triggers" in requested:
         add_baryon_meson_comparison(args, payload, context, adapter, config, plan, verify=verify)
-    unavailable = set(requested) - {page["role"] for page in plan["pages"]}
-    if unavailable:
-        raise ValueError("requested figure requires its saved comparison companion: "
-                         + ", ".join(sorted(unavailable)))
+    if requested:
+        unavailable = set(requested) - {page["role"] for page in plan["pages"]}
+        if unavailable:
+            raise ValueError("requested figure requires its saved comparison companion: "
+                             + ", ".join(sorted(unavailable)))
     return plan
 
 
