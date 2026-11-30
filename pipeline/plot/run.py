@@ -4340,6 +4340,8 @@ def resolve_cold_inputs(args, *, verify=False):
         raise ValueError("--result-manifest-sha256 requires --results")
     for destination in work_destinations:
         reject_symlink_components(destination, "plot work directory")
+    # Recursive mkdir must use the checked destination without discarded prefixes.
+    args.work_dir = args.work_dir.resolve()
     if not all(getattr(args, field, None) for field in (
             "numerics_root", "expected_root_sha256", "expected_value_sha256")):
         raise ValueError("pass --results published or a numerical ROOT and its two pins")

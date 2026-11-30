@@ -253,6 +253,33 @@ class IndependentSample(unittest.TestCase):
 
 
 class SavedResultSelection(unittest.TestCase):
+    def test_plot_work_path_escapes_package_without_creating_missing_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for command in ("render-cold", "verify-render-cold"):
+                with self.subTest(command=command):
+                    area = Path(tmp).resolve() / command
+                    package = area / "package"
+                    package.mkdir(parents=True)
+                    manifest = package / "manifest.json"
+                    manifest.write_bytes(dataset.canonical({
+                        "schema": results.PACKAGE_SCHEMA, "state": "EXACT_PORTABLE_FILESET", "files": {}}))
+                    pin = dataset.sha(manifest)
+                    saved = results.SavedResults(package, pin)
+                    args = plot.parser().parse_args([
+                        command, "--results", str(package), "--result-manifest-sha256", pin,
+                        "--output", str(area / "figures"),
+                        "--work-dir", str(package / "new/../../work")])
+                    with patch.object(plot, "saved_results", return_value=saved), \
+                            patch.object(saved, "plot_inputs", return_value={
+                                "numerics_root": package / "numerics.root",
+                                "expected_root_sha256": "0" * 64, "expected_value_sha256": "1" * 64}), \
+                            patch("pipeline.reduce.archive.read"):
+                        plot.resolve_cold_inputs(args, verify=command == "verify-render-cold")
+                        plot.cold_numerics(args)
+                    self.assertEqual(set(package.iterdir()), {manifest})
+                    self.assertEqual(args.work_dir, area / "work")
+                    self.assertTrue(args.work_dir.is_dir())
+
     def test_plot_and_results_guard_canonical_package_destinations(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
