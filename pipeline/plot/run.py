@@ -3078,8 +3078,17 @@ def drawing_plan(projection, manifest, config):
             guide['y_low']=inset['y_range'][0]
             guide['y_high']=inset['y_range'][1]
     pages = balancing_species_views(pages, context, config)
-    focused = focused_extreme_pages(
-        pages, context, config['layout']['axis_padding_fraction'])
+    unavailable_views = []
+    extremes = selected_extreme_class_ids(context.classes)
+    empty_extreme = independent and len(tunes) > 1 and len(extremes) == 3 and any(
+        item['empty'] for activity in presentation['activity_boundaries']
+        for item in activity['classes'] if item['id'] in extremes)
+    if empty_extreme:
+        focused = []
+        unavailable_views.append(dict(view='activity_extreme_intervals',
+                                      reason='EMPTY_PERCENTILE_INTERVAL'))
+    else:
+        focused = focused_extreme_pages(pages, context, config['layout']['axis_padding_fraction'])
     tune_order = [item['id'] for item in config['style_identities']['tunes']
                   if not independent or item['id'] in tunes]
     if len(tune_order) == 3:
@@ -3130,7 +3139,10 @@ def drawing_plan(projection, manifest, config):
     synchronize_complete_comparison_y_ranges(pages)
     synchronize_paired_y_ranges(pages)
     verify_common_comparison_y_ranges(pages)
-    return {'schema':DRAWING_SCHEMA,'request_id':manifest['request_id'],'pages':pages,'exclusions':sorted(exclusions)}
+    plan = {'schema':DRAWING_SCHEMA,'request_id':manifest['request_id'],'pages':pages,'exclusions':sorted(exclusions)}
+    if independent:
+        plan['unavailable_views'] = unavailable_views
+    return plan
 
 def activity_lines_without_markers(pages):
     """Use line patterns for classes and colour for tunes on activity pages."""
@@ -3901,6 +3913,7 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
         result["roles"] = list(dict.fromkeys(page["role"] for page in plan["pages"]))
         result["resolved_pages"] = [page["filename"] for page in plan["pages"]]
         result["comparison_exclusions"] = payload["comparison_exclusions"]
+        result["unavailable_views"] = plan["unavailable_views"]
     if getattr(args, "role", None):
         result.update(schema=SUBSET_FIGURE_SCHEMA, version="1.0.0",
                       state="VERIFIED_SELECTED_FIGURES", roles=args.role,
