@@ -393,12 +393,14 @@ def query_dictionary(path, analysis_sha, campaign, shards, sources, parent_artif
 
 
 def query_shard(directory, prefix, metadata, artifacts, config, dictionary_sha, parent_sha,
-                parent_root_sha):
+                parent_root_sha, parent_receipt):
     manifest = read_json(artifact_path(directory, f"{prefix}/manifest.json"))
     members = manifest["artifacts"]
     if (set(row["path"] for row in members) != QUERY_FILES - {"manifest.json"}
             or len(members) != len(QUERY_FILES) - 1
             or manifest["scientific_content_sha256"] != metadata["query_content_sha256"]
+            or manifest["source_rows"] != parent_receipt["rows"]
+            or manifest["input_root_sha256"] != parent_root_sha
             or any(artifacts[f"{prefix}/{row['path']}"] != row["sha256"] or
                    artifact_path(directory, f"{prefix}/{row['path']}").stat().st_size != row["bytes"]
                    for row in members)
@@ -409,6 +411,7 @@ def query_shard(directory, prefix, metadata, artifacts, config, dictionary_sha, 
             or artifacts[f"{prefix}/analysis.json"] != metadata["analysis_sha256"]
             or artifacts[f"{prefix}/layout.json"] != metadata["layout_sha256"]
             or metadata["input_receipt_sha256"] != parent_sha
+            or metadata["input_receipt"] != parent_receipt
             or metadata["input_root_sha256"] != parent_root_sha):
         raise ValueError("query shard evidence differs from the accepted parents or configuration")
     return manifest["scientific_content_sha256"]
@@ -480,12 +483,13 @@ def validate_stage(directory, definition, pin, stage, receipt):
         query_dictionary(artifact_path(directory, dictionary_name),
                          config["config/analysis-individual-species.json"],
                          definition["campaign_uuid"], analyzed, definition["sources"], parent)
-        for (ordinal, name, row), (_, parent_name, _) in zip(shards, analyzed):
+        for (ordinal, name, row), (_, parent_name, parent_row) in zip(shards, analyzed):
             prefix = f"query/shard-{ordinal:04d}"
             if name != f"{prefix}/metadata.json":
                 raise ValueError("query shard path differs from its bound ordinal")
             query_shard(directory, prefix, row, artifacts, config, artifacts[dictionary_name],
-                        parent[parent_name], parent[Path(parent_name).with_suffix(".root").as_posix()])
+                        parent[parent_name], parent[Path(parent_name).with_suffix(".root").as_posix()],
+                        parent_row)
             expected.update(f"{prefix}/{item}" for item in QUERY_FILES)
     elif stage == "merge":
         from pipeline.query import collection
@@ -769,7 +773,8 @@ def run_query(directory, definition, revision):
             artifacts[f"{prefix}/{name}"] = sha(path)
         metadata = read_json(artifact_path(directory, f"{prefix}/metadata.json"))
         content = query_shard(directory, prefix, metadata, artifacts, config, dictionary_sha,
-                              pin, parent["artifacts"][source.relative_to(directory).as_posix()])
+                              pin, parent["artifacts"][source.relative_to(directory).as_posix()],
+                              read_json(receipt))
         if reused:
             run.verify(shard, work, content)
     return artifacts

@@ -1966,7 +1966,9 @@ def cold_drawing_inputs(payload, config):
         "species_labels": labels,
     }
     campaign_state = payload["campaign_state"]
-    if campaign_state not in ("FULL_ACCEPTED_CAMPAIGN", "PARTIAL_SAMPLE"):
+    permitted_states = ({"INDEPENDENT_SAMPLE_COMPLETE"} if independent else
+                        {"FULL_ACCEPTED_CAMPAIGN", "PARTIAL_SAMPLE"})
+    if campaign_state not in permitted_states:
         raise ValueError("numerical campaign state differs")
     event_count = sum(item["count"] for item in
                       request["sources"]["expected_events_by_tune"])

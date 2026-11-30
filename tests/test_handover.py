@@ -251,6 +251,15 @@ class IndependentSample(unittest.TestCase):
 
 
 class SavedResultSelection(unittest.TestCase):
+    def test_independent_plot_roles_exclude_an_absent_reference(self):
+        rows = [{"tune": "JUNCTIONS", "reference_tune": ""}]
+        self.assertFalse(plot.checked_tune_ratio_layout(
+            ["JUNCTIONS"],None,rows,"multiplicity.composite",independent=True))
+        rows.append({"tune":"JUNCTIONS","reference_tune":"MONASH"})
+        with self.assertRaisesRegex(ValueError,"reference identity"):
+            plot.checked_tune_ratio_layout(
+                ["JUNCTIONS"],None,rows,"multiplicity.composite",independent=True)
+
     def test_subset_validates_roles_and_gates_companions(self):
         pages = [{"role": "multiplicity.composite", "filename": name}
                  for name in ("first.pdf", "second.pdf")]

@@ -1306,6 +1306,57 @@ def ordinal_factor_oracle(center, leaves, counts):
             for offset, count in zip(offsets, counts)]
 
 
+def validate_independent_companion(value):
+    """Check persisted companion factors, ordered exposures and their Gram matrix."""
+    if value['estimator'] != INDEPENDENT_ESTIMATOR or value['K'] != 10:
+        raise ValueError('independent companion estimator identity differs')
+    points = value['points']
+    exposures = {}
+    factors = []
+    for index, point in enumerate(points):
+        count = point['group_events']
+        if (point['index'] != index or len(count) != 10 or
+                any(type(n) is not int or n < 0 for n in count) or sum(count) < 1 or
+                len(point['leaves']) != 10 or len(point['signed_factors']) != 10):
+            raise ValueError('independent companion ordered group domain differs')
+        if exposures.setdefault(point['tune'],count) != count:
+            raise ValueError('independent companion tune exposure differs')
+        valid = point['uncertainty_status'] in {'AVAILABLE','AVAILABLE_ZERO_DISPERSION'}
+        if (any((token is not None) != valid for token in point['signed_factors']) or
+                any((point[field] is not None) != valid for field in ('variance','error'))):
+            raise ValueError('independent companion factor/error mask differs')
+        if not valid:
+            factors.append(None)
+            continue
+        if point['center'] is None or any(leaf is None for leaf in point['leaves']):
+            raise ValueError('independent companion available factors require finite centers and leaves')
+        center, leaves = number(point['center']), list(map(number,point['leaves']))
+        signed = list(map(number,point['signed_factors']))
+        oracle = ordinal_factor_oracle(center,leaves,count)
+        tolerance = 64 * 2.220446049250313e-16 * max(abs(center),*map(abs,leaves),1e-300)
+        variance = math.fsum(factor*factor for factor in signed)
+        if (any(not math.isclose(a,b,rel_tol=1e-12,abs_tol=tolerance) for a,b in zip(signed,oracle)) or
+                not math.isclose(variance,number(point['variance']),rel_tol=1e-12,abs_tol=1e-30) or
+                not math.isclose(math.sqrt(variance),number(point['error']),rel_tol=1e-12,abs_tol=1e-30)):
+            raise ValueError('independent companion factor arithmetic differs')
+        factors.append(signed)
+    if set(exposures) != set(value['tunes']) or len(value['covariance']) != len(points):
+        raise ValueError('independent companion tune/covariance domain differs')
+    for index,row in enumerate(value['covariance']):
+        if len(row) != len(points):
+            raise ValueError('independent companion covariance width differs')
+        for column,token in enumerate(row):
+            a,b = factors[index],factors[column]
+            if a is None or b is None:
+                if token is not None:
+                    raise ValueError('independent companion covariance availability differs')
+            else:
+                expected = (math.fsum(x*y for x,y in zip(a,b)) if
+                            points[index]['tune'] == points[column]['tune'] else 0.0)
+                if token is None or not math.isclose(number(token),expected,rel_tol=1e-12,abs_tol=1e-30):
+                    raise ValueError('independent companion covariance differs from its factors')
+
+
 def comparison_exclusions(request):
     if request['scope']['reference_tune'] is not None:
         return []

@@ -576,6 +576,8 @@ def read(path, expected_sha, *, historical_derivation_sha=None):
                 p.digest(value) != str(root.Get("value_sha256").GetString())):
             raise ValueError("baryon/meson comparison value identity differs")
         checked_recipe(value["recipe"])
+        if value["schema"] == INDEPENDENT_SCHEMA:
+            p.validate_independent_companion(value)
         row_sets = (("points", POINT_FIELDS, _rows(value)[0]),
                     ("block_primitives", BLOCK_FIELDS, value["block_primitives"]),
                     ("membership", MEMBERSHIP_FIELDS, value["membership"]),

@@ -305,6 +305,8 @@ def read(path, expected_sha):
         if value.get('schema') not in (SCHEMA, INDEPENDENT_SCHEMA) or p.digest(value) != str(root.Get('value_sha256').GetString()):
             raise ValueError('trigger comparison value identity differs')
         checked_recipe(value['recipe'])
+        if value['schema'] == INDEPENDENT_SCHEMA:
+            p.validate_independent_companion(value)
         for name, fields, rows in zip(('points', 'deletions'), (FIELDS, LEAF_FIELDS), _rows(value)):
             tree = root.Get(name)
             if tree.GetEntries() != len(rows) or {b.GetName() for b in tree.GetListOfBranches()} != set(fields):
