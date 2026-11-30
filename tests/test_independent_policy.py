@@ -251,6 +251,9 @@ class GenerationPolicy(unittest.TestCase):
                 event(12, proc, detail="    Code 15 Subcode 0\n") if proc != 1 else "")
                 for proc in range(3))
             log.write_text(initial)
+            foreign_partial = event(1, 1)[:-4]
+            mixed_tails = (foreign_partial + event(12)[:-4],
+                           foreign_partial + event(4, 2)[:-4])
             rows = [
                 {"ClusterId": 826, "ProcId": proc, "JobStatus": 5, "NumJobStarts": 0,
                  "HoldReasonCode": 15, "HoldReasonSubCode": 0,
@@ -391,6 +394,17 @@ class GenerationPolicy(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "approval bytes"):
                         start_worker()
                     approval_path.write_bytes(approved_bytes)
+                    for tail in mixed_tails:
+                        for delimiter in ("", "...\n"):
+                            with self.subTest(worker_frame=tail, delimiter=delimiter):
+                                log.write_text(prefix + event(13) + tail + delimiter)
+                                with patch.object(condor, "sleep") as pause:
+                                    with self.assertRaisesRegex(ValueError, "malformed .* native Condor log record"):
+                                        start_worker()
+                                    pause.assert_not_called()
+                                self.assertFalse(reservation.with_name("started.json").exists())
+                                compile.assert_not_called()
+                                generate.assert_not_called()
                     for tail in (event(12), event(12)[:-4], event(2)[:-4], event(4)[:-4],
                                  event(7)[:-4], event(9)[:-4]):
                         with self.subTest(failure_header=tail):
@@ -477,6 +491,17 @@ class GenerationPolicy(unittest.TestCase):
                 condor.collect(*argv)
             self.assertFalse((self.sample / "receipts/generate.json").exists())
             approval_path.write_bytes(approved_bytes)
+            completed_log = log.read_text()
+            for tail in mixed_tails:
+                for delimiter in ("", "...\n"):
+                    with self.subTest(collection_frame=tail, delimiter=delimiter):
+                        log.write_text(completed_log + tail + delimiter)
+                        with patch.object(independent, "generate") as publish:
+                            with self.assertRaisesRegex(ValueError, "malformed .* native Condor log record"):
+                                condor.collect(*argv)
+                            publish.assert_not_called()
+                        self.assertFalse((self.sample / "receipts/generate.json").exists())
+            log.write_text(completed_log + event(1, process=1, subproc=1)[:-4])
             receipt = condor.collect(*argv)
             self.assertEqual(receipt["accepted_successes"], dict.fromkeys(
                 ("MONASH", "JUNCTIONS", "CLOSEPACKING"), 1))

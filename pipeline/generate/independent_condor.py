@@ -445,6 +445,8 @@ def native_state(directory, reservation):
         header = EVENT_HEADER.match(pending)
         if header is None:
             return "pending", None
+        if EVENT_HEADER.search(pending, header.end()):
+            raise ValueError("malformed partial native Condor log record")
         code, *event_job = (int(value) for value in header.groups())
         if tuple(event_job) == job:
             if code not in POST_RELEASE_INFO and codes + (code,) not in LIFECYCLES:
