@@ -8,7 +8,7 @@ describes how to configure a local ROOT and PYTHIA installation.
 
 Open an included [PDF](../data/results/figures/pdfs) to see the published
 render. For a new rendering, install ROOT with PyROOT, a C++ compiler,
-Ghostscript and `pdffonts`. Saved results work offline with these dependencies.
+Ghostscript, `pdffonts`, and `pdfinfo`. Saved results work offline with these dependencies.
 PYTHIA is required for event generation.
 
 ```sh

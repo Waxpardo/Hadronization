@@ -26,7 +26,8 @@ AD_APPROVAL_SCHEMA = "hadronization_condor_effective_ad_approval_v1"
 EFFECTIVE_AD_FIELDS = frozenset({
     "ClusterId", "ProcId", "JobStatus", "NumJobStarts", "HoldReasonCode", "HoldReasonSubCode",
     "HoldReason", "Cmd", "Args", "Arguments", "Iwd", "Out", "Err", "UserLog",
-    "RequestCpus", "RequestMemory", "RequestDisk", "UseOS", "SingularityImage", "Requirements",
+    "RequestCpus", "RequestMemory", "RequestDisk", "UseOS", "SingularityImage", "SetSingularityImageFromOS",
+    "Requirements",
     "JobCategory", "MaxRuntime", "MaxWallTime", "JobUniverse", "ShouldTransferFiles",
     "TransferExecutable", "Env", "Environment", "JobMaxRetries", "OnExitHold", "OnExitRemove",
     "PeriodicHold", "PeriodicHoldReason", "PeriodicHoldSubCode", "PeriodicRelease", "PeriodicRemove",
@@ -509,7 +510,7 @@ def held_jobs(directory, plan, policy, cluster, process, pin):
         ads[proc] = ad
     expected = {"JobStatus": 5, "NumJobStarts": 0, "RequestCpus": 1,
                 "RequestMemory": policy["request_memory_mib"], "RequestDisk": policy["request_disk_kib"],
-                "UseOS": policy["os_family"], "MaxRuntime": policy["max_runtime_seconds"],
+                "MaxRuntime": policy["max_runtime_seconds"],
                 "JobCategory": dataset.condor_job_category(policy["max_runtime_seconds"]),
                 "MaxWallTime": policy["max_runtime_seconds"],
                 "Iwd": str(directory), "Cmd": plan["python"], "JobUniverse": 5,
@@ -526,6 +527,12 @@ def held_jobs(directory, plan, policy, cluster, process, pin):
             if ad is None or any(type(ad.get(key)) is not type(value) or ad[key] != value
                                  for key, value in expected.items()):
                 raise ValueError("remaining Condor processes must match the admitted ads")
+            family = ad.get("UseOS")
+            image = ad.get("SingularityImage")
+            if (not isinstance(image, str) or not image.strip()
+                    or (family is None and ad.get("SetSingularityImageFromOS") is not True)
+                    or (family is not None and family != policy["os_family"])):
+                raise ValueError("remaining Condor processes require the approved execution image route")
             tokens = arguments.replace("$(Cluster)", str(cluster)).replace("$(Process)", str(index)).split()
             observed = [ad[key] for key in ("Args", "Arguments") if key in ad]
             if not observed or any(not isinstance(value, str) or value.split() != tokens

@@ -270,6 +270,9 @@ class GenerationPolicy(unittest.TestCase):
                 for proc in range(3)
             ]
             del rows[1]["HoldReasonSubCode"]  # SubmittedOnHold need not have a subcode.
+            del rows[0]["UseOS"]  # The site consumes the requested selector.
+            rows[0]["SetSingularityImageFromOS"] = True
+            rows[2].update(UseOS=None, SetSingularityImageFromOS=True)
             approval_path = self.sample / condor.AD_APPROVAL
             approval = {
                 "schema": condor.AD_APPROVAL_SCHEMA, "definition_sha256": pin,
@@ -296,6 +299,26 @@ class GenerationPolicy(unittest.TestCase):
 
             with self.assertRaises(FileNotFoundError):
                 condor.release_next(*release_argv)
+            for field, invalid in (("SetSingularityImageFromOS", None),
+                                   ("SetSingularityImageFromOS", False),
+                                   ("SetSingularityImageFromOS", "true"),
+                                   ("SetSingularityImageFromOS", 1),
+                                   ("UseOS", "el8"), ("SingularityImage", None),
+                                   ("SingularityImage", ""), ("SingularityImage", " ")):
+                rejected_rows = [dict(rows[0], **{field: invalid}), *rows[1:]]
+                if invalid is None:
+                    del rejected_rows[0][field]
+                rejected_approval = copy.deepcopy(approval)
+                rejected_approval["processes"][0]["effective"][field] = invalid
+                rejected_bytes = dataset.canonical(rejected_approval)
+                approval_path.write_bytes(rejected_bytes)
+                queue.write_bytes(dataset.canonical(rejected_rows))
+                with self.subTest(route_field=field, value=invalid):
+                    with self.assertRaisesRegex(ValueError, "approved execution image route"):
+                        condor.release_next(*argv, submit.digest_bytes(rejected_bytes))
+                    self.assertFalse(calls.exists())
+                    self.assertFalse(condor.release_path(self.sample, 0).exists())
+            queue.write_bytes(dataset.canonical(rows))
             approval_path.write_bytes(approved_bytes)
             self.assertNotEqual(cli("--release-next")[0], 0)
             self.assertIn("requires v2 Condor --release-next", cli("--collect", approval_pin)[2])
@@ -486,6 +509,15 @@ class GenerationPolicy(unittest.TestCase):
             self.assertEqual(compile.call_count, 3)
             self.assertEqual(preflight.call_count, 3)
             self.assertEqual(calls.read_text().splitlines(), ["826.0", "826.1", "826.2"])
+            for index in range(3):
+                reservation = dataset.read_json(condor.release_path(self.sample, index) / "reservation.json")
+                own_ad = next(ad for ad in reservation["held_ads"] if ad["ProcId"] == index)
+                self.assertEqual(own_ad["SingularityImage"], "/fixture/el9")
+                if index == 1:
+                    self.assertEqual(own_ad["UseOS"], "el9")
+                else:
+                    self.assertIsNone(own_ad.get("UseOS"))
+                    self.assertIs(own_ad["SetSingularityImageFromOS"], True)
             approval_path.write_bytes(approved_bytes + b"\n")
             with self.assertRaisesRegex(ValueError, "approval bytes"):
                 condor.collect(*argv)

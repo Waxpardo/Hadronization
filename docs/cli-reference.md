@@ -121,6 +121,11 @@ object. In the object, retain the native JSON values of all the
 using explicit null for absent scheduler attributes. Preserve expression
 strings exactly as emitted by the scheduler.
 
+The Condor plan pins the requested `UseOS` selector. If the scheduler
+consumes the selector, the effective ad must carry the boolean
+`SetSingularityImageFromOS = true` marker. Both routes require a nonempty
+`SingularityImage` and an exact match to the independently approved image.
+
 Review each effective command, execution image, resource and lifecycle
 policy before approving the record. The release action checks its own
 final scheduler snapshot, requires the original held and unstarted
