@@ -10,9 +10,7 @@ from . import projection as p
 
 def event_moment_receipts(request,moments):
     value=request.to_dict() if hasattr(request,'to_dict') else request
-    groups={}
-    for member in value['sources']['members']:
-        groups.setdefault((member['tune_id'],member['block_id']),[]).append(member)
+    groups=p.member_groups(value)
     if set(moments)!=set(groups):
         raise ValueError('observed event moment tune/block domain differs')
     result=[]
@@ -74,7 +72,8 @@ def support_diagnostic_receipts(run_receipt,moment_receipts):
 def collection_binding(source):
     """Inventory only explicit verified-index members, never directory guesses."""
     index=source.index
-    if index['schema']!='hadronization_query_collection_v1':
+    independent = index['schema'] == 'hadronization_independent_query_collection_v1'
+    if not independent and index['schema']!='hadronization_query_collection_v1':
         raise ValueError('native v4 collection schema differs')
     if p.file_digest(source.index_path)!=source.expected_sha256:
         raise ValueError('native v4 collection index pin differs')
@@ -118,8 +117,78 @@ def collection_binding(source):
         pair_proofs_sha256=p.digest(source.pair_proofs),
         merged_partitions=merged_partitions,
         merged_partitions_sha256=p.digest(merged_partitions))
-    p.validate(binding,'CollectionBindingV4')
+    p.validate(binding,'IndependentCollectionBinding' if independent else 'CollectionBindingV4')
     return binding
+
+
+def independent_admission(directory, definition, pin, revision, source):
+    """Authenticate the retained source domain against the sample receipts."""
+    from pipeline import dataset
+
+    statuses = dataset.stage_status(directory, pin, through='merge')
+    stages = ('generate', 'analyze', 'query', 'merge')
+    if any(statuses[stage]['state'] != 'valid' for stage in stages):
+        raise ValueError('independent numerical admission requires four complete upstream stages')
+    receipt_paths = {stage: dataset.artifact_path(directory, f'receipts/{stage}.json')
+                     for stage in stages}
+    receipts = {stage: dataset.sha(path) for stage, path in receipt_paths.items()}
+    if revision['parents'] != {stage: receipts[stage] for stage in ('query','merge')}:
+        raise ValueError('independent reducer revision differs from accepted upstream receipts')
+    generated = dataset.read_json(receipt_paths['generate'])
+    queried = dataset.read_json(receipt_paths['query'])
+    merged = dataset.read_json(receipt_paths['merge'])
+    tunes = [row['name'] for row in definition['tunes']]
+    expected = dataset.source_members(definition)
+    index = source.index
+    if (index['schema'] != 'hadronization_independent_query_collection_v1'
+            or index['layout'] != 'MERGED' or index['state'] != 'EXTERNAL_ACCEPTANCE_REQUIRED'
+            or index['campaign'] != definition['campaign_uuid']
+            or index['sources'] != expected or index['manifest_sha256'] != receipts['generate']
+            or source.expected_sha256 != merged['artifacts']['merged/index.json']
+            or set(index['tune_ordinals']) != set(tunes)):
+        raise ValueError('independent collection does not match the frozen sample manifest')
+    members = source.source_lineage(tunes)['source_selection']
+    if (members['campaign_descriptor_sha256'] != pin or
+            members['accepted_manifest_sha256'] != receipts['generate']):
+        raise ValueError('independent analyzed ancestry does not match generation')
+    return dict(schema='hadronization_independent_sample_admission_v1',
+        qualification='INDEPENDENT_SAMPLE_DOMAIN_CLOSED', campaign_uuid=definition['campaign_uuid'],
+        definition_sha256=pin, ordered_tunes=tunes, collection_index_sha256=source.expected_sha256,
+        collection_scientific_identity_sha256=index['scientific_identity_sha256'],
+        expected_sources_sha256=p.digest(expected),
+        natural_members_sha256=p.digest(p.block_assignment_rows(members['members'])),
+        generation_build_sha256=generated['artifacts']['generation-build/build.json'],
+        query_dictionary_sha256=queried['artifacts']['query/dictionary.json'],
+        grouping_recipe_sha256=revision['config_sha256']['config/grouping-individual-species.json'],
+        receipts=receipts, source_commit=revision['source_commit'],
+        revision_sha256=p.file_digest(directory/'stage-attempts/reduce/revision.json'))
+
+
+def independent_accounting(request, closure):
+    value = request.to_dict()
+    members = value['sources']['members']
+    by_tune, trials, by_block = [], [], []
+    groups = p.member_groups(value)
+    for row in value['sources']['expected_events_by_tune']:
+        tune = row['tune_id']
+        count = sum(member['tune_id']==tune for member in members)
+        by_tune.append(dict(tune_id=tune,sources=count,successful_events=row['count'],
+                            submitted_attempts=count,accepted_attempts=count,discarded_attempts=0))
+        trials.append(dict(tune_id=tune,scope='ALL_SUBMITTED_CAMPAIGN_ATTEMPTS',count=None,
+            status='UNAVAILABLE',reason_codes=['GENERATOR_EVENT_TRIAL_COUNT_UNAVAILABLE']))
+        for block in range(1,11):
+            group = groups[tune,block]
+            by_block.append(dict(tune_id=tune,block_id=block,sources=len(group),
+                                 successful_events=p.group_events(group,block)))
+    return dict(schema='hadronization_campaign_accounting_v4',
+        scope='ACCEPTED_LEDGER_ONLY_NO_QUERY_CLOSURE', campaign_id=closure['campaign_uuid'],
+        input_sha256=dict(campaign=closure['definition_sha256'],raw_manifest=closure['receipts']['generate'],
+                          attempts=closure['receipts']['generate']),
+        counts=dict(accepted_sources=len(members),attempts=len(members),accepted_attempts=len(members),
+                    discarded_attempts=0,successful_events=sum(row['count'] for row in
+                                                               value['sources']['expected_events_by_tune'])),
+        by_tune=by_tune,by_block=by_block,generator_event_trials_by_tune=trials,
+        attempt_evidence=[dict(outcome='accepted',evidence_status='ACCEPTED_SAMPLE_RECEIPT',count=len(members))])
 
 
 def admission_closure(source, expected_sources_path, expected_sources_sha256,

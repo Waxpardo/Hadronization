@@ -864,6 +864,8 @@ def source_lineage(index_path, expected_sha256, requested_tunes=None, *,
                             "source_scientific_digest": r.sha_bytes(
                                 r.canonical(row).encode("ascii")),
                             "receipt_sha256": row["validation_receipt_sha256"]})
+            if "ordinal_start" in row:
+                members[-1].update(ordinal_start=row["ordinal_start"], block_counts=row["block_counts"])
     members.sort(key=lambda item: item["source_id"])
     source_content_digests.sort(key=lambda item: item["source_id"])
     if ([item["source_id"] for item in source_content_digests] !=
@@ -917,9 +919,10 @@ def _cells(histogram):
         yield tuple(coordinates), value, variance
 
 
-def _verify_sparse_roots(index):
+def _verify_sparse_roots(index, layout=None):
     ROOT = _root()
-    layout = layout_for_index(index)
+    if layout is None:
+        layout = layout_for_index(index)
     baseline = {}
     def covered(members):
         return {(m["tune_ordinal"], block) for m in members for block in member_blocks(m)}

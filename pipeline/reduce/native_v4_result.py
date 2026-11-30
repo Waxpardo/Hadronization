@@ -33,6 +33,8 @@ def from_verified_diagnostic(request,run_receipt,event_moments,
     typed=p.ProjectionRequest.from_dict(
         request.to_dict() if hasattr(request,'to_dict') else request,cold=True)
     req=typed.to_dict();keys=typed.expected_point_keys
+    independent = req['schema'] == p.REQUEST_SCHEMA_INDEPENDENT
+    exposures = p.request_exposures(req) if independent else None
     diagnostic=run_receipt['diagnostic_path']
     blocks=run_receipt['block_primitive_path']
     denominators=run_receipt['denominator_path']
@@ -54,8 +56,8 @@ def from_verified_diagnostic(request,run_receipt,event_moments,
             raise ValueError('native v4 dense covariance requires explicit derivation')
         for key in group['ordered_point_keys']:
             memberships[p.canonical(key)].append(group['id'])
-    points=[];materialization=[];point_leaves=[];point_means=[]
-    result_stream=_lines(diagnostic,'hadronization_native_engine_diagnostic_v2',typed)
+    points=[];materialization=[];point_leaves=[];point_means=[];point_factors=[]
+    result_stream=_lines(diagnostic,runner.diagnostic_schema(req),typed)
     block_stream=_lines(blocks,'hadronization_native_block_primitives_v1',typed)
     parent_stream=_lines(denominators,'hadronization_native_denominator_parents_v1',typed)
     try:
@@ -66,15 +68,19 @@ def from_verified_diagnostic(request,run_receipt,event_moments,
             curve=key['curve'];tunes=[curve['tune_id']]
             if curve['reference_tune_id'] is not None:
                 tunes.append(curve['reference_tune_id'])
-            leaves={};means={};block_values=[];parents=[];semantic_parents=[]
+            leaves={};means={};factors={};block_values=[];parents=[];semantic_parents=[]
             for tune in tunes:
                 leaves[tune]=[]
+                if independent:
+                    factors[tune]=[]
                 family=expected_family[tune]
                 for block in range(1,11):
                     factor=next(result_stream).rstrip('\n').split('\t')
                     if factor[:5]!=['F',str(index),tune,family,str(block)]:
                         raise ValueError('native v4 factor identity differs')
                     leaves[tune].append(_number(factor[6]))
+                    if independent:
+                        factors[tune].append(_number(factor[8]))
                     if block==1:means[tune]=_number(factor[7])
                     elif means[tune]!=_number(factor[7]):
                         raise ValueError('native v4 factor leave mean differs')
@@ -100,7 +106,8 @@ def from_verified_diagnostic(request,run_receipt,event_moments,
                 receipt=dict(natural_key=p.canonical(key)+'/parent='+name,
                     pooled_value=_number(parent[5]),status=parent[4],
                     retained_after_algebra=retained,
-                    delete_one_statuses=parent[6].split(';'),policy_id=p.ESTIMATOR)
+                    delete_one_statuses=parent[6].split(';'),
+                    policy_id=req['science_contract']['estimator_policy_id'])
                 parents.append(receipt)
                 semantic_parents.append(dict(natural_key=receipt['natural_key'],
                     exists=receipt['status']!='UNDEFINED',materialized=True,
@@ -116,6 +123,8 @@ def from_verified_diagnostic(request,run_receipt,event_moments,
                 covariance_group_ids=memberships[p.canonical(key)])
             points.append(point);point_leaves.append(leaves)
             point_means.append(means)
+            if independent:
+                point_factors.append(factors)
             materialization.append(dict(point_key=key,status='PRESENT',reason_codes=[]))
         if next(block_stream).rstrip('\n')!='END' or block_stream.read() or \
                 next(parent_stream).rstrip('\n')!='END' or parent_stream.read():
@@ -153,7 +162,7 @@ def from_verified_diagnostic(request,run_receipt,event_moments,
             'AVAILABLE_ZERO_DISPERSION') for point in selected]
         family_tunes=sorted({tune for index,valid in zip(indices,mask)
             for tune,leaves in point_leaves[index].items()
-            if any(leaf is not None for leaf in leaves) or valid})
+            if independent or any(leaf is not None for leaf in leaves) or valid})
         families=[]
         for tune in family_tunes:
             complements=[]
@@ -168,23 +177,31 @@ def from_verified_diagnostic(request,run_receipt,event_moments,
                 complements.append([point_leaves[index][tune][block]
                     if tune in point_leaves[index] else None
                     for index in indices])
-            families.append(dict(tune_id=tune,source_family_digest=
+            family = dict(tune_id=tune,source_family_digest=
                 expected_family[tune],block_ids=list(range(1,11)),
                 complements=complements,leave_mean=means,
                 finite_mask=[[leaf is not None for leaf in row]
-                             for row in complements],usable_mask=usable,
-                covariance_prefactor=p.hex64(.9)))
+                             for row in complements],usable_mask=usable)
+            if independent:
+                family.update(total_events=sum(exposures[tune]), group_events=exposures[tune],
+                              signed_factors=[
+                                  [point_factors[index][tune][block] if tune in point_factors[index] else None
+                                   for index in indices] for block in range(10)])
+            else:
+                family['covariance_prefactor'] = p.hex64(.9)
+            families.append(family)
         cov=dict(id=group['id'],ordered_point_keys=ordered,valid_mask=mask,
             units_by_point=[point['units'] for point in selected],
             status='AVAILABLE_FULL' if all(mask) else
                    'AVAILABLE_PARTIAL' if any(mask) else 'UNAVAILABLE',
-            estimator_policy_id=p.ESTIMATOR,K=10,dof=9,
+            estimator_policy_id=req['science_contract']['estimator_policy_id'],K=10,dof=9,
             independent_families=families,representation='DELETE_ONE_FACTORS',
             dense_rows=None,factors_root_object='covariance_factors',
             rank_bound=9*len(families),numerical_diagnostics=dict(
                 symmetry_max_abs=p.hex64(0),minimum_eigenvalue=None,
                 maximum_null_residual=None,accepted_rounding_bound=p.hex64(1e-12),
-                valid_dimension=sum(mask),method_id='K10_FACTOR_DIAGONAL_CHECK',
+                valid_dimension=sum(mask),method_id=('ORDINAL_WEIGHTED_FACTOR_DIAGONAL_CHECK'
+                    if independent else 'K10_FACTOR_DIAGONAL_CHECK'),
                 status='PASS'))
         cov['content_sha256']=p.digest(cov)
         covariance.append(cov)
@@ -218,7 +235,8 @@ def from_verified_diagnostic(request,run_receipt,event_moments,
                                        primitive_routes,capability_receipt,
                                        admission_closure)):
         raise ValueError('canonical v4 source/build ledger is absent')
-    result=dict(schema=p.RESULT_SCHEMA_NATIVE,request_echo=req,
+    result=dict(schema=p.RESULT_SCHEMA_INDEPENDENT if independent else p.RESULT_SCHEMA_NATIVE,
+        request_echo=req,
         request_sha256=typed.request_sha256,
         scientific_request_sha256=typed.scientific_request_sha256,
         source_receipt=req['sources'],resolved=dict(profiles=req['profiles'],
@@ -237,6 +255,8 @@ def from_verified_diagnostic(request,run_receipt,event_moments,
         event_moment_receipts=moments,
         support_diagnostic_receipts=diagnostics,
         class_boundary_deletions=boundary_deletions)
+    if independent:
+        result['comparison_exclusions'] = p.comparison_exclusions(req)
     result['science_content_sha256']=p.digest({k:result[k] for k in (
         'scientific_request_sha256','resolved','points','covariance',
         'materialization','event_moment_receipts',

@@ -156,7 +156,7 @@ def merge(index_path, expected_sha256, output):
                     "sparse_objects": objects}
             # Use the same component-aware verifier as cold collection readers.
             check = dict(index, shards=[], partitions=[part])
-            c._verify_sparse_roots(check)
+            c._verify_sparse_roots(check, layout)
             partitions.append(part)
         merged_index = dict(index)
         merged_index["layout"] = "MERGED"

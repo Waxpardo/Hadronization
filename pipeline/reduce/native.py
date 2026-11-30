@@ -153,6 +153,8 @@ class NativeCollection:
         member_fields = {'source_id','tune_id','logical_id','accepted_attempt',
                          'block_id','successful_events','source_root_sha256',
                          'source_scientific_digest','receipt_sha256'}
+        if 'ordinal_start' in self.index['sources'][0]:
+            member_fields |= {'ordinal_start','block_counts'}
         if (type(members) is not list or
                 any(type(member) is not dict or set(member) != member_fields
                     for member in members)):
@@ -168,6 +170,9 @@ class NativeCollection:
                   m['successful_events']) for m in members] !=
                 [(m['source_id'],m['tune'],m['logical_id'],m['block'],m['events'])
                  for m in expected] or
+                any((m.get('ordinal_start'),m.get('block_counts')) !=
+                    (row.get('ordinal_start'),row.get('block_counts'))
+                    for m,row in zip(members,expected)) or
                 hashlib.sha256(json.dumps(members,sort_keys=True,
                     separators=(',',':'),ensure_ascii=True,
                     allow_nan=False).encode('ascii')).hexdigest() !=

@@ -416,6 +416,79 @@ def _capabilities(request):
         for capability in req['execution']['required_capabilities']]
 
 
+def run_independent(directory, definition, revision):
+    from pipeline import dataset
+
+    pin = revision['definition_sha256']
+    merged_receipt = dataset.read_json(directory/'receipts/merge.json')
+    index_sha = merged_receipt['artifacts']['merged/index.json']
+    index = dataset.artifact_path(directory, 'merged/index.json')
+    source = native.NativeCollection(index, index_sha, collection_api, verify_roots=False)
+    closure = native_v4.independent_admission(directory,definition,pin,revision,source)
+    analysis_name = 'config/analysis-individual-species.json'
+    analysis_sha = revision['config_sha256'][analysis_name]
+    analysis_path = ROOT / analysis_name
+    analysis = _json(analysis_path,analysis_sha,'independent interpretation analysis')
+    if analysis['associate_family_map']['sha256'] != closure['grouping_recipe_sha256']:
+        raise ValueError('independent grouping config differs from the admitted analysis recipe')
+    snapshot = _source_snapshot(True)
+    if snapshot['integrated_science_commit'] != revision['source_commit']:
+        raise ValueError('independent native source revision differs')
+    output = dataset.artifact_path(directory, 'numerical')
+    if output.exists():
+        existing = dataset.read_json(output/'numerical-report.json')
+        if (existing['admission_closure']['revision_sha256'] != closure['revision_sha256'] or
+                existing['admission_closure']['receipts'] != closure['receipts']):
+            raise ValueError('numerical outputs differ from the authorized resume revision')
+        archive.read(output/'numerics.root',directory,existing['numerics_root_sha256'],
+                     existing['value_sha256'])
+        return {path.relative_to(directory).as_posix():dataset.sha(path)
+                for path in output.rglob('*') if path.is_file()}
+    with tempfile.TemporaryDirectory(prefix='.reduce-',dir=directory) as temporary:
+        work = Path(temporary)
+        tunes = closure['ordered_tunes']
+        selection = _selection(SimpleNamespace(charm_trigger=411,profile_id='inclusive',
+            activity_id=None,reference_tune='MONASH' if 'MONASH' in tunes else None),analysis)
+        admission = dict(closure,group_exposures={row['name']:row['block_counts'] for row in definition['tunes']})
+        run = native_runner.run_diagnostic(index,index_sha,analysis_path,analysis_sha,None,work,
+            selected_tunes=tunes,selection=selection,source=source,independent_admission=admission)
+        _verify_source_snapshot(snapshot)
+        request = p.ProjectionRequest.from_dict(dataset.read_json(Path(run['request_path'])),cold=True)
+        _, routes = native_v4.primitive_routes(source,request,analysis)
+        closure['primitive_routes_sha256'] = p.digest(routes)
+        p.validate(closure,'IndependentAdmission')
+        ledger = dict(snapshot,ledger_sha256=p.digest(snapshot))
+        campaign = native_v4.independent_accounting(request,closure)
+        provenance = _provenance(source,request,run,ledger,analysis,campaign)
+        result = native_v4_result.from_verified_diagnostic(request,run,_moments(run),
+            native_v4.collection_binding(source),provenance,routes,_capabilities(request),analysis,
+            campaign_state='INDEPENDENT_SAMPLE_COMPLETE',admission_closure=closure)
+        root = work/'numerics.root'
+        written = archive.write(result,root,work)
+        products = work/'family-products'
+        product_manifest = family_products.verify_products(products,run['family_products']['manifest_sha256'])
+        report = dict(schema='hadronization_independent_numerical_report_v1',
+            campaign_uuid=definition['campaign_uuid'],definition_sha256=pin,
+            admission_closure=closure,numerics_root_sha256=written['root_sha256'],
+            value_sha256=written['value_sha256'],
+            family_products_sha256=run['family_products']['manifest_sha256'],
+            point_count=run['checked_points'],factor_count=run['checked_factor_rows'],
+            comparison_exclusions=result.to_dict()['comparison_exclusions'],
+            build={key:value for key,value in run['build'].items() if key!='binary_path'},
+            diagnostics={key:run[key] for key in ('checked_status_counts','checked_boundary_rows',
+                'checked_denominator_rows','checked_block_primitive_rows')})
+        if product_manifest['runtime_map_sha256'] != closure['grouping_recipe_sha256']:
+            raise ValueError('independent family products differ from the grouping receipt')
+        prepared = work/'numerical'
+        prepared.mkdir()
+        _write(prepared/'numerical-report.json',report)
+        root.rename(prepared/'numerics.root')
+        products.rename(prepared/'family-products')
+        collection_api.q.publish_directory(prepared,output)
+    return {path.relative_to(directory).as_posix():dataset.sha(path)
+            for path in output.rglob('*') if path.is_file()}
+
+
 def run(args):
     work_root = _real_directory(args.work_root, 'v4 work root')
     os.environ['TMPDIR'] = str(work_root)

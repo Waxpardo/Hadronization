@@ -34,7 +34,17 @@ family_products=_load('native_runner_family_products','pipeline/reduce/family_pr
 def sha(path):
     return p.file_digest(path)
 
-def require_full_campaign_input(source,value):
+def require_full_campaign_input(source,value,independent_admission=None):
+    if value['schema'] == p.REQUEST_SCHEMA_INDEPENDENT:
+        if (independent_admission is None or source.index['layout'] != 'MERGED' or
+                source.index['schema'] != 'hadronization_independent_query_collection_v1' or
+                independent_admission['campaign_uuid'] != source.index['campaign'] or
+                independent_admission['collection_index_sha256'] != source.expected_sha256 or
+                independent_admission['ordered_tunes'] != value['scope']['ordered_tunes'] or
+                independent_admission['definition_sha256'] != value['sources']['campaign_descriptor_sha256']
+                or independent_admission['group_exposures'] != p.request_exposures(value)):
+            raise ValueError('native independent computation needs its exact admitted sample domain')
+        return
     if not value['completion']['require_campaign_complete']:
         return
     if (source.index['layout']!='MERGED' or
@@ -341,6 +351,21 @@ def compile_engine(work):
                        source_sha256=sha(source),statistics_sha256=sha(header),
                        compiler_id=compiler,compiler_version=compiler_version)
 
+def diagnostic_schema(request):
+    return ('hadronization_native_independent_diagnostic_v1'
+            if request['schema'] == p.REQUEST_SCHEMA_INDEPENDENT else
+            'hadronization_native_engine_diagnostic_v2')
+
+
+def verify_ordinal_factors(center, leaves, counts, factors):
+    expected = p.ordinal_factor_oracle(center, leaves, counts)
+    scale = max(abs(center), *map(abs, leaves), 1e-300)
+    tolerance = 64 * 2.220446049250313e-16 * scale
+    if any(not math.isclose(got, want, rel_tol=1e-12, abs_tol=tolerance)
+           for got, want in zip(factors, expected)):
+        raise ValueError('native independent signed factors differ from the pseudovalue oracle')
+
+
 def read_native_diagnostic(path,request):
     """Check C++ R/F rows against exact request/source-family identities."""
     value=request.to_dict() if hasattr(request,'to_dict') else request
@@ -348,6 +373,7 @@ def read_native_diagnostic(path,request):
     expected=typed.expected_point_keys
     families={tune:p.digest([member for member in value['sources']['members']
         if member['tune_id']==tune]) for tune in value['scope']['ordered_tunes']}
+    exposures = p.request_exposures(value) if value['schema'] == p.REQUEST_SCHEMA_INDEPENDENT else None
     def number(token):
         if token=='-':return None
         result=float.fromhex(token)
@@ -357,7 +383,7 @@ def read_native_diagnostic(path,request):
     activity_axis=next(axis for axis in value['axes'] if axis['id']=='nch')
     activity_bins=len(activity_axis['edges'])-1
     with Path(path).open(encoding='ascii') as stream:
-        if next(stream).rstrip('\n')!='hadronization_native_engine_diagnostic_v2':
+        if next(stream).rstrip('\n')!=diagnostic_schema(value):
             raise ValueError('native diagnostic output schema differs')
         ended=False;binding_seen=False
         for line in stream:
@@ -461,6 +487,9 @@ def read_native_diagnostic(path,request):
                 if any(not math.isclose(item['leave_mean'],mean,rel_tol=1e-12,
                                         abs_tol=1e-30) for item in family):
                     raise ValueError('native factor leave mean differs')
+                if exposures is not None:
+                    verify_ordinal_factors(row['center'], expected_leaves, exposures[tune],
+                                           [item['centered_factor'] for item in family])
         if row['variance'] is not None:
             recovered=sum(item['centered_factor']**2
                 for tune in tunes for block in range(1,11)
@@ -489,6 +518,7 @@ def verify_native_diagnostic_stream(path,request):
     value=typed.to_dict();expected=typed.expected_point_keys
     families={tune:p.digest([member for member in value['sources']['members']
         if member['tune_id']==tune]) for tune in value['scope']['ordered_tunes']}
+    exposures = p.request_exposures(value) if value['schema'] == p.REQUEST_SCHEMA_INDEPENDENT else None
     def number(token):
         if token=='-':return None
         result=float.fromhex(token)
@@ -497,7 +527,7 @@ def verify_native_diagnostic_stream(path,request):
     counts=dict(points=0,factors=0,boundaries=0,available_errors=0,
                 withheld_errors=0)
     with Path(path).open(encoding='ascii') as stream:
-        if next(stream).rstrip('\n')!='hadronization_native_engine_diagnostic_v2':
+        if next(stream).rstrip('\n')!=diagnostic_schema(value):
             raise ValueError('native diagnostic output schema differs')
         if next(stream).rstrip('\n').split('\t')!=['BIND',typed.request_sha256,
                                                    typed.scientific_request_sha256]:
@@ -541,6 +571,8 @@ def verify_native_diagnostic_stream(path,request):
                     if any(not math.isclose(mean,expected_mean,rel_tol=1e-12,
                                             abs_tol=1e-30) for mean in means):
                         raise ValueError('native factor leave mean differs')
+                    if exposures is not None:
+                        verify_ordinal_factors(center, declared, exposures[tune], factors)
                     recovered+=sum(factor*factor for factor in factors)
                 counts['factors']+=10
             if len(tunes)==1 and row[8]!='-':
@@ -782,7 +814,8 @@ def verify_native_denominator_stream(path,request,event_moments,block_path=None)
 
 def run_diagnostic(index_path,index_sha256,analysis_path,analysis_sha256,
                    request,work,collection_api=None,model_api=None,*,
-                   selected_tunes=None,selection=None,source=None):
+                   selected_tunes=None,selection=None,source=None,
+                   independent_admission=None):
     """One authenticated sparse/T1 scan and source-bound C++ diagnostic run."""
     started=time.perf_counter()
     work=Path(work).absolute();work.mkdir(parents=True,exist_ok=True)
@@ -840,7 +873,7 @@ def run_diagnostic(index_path,index_sha256,analysis_path,analysis_sha256,
                                       selected_tunes,species,selection)
     value=request.to_dict() if hasattr(request,'to_dict') else request
     typed=p.ProjectionRequest.from_dict(value,cold=True)
-    require_full_campaign_input(source,value)
+    require_full_campaign_input(source,value,independent_admission)
     request_path=work/'native-request.json'
     if request_path.exists() or request_path.is_symlink():
         raise FileExistsError(request_path)

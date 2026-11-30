@@ -16,6 +16,7 @@ import tempfile
 from . import projection as p, typed_nodes
 
 SCHEMA='hadronization_self_contained_typed_root_v4'
+INDEPENDENT_SCHEMA='hadronization_independent_typed_root_v1'
 
 FIELDS={
  'bindings':dict(schema='s',request_sha256='s',science_content_sha256='s',
@@ -233,13 +234,16 @@ def _rows(value,name):
                             finite=family['finite_mask'][block-1][slot]
                             valid=group['valid_mask'][slot] and family[
                                 'usable_mask'][slot]
+                            if value['schema']==p.RESULT_SCHEMA_INDEPENDENT:
+                                signed_factor=_num(family['signed_factors'][block-1][slot])
+                            else:
+                                signed_factor=math.sqrt(.9)*(_num(leaf)-_num(mean)) if valid else 0.
                             yield dict(group_id=group['id'],slot=slot,
                                 tune=family['tune_id'],source_family_sha256=
                                 family['source_family_digest'],block=block,
                                 finite=finite,valid=valid,leaf=_num(leaf),
                                 leave_mean=_num(mean),
-                                centered_factor=math.sqrt(.9)*(
-                                    _num(leaf)-_num(mean)) if valid else 0.)
+                                centered_factor=signed_factor)
     elif name=='class_boundaries':
         for item in value['resolved']['class_boundaries']:
             yield dict(tune=item['tune_id'],activity=item['activity_id'],
@@ -382,7 +386,7 @@ def write(value,output):
     import ROOT
     ROOT.gROOT.SetBatch(True)
     value=value.to_dict() if hasattr(value,'to_dict') else value
-    if value.get('schema')!=p.RESULT_SCHEMA_NATIVE:
+    if value.get('schema') not in p.NATIVE_RESULT_SCHEMAS:
         raise ValueError('v4 ROOT writer requires canonical v4 result')
     p.ProjectionResult.from_dict(value,cold=True)
     output=Path(output).absolute()
@@ -391,13 +395,14 @@ def write(value,output):
     descriptor,temporary=tempfile.mkstemp(prefix='.'+output.name+'.',
                                           suffix='.root',dir=output.parent)
     os.close(descriptor)
+    schema = INDEPENDENT_SCHEMA if value['schema']==p.RESULT_SCHEMA_INDEPENDENT else SCHEMA
     try:
         file=ROOT.TFile.Open(temporary,'RECREATE')
         if not file or file.IsZombie():raise ValueError('v4 ROOT cannot create')
         try:
             nodes,root_id=_node_tree(ROOT,value)
             nodes.Write()
-            metadata=dict(schema=SCHEMA,payload_schema=value['schema'],
+            metadata=dict(schema=schema,payload_schema=value['schema'],
                 root_node=root_id,value_sha256=p.digest(value),
                 request_sha256=value['request_sha256'],
                 science_content_sha256=value['science_content_sha256'],
@@ -419,7 +424,7 @@ def write(value,output):
         p._reducer().fsync_directory(output.parent)
     finally:
         if os.path.exists(temporary):os.unlink(temporary)
-    return dict(schema=SCHEMA,path=str(output),root_sha256=root_sha,
+    return dict(schema=schema,path=str(output),root_sha256=root_sha,
                 root_bytes=output.stat().st_size,value_sha256=p.digest(value),
                 direct_tables={name:sum(1 for _ in _rows(value,name))
                                for name in _fields(value)})
@@ -444,8 +449,8 @@ def read(path,expected_root_sha256,expected_value_sha256):
         if set(meta)!={'schema','payload_schema','root_node','value_sha256',
                 'request_sha256','science_content_sha256',
                 'collection_index_sha256','member_files_sha256'} or \
-                meta['schema']!=SCHEMA or \
-                meta['payload_schema']!=p.RESULT_SCHEMA_NATIVE or \
+                (meta['schema'],meta['payload_schema']) not in {
+                    (SCHEMA,p.RESULT_SCHEMA_NATIVE),(INDEPENDENT_SCHEMA,p.RESULT_SCHEMA_INDEPENDENT)} or \
                 meta['value_sha256']!=expected_value_sha256:
             raise ValueError('v4 ROOT metadata schema/value differs')
         nodes=file.Get('nodes')
@@ -454,7 +459,7 @@ def read(path,expected_root_sha256,expected_value_sha256):
             raise ValueError('v4 ROOT typed node branches differ')
         value=_decode_nodes(nodes,meta['root_node'])
         p.ProjectionResult.from_dict(value,cold=True)
-        if p.digest(value)!=expected_value_sha256 or \
+        if value['schema']!=meta['payload_schema'] or p.digest(value)!=expected_value_sha256 or \
                 any(meta[field]!=value[source] for field,source in (
                     ('request_sha256','request_sha256'),
                     ('science_content_sha256','science_content_sha256'))) or \

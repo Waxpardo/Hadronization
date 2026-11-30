@@ -47,6 +47,7 @@ WORK_AREAS = {
     "analyze": ("analysis-work", "analyzed"),
     "query": ("query-work", "query"),
     "merge": ("merge-work", "merged"),
+    "reduce": ("numerical",),
 }
 # Reserve entire known allocation domains, including failed streams.
 HISTORICAL_SEEDS = (
@@ -499,6 +500,30 @@ def validate_stage(directory, definition, pin, stage, receipt):
             artifact_path(directory, merged), artifacts[merged], artifact_path(directory, lineage),
             artifacts[lineage], verification_path=artifact_path(directory, "merged/merge-verification.json"),
             expected_verification_sha256=artifacts["merged/merge-verification.json"])
+    elif stage == "reduce":
+        root = "numerical/numerics.root"
+        report_name = "numerical/numerical-report.json"
+        manifest_name = "numerical/family-products/manifest.json"
+        expected.update((root, report_name, manifest_name))
+        report = read_json(artifact_path(directory, report_name))
+        manifest = read_json(artifact_path(directory, manifest_name))
+        closure = report["admission_closure"]
+        if (report["schema"] != "hadronization_independent_numerical_report_v1"
+                or report["definition_sha256"] != pin or report["campaign_uuid"] != definition["campaign_uuid"]
+                or report["numerics_root_sha256"] != artifacts[root]
+                or report["family_products_sha256"] != artifacts[manifest_name]
+                or closure["revision_sha256"] != artifacts[identity_name]
+                or closure["source_commit"] != identity["source_commit"]
+                or any(closure["receipts"][parent] != sha(directory / f"receipts/{parent}.json")
+                       for parent in ("generate", "analyze", "query", "merge"))
+                or closure["grouping_recipe_sha256"] != manifest["runtime_map_sha256"]):
+            raise ValueError("numerical report differs from the frozen sample or its accepted parents")
+        check_digest(report["value_sha256"], "numerical payload digest")
+        for name, fact in manifest["files"].items():
+            path = f"numerical/family-products/{name}"
+            if artifacts[path] != fact["sha256"] or artifact_path(directory, path).stat().st_size != fact["bytes"]:
+                raise ValueError("numerical family product differs from its manifest")
+            expected.add(path)
     else:
         raise ValueError(f"{stage} has no complete-stage validator")
     require_inventory(receipt, expected)
@@ -737,6 +762,12 @@ def run_merge(directory, definition, revision):
             for path in [index, *sorted(output.iterdir())]}
 
 
+def run_reduce(directory, definition, revision):
+    from pipeline.reduce.public_v4 import run_independent
+
+    return run_independent(directory, definition, revision)
+
+
 def add_parser(sub):
     sample = sub.add_parser("sample", help="define and inspect an independent sample")
     commands = sample.add_subparsers(dest="sample_command", required=True)
@@ -756,7 +787,7 @@ def add_parser(sub):
     run = commands.add_parser("run", help="run a local stage on the independent sample")
     run.add_argument("--sample", type=Path, required=True)
     run.add_argument("--definition-sha256", help="independent sample definition pin")
-    run.add_argument("--stage", choices=("generate", "analyze", "query", "merge"), required=True)
+    run.add_argument("--stage", choices=("generate", "analyze", "query", "merge", "reduce"), required=True)
     run.add_argument("--backend", choices=("local",), default="local")
     run.add_argument("--resume", action="store_true", help="verify and reuse exact local intermediates")
     run.add_argument("--stage-revision", type=Path,
@@ -791,7 +822,8 @@ def command(args):
                 else:
                     if args.pythia_prefix is not None:
                         raise ValueError("--pythia-prefix is only used by the generation stage")
-                    work = {"analyze": run_analysis, "query": run_query, "merge": run_merge}[args.stage]
+                    work = {"analyze": run_analysis, "query": run_query, "merge": run_merge,
+                            "reduce": run_reduce}[args.stage]
                     value = run_local_stage(directory, definition, pin, args.stage, work,
                                             resume=args.resume, revision_path=args.stage_revision)
             else:
