@@ -1099,16 +1099,28 @@ def write_native_transport(source, primitives, g9, t1, event_totals, path,
         raise ValueError('native transport requested tune domain differs')
     selected_members=[member for member in source.index['sources']
                       if member['tune'] in tunes]
+    independent = 'ordinal_start' in selected_members[0]
     expected_exposure = {}
     for member in selected_members:
         count = member['events']
         if type(count) is not int or count < 1:
             raise ValueError('native event exposure differs from authenticated sources')
-        key = (member['tune'], member['block'])
-        expected_exposure[key] = expected_exposure.get(key, 0) + count
+        if ('ordinal_start' in member) != independent:
+            raise ValueError('native event exposure mixes assignment contracts')
+        if independent:
+            counts = member['block_counts']
+            if (member['block'] != 0 or len(counts) != 10 or sum(counts) != count or
+                    any(type(value) is not int or value < 0 for value in counts)):
+                raise ValueError('native ordinal block exposure differs')
+            groups = enumerate(counts, 1)
+        else:
+            groups = ((member['block'], count),)
+        for block, events in groups:
+            key = (member['tune'], block)
+            expected_exposure[key] = expected_exposure.get(key, 0) + events
     if ({tune for tune, _ in expected_exposure} != tunes or
             not isinstance(event_totals, dict) or
-            any(type(count) is not int or count < 1
+            any(type(count) is not int or count < (0 if independent else 1)
                 for count in event_totals.values()) or
             event_totals != expected_exposure):
         raise ValueError('native event exposure differs from authenticated sources')
@@ -1139,7 +1151,8 @@ def write_native_transport(source, primitives, g9, t1, event_totals, path,
                                                  suffix='.tmp',dir=path.parent)
     try:
         with os.fdopen(descriptor,'w',encoding='ascii',newline='\n') as stream:
-            lines = ['hadronization_native_primitives_v1',
+            lines = [('hadronization_native_independent_primitives_v1' if independent else
+                      'hadronization_native_primitives_v1'),
                      'SOURCE\t{}\t{}\t{}'.format(source.expected_sha256,
                         source.index['scientific_identity_sha256'],
                         source.index['analysis_sha256'])]

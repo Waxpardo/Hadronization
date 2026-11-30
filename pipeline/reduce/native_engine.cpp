@@ -108,6 +108,15 @@ struct Data {
   std::map<std::string,std::uint64_t> supportUpper;
   std::set<std::string> tunes;
   int activityBins=0;
+  bool independent=false;
+
+  std::vector<double> Exposure(const std::string& tune) const {
+    if (!independent) return {};
+    std::vector<double> counts;
+    counts.reserve(10);
+    for (int block=1;block<=10;++block) counts.push_back(exposure.at({tune,block}));
+    return counts;
+  }
 };
 double ValueOf(const Weighted& cell) { return cell.value; }
 template<class Value> double ValueOf(const Value& value) {
@@ -122,9 +131,11 @@ Data ReadData(const std::string& path,const std::string& expectedIndex) {
   std::ifstream input(path);
   std::string line;
   if (!input || !std::getline(input,line) ||
-      line!="hadronization_native_primitives_v1")
+      (line!="hadronization_native_primitives_v1" &&
+       line!="hadronization_native_independent_primitives_v1"))
     throw std::runtime_error("native transport header differs");
   Data data;
+  data.independent=line=="hadronization_native_independent_primitives_v1";
   if (!std::getline(input,line)) throw std::runtime_error("native source binding is absent");
   auto fields=Fields(line);Need(fields,4);
   if (fields[0]!="SOURCE" || fields[1]!=expectedIndex)
@@ -210,7 +221,7 @@ Data ReadData(const std::string& path,const std::string& expectedIndex) {
       Need(fields,4);
       const EKey key{fields[1],SourceBlock(fields[2])};
       const int events=Integer(fields[3]);
-      if (events<1 || !data.exposure.emplace(key,events).second)
+      if (events<(data.independent?0:1) || !data.exposure.emplace(key,events).second)
         throw std::runtime_error("native exposure key/count differs");
       data.tunes.insert(fields[1]);
     } else throw std::runtime_error("native transport record differs");
@@ -223,6 +234,16 @@ Data ReadData(const std::string& path,const std::string& expectedIndex) {
     for (int block=1;block<=10;++block)
       if (!data.exposure.count({tune,block}))
         throw std::runtime_error("native ten-block event exposure is incomplete");
+  if (data.independent) {
+    for (const auto& tune:data.tunes) {
+      const auto counts=data.Exposure(tune);
+      const auto total=static_cast<std::int64_t>(HR::Sum(counts));
+      if (total<1) throw std::runtime_error("independent tune has zero total exposure");
+      for (std::size_t group=0;group<counts.size();++group)
+        if (counts[group]!=(total+9-static_cast<std::int64_t>(group))/10)
+          throw std::runtime_error("native exposure differs from the exact ordinal partition");
+    }
+  }
   if (!data.supportUpper.empty()) {
     if (data.supportUpper.size()!=4 ||
         data.supportUpper.at("activity") <
@@ -602,7 +623,7 @@ class Evaluator {
         bool resolved=false;
         try {
           const auto audit=HR::AuditActivityThreshold(BlockHistograms(tune),
-                                                      percentile);
+                                                      percentile,{},data_.Exposure(tune));
           resolved=audit.statisticallyResolved &&
               (data_.supportUpper.empty() ||
                NumericallyResolvedActivityThreshold(tune,audit));
@@ -661,11 +682,17 @@ class Evaluator {
         series.push_back(std::move(numerator));
       }
     };
-    append(point.tune,false);
-    if (!point.referenceTune.empty())append(point.referenceTune,true);
     HR::JackknifeResult audit;
     audit.blocks=10;
-    HR::AuditDenominators(series,HR::EstimatorPolicy{},audit);
+    append(point.tune,false);
+    if (data_.independent) {
+      HR::AuditDenominators(series,HR::EstimatorPolicy{},audit,data_.Exposure(point.tune));
+      series.clear();
+    }
+    if (!point.referenceTune.empty())append(point.referenceTune,true);
+    HR::AuditDenominators(series,HR::EstimatorPolicy{},audit,
+                          point.referenceTune.empty()?std::vector<double>{}:
+                              data_.Exposure(point.referenceTune));
     return audit.reasons;
   }
 
@@ -1105,7 +1132,8 @@ void Evaluate(const Data& data,const Queries& query,const std::string& path,
     denominators<<"hadronization_native_denominator_parents_v1\n";
     denominators<<"BIND\t"<<query.requestSha<<'\t'<<query.scientificRequestSha<<'\n';
   }
-  output<<"hadronization_native_engine_diagnostic_v2\n";
+  output<<(data.independent?"hadronization_native_independent_diagnostic_v1\n":
+                            "hadronization_native_engine_diagnostic_v2\n");
   output<<"BIND\t"<<query.requestSha<<'\t'<<query.scientificRequestSha<<'\n';
   Evaluator evaluator(data,query);
   for (const auto& point:query.points) {
@@ -1172,15 +1200,34 @@ void Evaluate(const Data& data,const Queries& query,const std::string& path,
         }
       }
     }
-    const auto familyVariance=[](const std::vector<double>& leaves) {
+    const auto familyVariance=[&](const std::vector<double>& leaves,
+                                  const std::vector<double>& factors) {
+      if (data.independent) {
+        if (factors.empty()) return std::numeric_limits<double>::quiet_NaN();
+        std::vector<double> squared;
+        for (const double factor:factors) squared.push_back(factor*factor);
+        return HR::Sum(squared);
+      }
       if (!HR::FiniteVector(leaves)) return std::numeric_limits<double>::quiet_NaN();
       const double mean=HR::Sum(leaves)/10.0;
       std::vector<double> squared;
       for (const double leaf:leaves) squared.push_back((leaf-mean)*(leaf-mean));
       return 0.9*HR::Sum(squared);
     };
-    const double variance=familyVariance(sourceLeaves)+
-        (referenceLeaves.empty()?0.0:familyVariance(referenceLeaves));
+    std::vector<double> sourceFactors,referenceFactors;
+    bool incompleteExposure=false;
+    if (data.independent) {
+      const auto sourceExposure=data.Exposure(point.tune);
+      sourceFactors=HR::ExposureAwareFactors(center,sourceLeaves,sourceExposure);
+      incompleteExposure=!HR::CompleteExposure(sourceExposure);
+      if (!point.referenceTune.empty()) {
+        const auto referenceExposure=data.Exposure(point.referenceTune);
+        referenceFactors=HR::ExposureAwareFactors(center,referenceLeaves,referenceExposure);
+        incompleteExposure=incompleteExposure || !HR::CompleteExposure(referenceExposure);
+      }
+    }
+    const double variance=familyVariance(sourceLeaves,sourceFactors)+
+        (referenceLeaves.empty()?0.0:familyVariance(referenceLeaves,referenceFactors));
     const bool marginResolved=point.classId<=0 ||
         (evaluator.MarginResolved(point.tune,point.classId) &&
          (point.referenceTune.empty() ||
@@ -1199,6 +1246,7 @@ void Evaluate(const Data& data,const Queries& query,const std::string& path,
           <<(valid?Hex(std::sqrt(variance)):"-")<<'\t'
           <<Leaves(sourceLeaves)<<'\t'<<Leaves(referenceLeaves)<<'\t'
           <<(deterministic?"DETERMINISTIC_ACCOUNTING":
+              hasCenter && incompleteExposure?"INCOMPLETE_BLOCK_SET":
               unstable?"CLASS_BOUNDARY_UNSTABLE":
               !marginResolved?"CLASS_BOUNDARY_UNRESOLVED":
               !g9SourceFailure.empty()?g9SourceFailure:
@@ -1209,7 +1257,8 @@ void Evaluate(const Data& data,const Queries& query,const std::string& path,
               !std::isfinite(variance)?"UNDEFINED_LEAF":"-")<<'\t'
           <<Hex(variance)<<'\n';
     const auto emitFamily=[&](const std::string& tune,
-                              const std::vector<double>& leaves) {
+                              const std::vector<double>& leaves,
+                              const std::vector<double>& factors) {
       if (leaves.empty()) return;
       if (leaves.size()!=10)throw std::runtime_error("native factor K10 domain differs");
       const bool finite=HR::FiniteVector(leaves);
@@ -1221,12 +1270,13 @@ void Evaluate(const Data& data,const Queries& query,const std::string& path,
         output<<"F\t"<<point.id<<'\t'<<tune<<'\t'
               <<query.sourceFamilyDigests.at(tune)<<'\t'<<block<<'\t'
               <<int(active)<<'\t'<<Hex(leaf)<<'\t'<<Hex(mean)<<'\t'
-              <<(active?Hex(std::sqrt(0.9)*(leaf-mean)):"-")<<'\n';
+              <<(active?Hex(data.independent?factors.at(block-1):
+                                            std::sqrt(0.9)*(leaf-mean)):"-")<<'\n';
       }
     };
-    emitFamily(point.tune,sourceLeaves);
+    emitFamily(point.tune,sourceLeaves,sourceFactors);
     if (!point.referenceTune.empty())
-      emitFamily(point.referenceTune,referenceLeaves);
+      emitFamily(point.referenceTune,referenceLeaves,referenceFactors);
     if (blocks) {
       const auto emitBlocks=[&](const std::string& tune){
         for (int block=1;block<=10;++block) {

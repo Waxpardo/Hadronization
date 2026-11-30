@@ -254,24 +254,30 @@ def generate(directory, definition, pin, pythia_prefix=None):
             if status["state"] == "valid":
                 return dataset.read_json(path)
             raise ValueError(f"generation receipt needs inspection: {status['state']}")
-        frozen_inputs(definition)
-        try:
-            runtime = generation_runtime(pythia_prefix)
-        except ValueError as error:
-            raise ValueError(f"generation preflight failed: {error}; run hadronization doctor") from error
-        producer, validator, build = generation_build(
-            dataset.artifact_path(directory, "generation-build"), runtime)
         build_name, tunes, expected_paths, attempts = generation_inventory(directory, definition)
-        artifacts = {build_name: dataset.sha(directory / build_name)}
+        needs_workers = not all((evidence / "accepted.json").is_file() for _, _, evidence in attempts)
+        if needs_workers:
+            frozen_inputs(definition)
+            try:
+                runtime = generation_runtime(pythia_prefix)
+            except ValueError as error:
+                raise ValueError(f"generation preflight failed: {error}; run hadronization doctor") from error
+            producer, validator, build = generation_build(
+                dataset.artifact_path(directory, "generation-build"), runtime)
+        else:
+            build = dataset.read_json(dataset.artifact_path(directory, build_name))
+        artifacts = {build_name: dataset.sha(dataset.artifact_path(directory, build_name))}
         try:
             for source, tune, evidence in attempts:
-                receipt = raw_attempt(directory, definition, pin, source, tune,
-                                      producer, validator, build, runtime)
-                artifacts[source["raw_path"]] = receipt["sha256"]
+                if needs_workers:
+                    raw_attempt(directory, definition, pin, source, tune,
+                                producer, validator, build, runtime)
+                raw = dataset.artifact_path(directory, source["raw_path"])
+                artifacts[source["raw_path"]] = dataset.sha(raw)
                 for name in ("accepted.json", "reservation.json", "producer.log", "validator.log",
                              f"scratch/{Path(tune['card']).name}"):
-                    path = evidence / name
-                    artifacts[path.relative_to(directory).as_posix()] = dataset.sha(path)
+                    artifact_name = (evidence / name).relative_to(directory).as_posix()
+                    artifacts[artifact_name] = dataset.sha(dataset.artifact_path(directory, artifact_name))
             expected_raw = {source["raw_path"] for source in definition["sources"]}
             actual_raw = {path.relative_to(directory).as_posix()
                           for path in (directory / "raw").rglob("*.root")}
@@ -280,7 +286,7 @@ def generate(directory, definition, pin, pythia_prefix=None):
             result = {"definition_sha256": pin, "stage": "generate", "state": "valid",
                       "parents": {}, "artifacts": artifacts,
                       "accepted_successes": {name: tune["events"] for name, tune in tunes.items()},
-                      "runtime": runtime["diagnostics"]}
+                      "runtime": build["runtime"]}
             dataset.validate_stage(directory, definition, pin, "generate", result)
         except (OSError, RuntimeError, ValueError) as error:
             submit.atomic_json(path, {"definition_sha256": pin, "stage": "generate",

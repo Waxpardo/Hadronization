@@ -317,7 +317,7 @@ inline ActivityThresholdAudit AuditActivityThreshold(
 // evaluated. Reusing pooled class membership would change the estimator.
 inline ReclassifiedRatioResult ReclassifiedActivityRatio(
     const std::vector<std::vector<ActivityAtom>>& blockAtoms,
-    const ActivityClassSpec& spec) {
+    const ActivityClassSpec& spec, const std::vector<double>& exposure = {}) {
   ReclassifiedRatioResult result;
   if (blockAtoms.empty() || blockAtoms.front().empty())
     throw std::invalid_argument("activity block atoms are empty");
@@ -376,6 +376,10 @@ inline ReclassifiedRatioResult ReclassifiedActivityRatio(
     result.uncertaintyStatus = "INCOMPLETE_BLOCK_COVERAGE";
     return result;
   }
+  if (!exposure.empty() && !CompleteExposure(exposure)) {
+    result.uncertaintyStatus = "INCOMPLETE_BLOCK_SET";
+    return result;
+  }
   result.complements.reserve(10);
   for (std::size_t omitted = 0; omitted < 10; ++omitted) {
     ActivityClassBoundary boundary;
@@ -393,7 +397,15 @@ inline ReclassifiedRatioResult ReclassifiedActivityRatio(
   std::vector<double> terms;
   for (double leaf : result.complements)
     terms.push_back((leaf-result.leaveMean)*(leaf-result.leaveMean));
-  result.variance = 0.9 * Sum(terms);
+  if (!exposure.empty() && !EqualExposure(exposure)) {
+    const auto factors = ExposureAwareFactors(result.center, result.complements, exposure);
+    if (factors.empty()) return result;
+    terms.clear();
+    for (double factor : factors) terms.push_back(factor * factor);
+    result.variance = Sum(terms);
+  } else {
+    result.variance = 0.9 * Sum(terms);
+  }
   if (std::any_of(result.deleteOneBoundaries.begin(),
                   result.deleteOneBoundaries.end(),
                   [&](const ActivityClassBoundary& leaf) {
