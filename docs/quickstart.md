@@ -156,18 +156,36 @@ use the saved-result render command above.
 
 ## Prepare HTCondor generation
 
+For v2 generation, qualify the runtime in the target Linux environment.
+Use shared checkout and sample paths. Save canonical
+`./hadronization sample runtime` output from the execute container to a new
+file, review that record,
+and use its SHA-256 in the measured resource policy. Initialize with
+`sample init --generation-policy POLICY.json` and place that exact runtime
+record at `condor/generation-runtime.json` inside the sample. Retain the
+definition and prepare-plan SHA-256 pins independently of the sample.
+The [CLI reference](cli-reference.md#hadronization-sample) lists policy fields.
+
 ```sh
-./hadronization sample run --sample /path/to/sample --stage generate --backend condor --prepare
 ./hadronization sample run --sample /path/to/sample --stage generate --backend condor \
-  --submit --plan-sha256 PLAN_SHA256
-./hadronization sample run --sample /path/to/sample --stage generate --backend condor --collect
+  --definition-sha256 DEFINITION_SHA256 --prepare
+./hadronization sample run --sample /path/to/sample --stage generate --backend condor \
+  --definition-sha256 DEFINITION_SHA256 --submit --plan-sha256 PLAN_SHA256
+./hadronization sample run --sample /path/to/sample --stage generate --backend condor \
+  --definition-sha256 DEFINITION_SHA256 --release-next --plan-sha256 PLAN_SHA256
+./hadronization sample run --sample /path/to/sample --stage generate --backend condor \
+  --definition-sha256 DEFINITION_SHA256 --collect --plan-sha256 PLAN_SHA256
 ```
 
-Preparation writes an inert descriptor for the recorded source and shared
-filesystem paths. Submission requires the independently recorded plan digest
-and site scheduler access. Collection checks every source claim and publishes
-the generation receipt. Inspect the submission record if the scheduler
-acknowledgement is ambiguous. Prepare in the shared checkout and sample paths
-visible to the workers. The current adapter has local scheduler simulations.
-The 250,000-event CPU, wall and storage envelope and the target scheduler
-runtime require separate measurements.
+Preparation is inert. Submission places every v2 process on hold.
+Invoke `--release-next` once per source. After each release, observe the
+specific scheduler process and wait for its successful exit before invoking
+the command again. Collection requires success and validated outputs from
+every source. Inspect the retained records after a failure, unexpected hold
+or ambiguous scheduler acknowledgement. A started worker reserves its
+identity durably, so eviction or rematch cannot start a second producer.
+
+Existing v1 definitions use their original `--prepare`, `--submit` and
+`--collect` behavior and default limits. Native target runtime,
+the 250,000-event CPU and wall envelope, and simultaneous storage occupancy
+require measurement before submitting qualification jobs.

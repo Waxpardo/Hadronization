@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "hadronization_independent_sample_v1"
+SCHEMA_V2 = "hadronization_independent_sample_v2"
 DEFAULT_JOB_EVENTS = 250_000
 MAX_JOB_EVENTS = (1 << 20) - 1
 MAX_JOBS_PER_TUNE = 1 << 14
@@ -164,6 +165,60 @@ def source_inventory(tunes, cap, seed_start):
     return sources
 
 
+CONDOR_CATEGORIES = (("express", 600), ("short", 14400), ("medium", 86400), ("long", 345600))
+
+
+def condor_job_category(seconds):
+    for category, maximum in CONDOR_CATEGORIES:
+        if seconds <= maximum:
+            return category
+    raise ValueError("whole-job runtime exceeds the Stoomboot long category")
+
+
+def checked_generation_policy(value):
+    required = {"cpu_seconds", "wall_seconds"}
+    if not isinstance(value, dict) or set(value) not in (required, required | {"condor"}):
+        raise ValueError("generation policy requires cpu_seconds, wall_seconds and optional condor")
+    limit = (1 << 31) - 1
+    for name in sorted(required):
+        checked_int(value[name], 1, limit, name)
+    if "condor" in value:
+        condor = value["condor"]
+        if not isinstance(condor, dict) or set(condor) != {
+                "request_memory_mib", "request_disk_kib", "max_runtime_seconds",
+                "os_family", "dispatch", "generation_runtime_sha256"}:
+            raise ValueError("Condor generation policy fields differ from the v2 contract")
+        for name in ("request_memory_mib", "request_disk_kib", "max_runtime_seconds"):
+            checked_int(condor[name], 1, limit, name)
+        if condor["os_family"] != "el9" or condor["dispatch"] != "held_serial":
+            raise ValueError("Condor generation requires el9 and held_serial")
+        if condor["max_runtime_seconds"] <= 2 * value["wall_seconds"]:
+            raise ValueError("whole-job runtime must exceed both child wall limits combined")
+        condor_job_category(condor["max_runtime_seconds"])
+        check_digest(condor["generation_runtime_sha256"], "admitted generation runtime")
+    return value
+
+
+def generation_policy(definition):
+    if definition["schema"] == SCHEMA_V2:
+        return checked_generation_policy(definition.get("generation_policy"))
+    if definition["schema"] != SCHEMA or "generation_policy" in definition:
+        raise ValueError("unsupported sample definition schema or policy")
+    from pipeline.generate import submit
+
+    return {"cpu_seconds": submit.MAX_CPU_SECONDS, "wall_seconds": submit.MAX_WALL_SECONDS}
+
+
+def generation_policy_binding(definition):
+    if definition["schema"] == SCHEMA:
+        return {}
+    policy = generation_policy(definition)
+    binding = {"generation_policy_sha256": hashlib.sha256(canonical(policy)).hexdigest()}
+    if "condor" in policy:
+        binding["generation_runtime_sha256"] = policy["condor"]["generation_runtime_sha256"]
+    return binding
+
+
 def resource_requirements(definition):
     reference = read_json(ROOT / "data/bulk-storage.json")
     baseline_events = read_json(ROOT / "data/analyzed-inventory.json")["events"]
@@ -171,8 +226,10 @@ def resource_requirements(definition):
     historical = {name: row["root_bytes"] for name, row in reference["planes"].items()}
     projected = {name: (size * planned_events + baseline_events - 1) // baseline_events
                  for name, size in historical.items()}
+    policy = generation_policy(definition)
     return {
-        "cpu_guard_seconds": 3600, "wall_guard_seconds": 14400,
+        "cpu_guard_seconds": policy["cpu_seconds"], "wall_guard_seconds": policy["wall_seconds"],
+        **({"condor": policy["condor"]} if "condor" in policy else {}),
         "local_workers": 1, "measured_250k_runtime": None,
         "historical_storage_basis": {"campaign": reference["campaign"],
                                      "events": baseline_events, "root_bytes": historical},
@@ -258,7 +315,9 @@ def write_new(path, content):
         os.fsync(stream.fileno())
 
 
-def make_definition(directory, targets, cap, label, seed_start):
+def make_definition(directory, targets, cap, label, seed_start, generation_policy=None):
+    if generation_policy is not None:
+        checked_generation_policy(generation_policy)
     directory = sample_path(directory)
     if directory == ROOT or ROOT in directory.parents:
         raise ValueError("put an independent sample outside the repository checkout")
@@ -297,6 +356,8 @@ def make_definition(directory, targets, cap, label, seed_start):
                   "cross_institution_reuse_checked": False},
         "sources": source_inventory(tunes, cap, start),
     }
+    if generation_policy is not None:
+        definition.update(schema=SCHEMA_V2, generation_policy=generation_policy)
     contents = canonical(definition)
     digest = hashlib.sha256(contents).hexdigest()
     write_new(directory / "definition.json", contents)
@@ -311,8 +372,9 @@ def read_definition(directory, expected_sha=None):
     if sha(path) != pin or (expected_sha is not None and pin != expected_sha):
         raise ValueError("sample definition differs from its init pin")
     definition = read_json(path)
-    if definition.get("schema") != SCHEMA:
+    if definition.get("schema") not in (SCHEMA, SCHEMA_V2):
         raise ValueError("unsupported sample definition schema")
+    generation_policy(definition)
     identity = uuid.UUID(definition["campaign_uuid"])
     if str(identity) != definition["campaign_uuid"] or identity.version != 4:
         raise ValueError("invalid sample campaign UUID")
@@ -1138,6 +1200,9 @@ def add_parser(sub):
     init.add_argument("--tunes", nargs="+")
     init.add_argument("--seed-start", type=int)
     init.add_argument("--label")
+    init.add_argument("--generation-policy", type=Path, help="typed JSON resource limits for a v2 sample")
+    runtime = commands.add_parser("runtime", help="print the actual generation runtime for admission")
+    runtime.add_argument("--pythia-prefix", type=Path)
     for name in ("plan", "status"):
         command = commands.add_parser(name)
         command.add_argument("--sample", type=Path, required=True)
@@ -1158,8 +1223,10 @@ def add_parser(sub):
     scheduler.add_argument("--prepare",action="store_true",help="write an inert Condor generation plan")
     scheduler.add_argument("--submit",action="store_true",help="submit a pinned generation plan exactly once")
     scheduler.add_argument("--collect",action="store_true",help="publish completed Condor generation claims")
+    scheduler.add_argument("--release-next",action="store_true",help="release one verified held v2 source")
     scheduler.add_argument("--worker-source",type=int,help=argparse.SUPPRESS)
-    run.add_argument("--plan-sha256")
+    run.add_argument("--worker-cluster",type=int,help=argparse.SUPPRESS)
+    run.add_argument("--plan-sha256",help="independently retained Condor plan manifest pin")
     run.add_argument("--condor-submit-executable",type=Path)
     run.add_argument("--pythia-prefix", type=Path,
                      help="existing PYTHIA 8.317 installation for this local run")
@@ -1167,10 +1234,18 @@ def add_parser(sub):
 
 def command(args):
     try:
+        if args.sample_command == "runtime":
+            from pipeline.generate import independent
+
+            value = independent.runtime_record(independent.generation_runtime(args.pythia_prefix))
+            print(canonical(value).decode(), end="")
+            return 0
         if args.sample_command == "init":
             targets = targets_for(args.tunes, args.events_per_tune, args.from_definition)
+            policy = (checked_generation_policy(read_json(args.generation_policy))
+                      if args.generation_policy is not None else None)
             definition, pin = make_definition(args.output, targets, args.events_per_job,
-                                              args.label or args.output.name, args.seed_start)
+                                              args.label or args.output.name, args.seed_start, policy)
             value = {"sample": str(args.output.resolve()), "definition_sha256": pin,
                      "campaign_uuid": definition["campaign_uuid"],
                      "sources": len(definition["sources"]), "seeds": definition["seeds"]}
@@ -1188,6 +1263,10 @@ def command(args):
                     value["condor_submission"] = (read_json(outcome)["state"] if outcome.is_file()
                                                   else "UNKNOWN_SUBMISSION")
             elif args.sample_command == "run":
+                if definition["schema"] == SCHEMA_V2 and args.definition_sha256 is None:
+                    raise ValueError("v2 sample run requires an independently retained definition pin")
+                if args.worker_cluster is not None and (args.backend != "condor" or args.worker_source is None):
+                    raise ValueError("a worker cluster is only valid for a Condor worker")
                 drawing = None
                 if args.analysis_target_bytes is not None:
                     if args.stage != "analyze":
@@ -1203,7 +1282,8 @@ def command(args):
                             args.stage_revision is None and drawing is None and args.analysis_target_bytes is None):
                         raise ValueError("revision output requires an explicit local downstream or drawing revision")
                     directory = retain_ancestors(directory,args.revision_output,definition,pin,args.stage,args.resume)
-                scheduler_options = (args.prepare,args.submit,args.collect,args.worker_source is not None)
+                scheduler_options = (args.prepare, args.submit, args.collect, args.release_next,
+                                     args.worker_source is not None)
                 if args.backend == "condor":
                     from pipeline.generate import independent_condor
 
@@ -1217,13 +1297,12 @@ def command(args):
                         value = independent_condor.submit_once(directory,definition,pin,args.plan_sha256,
                                                                 args.condor_submit_executable)
                     elif args.worker_source is not None:
-                        value = independent_condor.worker(directory,definition,pin,args.worker_source,args.pythia_prefix)
+                        value = independent_condor.worker(directory, definition, pin, args.worker_source,
+                                                          args.pythia_prefix, args.worker_cluster)
+                    elif args.release_next:
+                        value = independent_condor.release_next(directory, definition, pin, args.plan_sha256)
                     else:
-                        from pipeline.generate.independent import generate
-
-                        if not (directory/"condor/submission/reservation.json").is_file():
-                            raise ValueError("Condor collect requires the existing submission reservation")
-                        value = generate(directory,definition,pin)
+                        value = independent_condor.collect(directory, definition, pin, args.plan_sha256)
                     print(json.dumps(value,indent=2,sort_keys=True,allow_nan=False))
                     return 0
                 if any(scheduler_options) or args.plan_sha256 or args.condor_submit_executable:

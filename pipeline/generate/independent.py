@@ -1,15 +1,22 @@
 """Run the ordinary producer and raw validator on a local sample definition."""
 
 import fcntl
+from functools import partial
+import json
 import os
 from pathlib import Path
+import platform
 import resource
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
 from pipeline import dataset
 from pipeline.generate import submit
+
+
+RUNTIME_RECORD = "condor/generation-runtime.json"
 
 
 def frozen_inputs(definition):
@@ -30,8 +37,7 @@ def frozen_inputs(definition):
     return commit
 
 
-def cpu_guard():
-    limit = submit.MAX_CPU_SECONDS
+def cpu_guard(limit):
     resource.setrlimit(resource.RLIMIT_CPU, (limit, limit))
 
 
@@ -43,6 +49,7 @@ def generation_build(directory, environment):
         previous = dataset.read_json(receipt)
         if (previous["runtime"] != environment["diagnostics"] or
                 previous["runtime_files"] != environment["runtime_files"] or
+                previous.get("admitted_runtime") != environment.get("admitted_runtime") or
                 previous["producer_sha256"] != dataset.sha(producer) or
                 previous["validator_sha256"] != dataset.sha(validator)):
             raise ValueError("generation build receipt no longer matches the runtime or binaries")
@@ -57,6 +64,8 @@ def generation_build(directory, environment):
               "runtime_files": environment["runtime_files"], "commands": commands,
               "producer_sha256": dataset.sha(producer),
               "validator_sha256": dataset.sha(validator)}
+    if "admitted_runtime" in environment:
+        record["admitted_runtime"] = environment["admitted_runtime"]
     submit.atomic_json(receipt, record, exclusive=True)
     return producer, validator, record
 
@@ -66,7 +75,8 @@ def attempt_directory(directory, source, tune):
 
 
 def attempt_identity(definition, pin, source, tune, build, build_sha256, effective_sha256):
-    return {**source, "campaign": definition["campaign_uuid"],
+    return {**source, **dataset.generation_policy_binding(definition),
+            "campaign": definition["campaign_uuid"],
             "definition_sha256": pin, "packed_campaign_ordinal": definition["packed_campaign_ordinal"],
             "card_sha256": tune["card_sha256"], "effective_card_sha256": effective_sha256,
             "repository_commit": definition["source_commit"],
@@ -75,24 +85,27 @@ def attempt_identity(definition, pin, source, tune, build, build_sha256, effecti
 
 
 def verify_attempt(directory, source, tune, evidence, identity, verified=None):
+    def evidence_file(name):
+        return dataset.artifact_path(directory, (evidence / name).relative_to(directory).as_posix())
+
     def digest(path):
         name = path.relative_to(directory).as_posix()
         return dataset.sha(path) if verified is None else verified[name]
 
     raw = dataset.artifact_path(directory, source["raw_path"])
-    card = evidence / "scratch" / Path(tune["card"]).name
-    receipt = dataset.read_json(evidence / "accepted.json")
+    card = evidence_file(f"scratch/{Path(tune['card']).name}")
+    receipt = dataset.read_json(evidence_file("accepted.json"))
     if (set(receipt) != {"identity", "state", "accepted_successes", "bytes", "sha256",
                          "commands", "wall_seconds", "producer_log_sha256", "validator_log_sha256"}
             or receipt["identity"] != identity or receipt["state"] != "accepted"
-            or dataset.read_json(evidence / "reservation.json") != identity
+            or dataset.read_json(evidence_file("reservation.json")) != identity
             or type(receipt["accepted_successes"]) is not int
             or receipt["accepted_successes"] != source["successful_events"]
             or type(receipt["bytes"]) is not int or receipt["bytes"] != raw.stat().st_size
             or receipt["sha256"] != digest(raw)
             or identity["effective_card_sha256"] != digest(card)
-            or receipt["producer_log_sha256"] != digest(evidence / "producer.log")
-            or receipt["validator_log_sha256"] != digest(evidence / "validator.log")
+            or receipt["producer_log_sha256"] != digest(evidence_file("producer.log"))
+            or receipt["validator_log_sha256"] != digest(evidence_file("validator.log"))
             or set(receipt["commands"]) != {"producer", "validator"}
             or set(receipt["wall_seconds"]) != {"producer", "validator"}):
         raise ValueError(f"accepted attempt evidence differs from the frozen source: {evidence}")
@@ -103,6 +116,8 @@ def generation_inventory(directory, definition):
     build_name = "generation-build/build.json"
     tunes = {tune["name"]: tune for tune in definition["tunes"]}
     paths = {build_name}
+    if "condor" in dataset.generation_policy(definition):
+        paths.add(RUNTIME_RECORD)
     attempts = []
     for source in definition["sources"]:
         tune = tunes[source["tune"]]
@@ -119,9 +134,13 @@ def generation_inventory(directory, definition):
 def validate_generation(directory, definition, pin, receipt):
     build_name, tunes, paths, attempts = generation_inventory(directory, definition)
     artifacts = receipt["artifacts"]
+    binding = dataset.generation_policy_binding(definition)
+    if any(receipt.get(key) != value for key, value in binding.items()):
+        raise ValueError("generation receipt differs from the frozen policy")
     if set(artifacts) != paths:
         raise ValueError("generation artifact inventory differs from the frozen source domain")
     build = dataset.read_json(dataset.artifact_path(directory, build_name))
+    check_build_admission(directory, definition, build)
     files = build["runtime_files"]
     for name in ("producer_sha256", "validator_sha256"):
         dataset.check_digest(build[name], name)
@@ -156,16 +175,20 @@ def raw_attempt(directory, definition, pin, source, tune, producer, validator, b
     build_sha = dataset.sha(dataset.artifact_path(directory, "generation-build/build.json"))
     identity = attempt_identity(definition, pin, source, tune, build, build_sha,
                                 submit.digest_bytes(effective))
+    policy = dataset.generation_policy(definition)
     record = evidence / "accepted.json"
     if record.is_file():
         return verify_attempt(directory, source, tune, evidence, identity)
     if evidence.exists() or os.path.lexists(raw):
         raise ValueError(f"previous attempt is failed or interrupted; inspect {evidence}")
-    evidence.mkdir(parents=True)
+    try:
+        evidence.mkdir(parents=True)
+    except FileExistsError as error:
+        raise ValueError(f"attempt is already reserved; inspect {evidence}") from error
     submit.atomic_json(evidence / "reservation.json", identity, exclusive=True)
     scratch = evidence / "scratch"
     scratch.mkdir()
-    partial = scratch / "partial.root"
+    partial_raw = scratch / "partial.root"
     dataset.write_new(scratch / card.name, effective)
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith("HADRONIZATION_")}
@@ -184,36 +207,41 @@ def raw_attempt(directory, definition, pin, source, tune, producer, validator, b
     }
     metadata["runtime"] = {"pythia_version": metadata["runtime"]["pythia"]}
     args = SimpleNamespace(**identity)
-    command = [str(producer), tune["id"], str(partial), str(source["seed"]),
+    command = [str(producer), tune["id"], str(partial_raw), str(source["seed"]),
                identity["campaign"], str(campaign_ordinal), str(source["logical_id"]),
                "primary", str(source["attempt"])]
     commands = {"producer": command, "validator": submit.validator_command(
-        validator, partial, metadata, args) + ["--sample-contract", "independent-v1"]}
+        validator, partial_raw, metadata, args) + ["--sample-contract", "independent-v1"]}
     timings = {}
     try:
         for stage, command in commands.items():
             begin = time.monotonic()
+            result = None
             with (evidence / (stage + ".log")).open("xb") as stream:
                 result = subprocess.run(command, cwd=scratch, env=environment,
                                         stdout=stream, stderr=subprocess.STDOUT,
-                                        timeout=submit.MAX_WALL_SECONDS,
-                                        preexec_fn=cpu_guard)
+                                        timeout=policy["wall_seconds"],
+                                        preexec_fn=partial(cpu_guard, policy["cpu_seconds"]))
             timings[stage] = time.monotonic() - begin
             if result.returncode:
                 raise RuntimeError(f"{stage} exited {result.returncode}; see {evidence}")
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-        submit.atomic_json(outcome, {"identity": identity, "state": "failed",
-                                    "accepted_successes": 0, "detail": str(error)},
-                           exclusive=True)
+        failure = {"identity": identity, "state": "failed",
+                   "accepted_successes": 0, "detail": str(error)}
+        if definition["schema"] == dataset.SCHEMA_V2:
+            failure["process"] = {"stage": stage, "returncode": result.returncode if result else None,
+                                  "timeout": isinstance(error, subprocess.TimeoutExpired),
+                                  "wall_seconds": time.monotonic() - begin}
+        submit.atomic_json(outcome, failure, exclusive=True)
         raise RuntimeError(f"generation failed and evidence was preserved at {evidence}: {error}") from error
     receipt = {"identity": identity, "state": "accepted",
-               "accepted_successes": source["successful_events"], "bytes": partial.stat().st_size,
-               "sha256": dataset.sha(partial), "commands": commands, "wall_seconds": timings,
+               "accepted_successes": source["successful_events"], "bytes": partial_raw.stat().st_size,
+               "sha256": dataset.sha(partial_raw), "commands": commands, "wall_seconds": timings,
                "producer_log_sha256": dataset.sha(evidence / "producer.log"),
                "validator_log_sha256": dataset.sha(evidence / "validator.log")}
-    submit.promote_no_overwrite(partial, raw, receipt["sha256"])
+    submit.promote_no_overwrite(partial_raw, raw, receipt["sha256"])
     submit.atomic_json(record, receipt, exclusive=True)
-    partial.unlink()
+    partial_raw.unlink()
     return receipt
 
 
@@ -241,7 +269,95 @@ def generation_runtime(pythia_prefix):
     return runtime
 
 
-def generate(directory, definition, pin, pythia_prefix=None):
+def runtime_record(runtime):
+    environment = runtime["environment"]
+    root_config = environment["ROOT_CONFIG"]
+    root_flags = {option: submit.command_flags(root_config, [option], environment)
+                  for option in ("--libdir", "--cflags", "--libs", "--auxlibs")}
+    library_dir, = root_flags["--libdir"]
+    root_libraries = {}
+    libraries = {"Tree", "Hist", "RIO", "Core"}
+    libraries.update(flag[2:] for flag in root_flags["--libs"] if flag.startswith("-l"))
+    for name in sorted(libraries):
+        for suffix in (".so", ".dylib", ".a"):
+            path = Path(library_dir) / ("lib" + name + suffix)
+            if path.is_file():
+                root_libraries[str(path)] = dataset.sha(path)
+                break
+        else:
+            if name in {"Tree", "Hist", "RIO", "Core"}:
+                raise ValueError(f"required ROOT library is unavailable: {name}")
+    python = Path(sys.executable).resolve(strict=True)
+    prefix = Path(environment["PYTHIA8_PREFIX"])
+    paths = {key: environment[key] for key in (
+        "ROOT_CONFIG", "ROOTSYS", "PYTHIA8_CONFIG", "PYTHIA8_PREFIX", "PYTHIA8DATA", "CXX", "PYTHON")}
+    search = ("LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
+              "ROOT_DYN_PATH", "CPATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH")
+    site = submit.runtime_contract.SITE
+    return {
+        "schema": "hadronization_generation_runtime_v1",
+        "platform": {"system": platform.system(), "machine": platform.machine()},
+        "python": {"path": str(python), "sha256": dataset.sha(python),
+                   "version": platform.python_version(),
+                   "build_helper_sha256": dataset.sha(Path(environment["PYTHON"]))},
+        "paths": paths, "diagnostics": runtime["diagnostics"], "runtime_files": runtime["runtime_files"],
+        "site_config_sha256": dataset.sha(site) if site.is_file() else None,
+        "runtime_search": {name: environment.get(name, os.environ.get(name, "")) for name in search},
+        "root_flags": root_flags, "root_libraries": root_libraries,
+        "pythia_flags": {"cxx": runtime["pythia_cxxflags"], "libs": runtime["pythia_libs"]},
+        "pythia_config_sha256": dataset.sha(Path(paths["PYTHIA8_CONFIG"])),
+        "pythia_header_sha256": dataset.sha(prefix / "include/Pythia8/Pythia.h"),
+    }
+
+
+def admitted_record(directory, definition):
+    policy = dataset.generation_policy(definition).get("condor")
+    if policy is None:
+        return None
+    path = dataset.artifact_path(directory, RUNTIME_RECORD)
+    content = path.read_bytes()
+    if submit.digest_bytes(content) != policy["generation_runtime_sha256"]:
+        raise ValueError("generation runtime record differs from the frozen policy")
+    value = json.loads(content, object_pairs_hook=dataset.unique_mapping)
+    if (not isinstance(value, dict) or value.get("schema") != "hadronization_generation_runtime_v1"
+            or dataset.canonical(value) != content):
+        raise ValueError("admitted generation runtime must be a canonical sample runtime record")
+    return value
+
+
+def checked_runtime(directory, definition, pythia_prefix):
+    admitted = admitted_record(directory, definition)
+    runtime = generation_runtime(pythia_prefix)
+    if admitted is not None:
+        actual = runtime_record(runtime)
+        if actual != admitted:
+            raise ValueError("actual generation runtime differs from the admitted runtime")
+        runtime["admitted_runtime"] = actual
+    return runtime
+
+
+def check_build_admission(directory, definition, build):
+    admitted = admitted_record(directory, definition)
+    if admitted is not None and (build.get("admitted_runtime") != admitted or
+            build["runtime_files"] != admitted["runtime_files"] or
+            build["runtime"] != admitted["diagnostics"]):
+        raise ValueError("generation build differs from the admitted runtime")
+
+
+def verify_source_claim(directory, definition, pin, source, tune):
+    path = dataset.artifact_path(directory, "generation-build/build.json")
+    build = dataset.read_json(path)
+    check_build_admission(directory, definition, build)
+    evidence = attempt_directory(directory, source, tune)
+    effective = submit.materialized_card(dataset.ROOT / tune["card"], source["successful_events"])
+    identity = attempt_identity(definition, pin, source, tune, build, dataset.sha(path),
+                                submit.digest_bytes(effective))
+    verify_attempt(directory, source, tune, evidence, identity)
+    return dataset.sha(dataset.artifact_path(
+        directory, (evidence / "accepted.json").relative_to(directory).as_posix()))
+
+
+def generate(directory, definition, pin, pythia_prefix=None, *, condor_verified=False):
     lock = dataset.artifact_path(directory, ".generate.lock")
     with lock.open("a") as stream:
         try:
@@ -249,6 +365,10 @@ def generate(directory, definition, pin, pythia_prefix=None):
         except BlockingIOError as error:
             raise ValueError("this sample already has a generation worker") from error
         path = dataset.artifact_path(directory, "receipts/generate.json")
+        binding = dataset.generation_policy_binding(definition)
+        has_submission = (directory / "condor/submission").exists()
+        if binding and has_submission and not condor_verified:
+            raise ValueError("v2 Condor generation must be collected with the pinned plan")
         if path.exists():
             status = dataset.stage_status(directory, pin)["generate"]
             if status["state"] == "valid":
@@ -261,7 +381,7 @@ def generate(directory, definition, pin, pythia_prefix=None):
                 raise ValueError("Condor generation is reserved; collect only after all source claims are accepted")
             frozen_inputs(definition)
             try:
-                runtime = generation_runtime(pythia_prefix)
+                runtime = checked_runtime(directory, definition, pythia_prefix)
             except ValueError as error:
                 raise ValueError(f"generation preflight failed: {error}; run hadronization doctor") from error
             producer, validator, build = generation_build(
@@ -269,6 +389,8 @@ def generate(directory, definition, pin, pythia_prefix=None):
         else:
             build = dataset.read_json(dataset.artifact_path(directory, build_name))
         artifacts = {build_name: dataset.sha(dataset.artifact_path(directory, build_name))}
+        if "generation_runtime_sha256" in binding:
+            artifacts[RUNTIME_RECORD] = dataset.sha(dataset.artifact_path(directory, RUNTIME_RECORD))
         try:
             for source, tune, evidence in attempts:
                 if needs_workers:
@@ -285,13 +407,13 @@ def generate(directory, definition, pin, pythia_prefix=None):
                           for path in (directory / "raw").rglob("*.root")}
             if actual_raw != expected_raw or set(artifacts) != expected_paths:
                 raise ValueError("raw output inventory differs from the reserved sources")
-            result = {"definition_sha256": pin, "stage": "generate", "state": "valid",
+            result = {**binding, "definition_sha256": pin, "stage": "generate", "state": "valid",
                       "parents": {}, "artifacts": artifacts,
                       "accepted_successes": {name: tune["events"] for name, tune in tunes.items()},
                       "runtime": build["runtime"]}
             dataset.validate_stage(directory, definition, pin, "generate", result)
         except (OSError, RuntimeError, ValueError) as error:
-            submit.atomic_json(path, {"definition_sha256": pin, "stage": "generate",
+            submit.atomic_json(path, {**binding, "definition_sha256": pin, "stage": "generate",
                                       "state": "failed", "parents": {},
                                       "artifacts": artifacts, "detail": str(error)}, exclusive=True)
             raise

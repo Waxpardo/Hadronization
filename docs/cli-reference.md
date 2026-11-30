@@ -65,11 +65,46 @@ recorded drawing sources against the authorized revision's local Git objects.
 Keep those objects available when auditing an earlier plot receipt. See the
 [sample quickstart](quickstart.md#plan-an-independent-sample).
 
+Pass `init --generation-policy FILE` to create a v2 definition with explicit
+generation limits. Save the definition digest outside the sample directory
+and supply `--definition-sha256` for every v2 `sample run`. Without the policy
+option, initialization still writes v1 with the original 3,600 CPU-second
+and 14,400 wall-second guards.
+
+| Policy field | Type and meaning |
+| --- | --- |
+| `cpu_seconds` | Positive signed-32-bit integer. Each producer and validator separately gets this hard CPU-time limit. |
+| `wall_seconds` | Positive signed-32-bit integer. Each producer and validator separately gets this elapsed-time limit. |
+| `condor` | Optional object for local work, required for v2 Condor generation. |
+
+The `condor` object accepts exactly these fields.
+
+| Condor field | Type and meaning |
+| --- | --- |
+| `request_memory_mib` | Positive signed-32-bit integer, mapped to ClassAd `RequestMemory` in MiB. |
+| `request_disk_kib` | Positive signed-32-bit integer, mapped to ClassAd `RequestDisk` in KiB. This requests execute-slot disk. Allocate shared storage separately. |
+| `os_family` | `"el9"`, the site-selected EL9 execution container. |
+| `max_runtime_seconds` | Positive signed-32-bit integer. It must exceed twice `wall_seconds` to leave time for startup, build and publication. Use measured headroom. The scheduler descriptor selects the smallest Stoomboot category that covers this limit (10 minutes, 4 hours, 24 hours or 96 hours). |
+| `dispatch` | `"held_serial"`. |
+| `generation_runtime_sha256` | Full lowercase SHA-256 of the admitted canonical `sample runtime` output. |
+
+Use `sample runtime [--pythia-prefix PATH]` in the qualified execute container to print the
+canonical generation runtime record. Place the exact reviewed record
+at `condor/generation-runtime.json` inside the v2 sample after initialization.
+Preparation and submission authenticate the admitted record and interpreter
+path. The worker compares the actual execute runtime to the record before
+building or generating. Local generation performs the same actual-runtime
+check when the definition contains a `condor` policy.
+
 With `--stage generate --backend condor`, choose one scheduler action.
 `--prepare` writes an inert plan. `--submit --plan-sha256 SHA256` contacts
-the configured scheduler for that pinned plan. `--collect` checks complete
-claims and writes the generation receipt. Native site runtime and the
-250,000-event job envelope require separate qualification. See
+the configured scheduler for that pinned plan. V2 submits all sources held.
+Use `--release-next --plan-sha256 SHA256` once for each source and observe
+its scheduler outcome. The next release requires a successful native exit
+and an accepted claim from the previous source. `--collect` checks complete
+claims and writes the generation receipt. For v2 collection also pass
+`--plan-sha256 SHA256`. Target runtime, effective scheduler ads and the
+250,000-event job envelope require native qualification. See
 [scheduler preparation](quickstart.md#prepare-htcondor-generation).
 
 ### `./hadronization results`
