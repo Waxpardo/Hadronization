@@ -2,13 +2,29 @@
 
 ## Start here
 
-- **Reproduce a figure.** Choose a role with `./hadronization plot list` and
-  render it directly from the published numerical ROOT. See the [quickstart](docs/quickstart.md#reproduce-a-figure).
-- **Analyze an existing dataset.** Begin with the [merged ROOT projection example](data/README.md#explore-sparse-projections).
-  For exact reduction, use the [query and reduction workflow](docs/workflow.md#build-a-reusable-query)
-  with the support shards as well as the merged files.
-- **Generate an independent sample.** Reserve an exact event inventory and run
-  the stages locally. See [independent sample setup](docs/quickstart.md#plan-an-independent-sample).
+- **Use the published results.** Browse the included [PDFs](data/results/figures/pdfs)
+  and [PNGs](data/results/figures/pngs), check the package and find saved measurements.
+  [Published-sample quickstart](docs/quickstart.md)
+- **Render or customize selected figures.** Choose figure roles, render from
+  saved numerical ROOT and save a presentation variant in your own workspace.
+  [Selected rendering](docs/quickstart.md#reproduce-a-figure)
+- **Explore retained data.** Project the publicly distributed merged sparse
+  files, or obtain query support from the custodian for exact recomputation.
+  [Data access and projections](data/README.md)
+
+| Task | Inputs and software |
+| --- | --- |
+| View the 71 shipped PDF/PNG pairs | Included images and a PDF or image viewer |
+| Verify package bytes or list published figure and numerical roles | Git checkout and Python 3.9 or later |
+| Read and export saved values, errors and statuses | Included numerical ROOT and Python with PyROOT |
+| Render selected figures or try a presentation variant | Included saved results, ROOT and PyROOT, C++ compiler, Ghostscript and Poppler |
+| Make a [custom view of saved errors](docs/quickstart.md#read-or-visualize-saved-numbers) | Filtered JSON export and Python with PyROOT |
+| Explore [merged sparse projections](data/README.md#explore-sparse-projections) | Public merged ROOT downloads and PyROOT |
+| [Recompute exact estimators and covariance](docs/workflow.md#numerical-reduction) | Merged collection, custodian-access query support shards and ROOT tools |
+
+The [independent-sample interface](docs/independent-samples.md) is
+experimental and unqualified for new production. The supported handover uses
+the published 300M sample.
 
 This repository measures heavy-flavour correlations and balancing yields in pp events from complete PYTHIA tune configurations. It compares MONASH, JUNCTIONS and CLOSEPACKING at a collision energy of 13.6 TeV.
 
@@ -26,25 +42,20 @@ The [published result](data/results/manifest.json) uses inclusive pair pT and al
 
 The paired overview shows ground-state mesons, Lambda and Sigma states. Single-trigger figures show 28 charm and 43 beauty ground, star and prime states. The supported 82-to-42 family grouping remains available as a separate downstream interpretation.
 
-Open the [multiplicity distribution](data/results/figures/pdfs/multiplicity.composite.pdf) or browse the [PDFs](data/results/figures/pdfs) and [PNGs](data/results/figures/pngs). Each PNG shows the full PDF page at 300 dpi. The [data guide](data/README.md) explains how to verify the package, change its presentation and download merged THnSparse files. These operations do not require event generation or merging.
+The [multiplicity distribution](data/results/figures/pdfs/multiplicity.composite.pdf) is a starting point for comparing tunes. Each PNG shows the full PDF page at 300 dpi.
 
-## Start locally
+## Check your environment
 
-Use a Git checkout with Python 3.9 or later and a C++17 compiler. ROOT stages require ROOT with PyROOT. Event generation requires PYTHIA 8.317. The prepared HTCondor route has stricter [runtime requirements](docs/installation.md#runtime-contract).
-
-Run these commands from the repository root:
+Run these commands from the repository root. `doctor` reports the resolved
+environment. Choose dependencies for the task you want to run.
 
 ```sh
 ./hadronization --help
 ./hadronization doctor
-python3 pipeline/generate/study_contract.py check
-./hadronization generate
-./hadronization clean --dry-run
 ```
 
-`doctor` reports the resolved environment. It does not prove that ROOT or PYTHIA can execute every stage. The default `generate` command inventories the campaign and does not submit jobs. The default `clean` command only lists removable files.
-
-Follow [installation](docs/installation.md) to configure dependencies and run the development suite. A downloaded source archive lacks the Git identity required by provenance checks. Use a Git clone for execution.
+Follow [installation](docs/installation.md) to configure the runtime. Use
+a Git clone to keep the repository identity required for provenance checks.
 
 ## Data flow
 
@@ -67,7 +78,7 @@ Version 2.5 retains each catalogued final heavy species in separate signed-PDG b
 
 The published recipe maps each of 202 open-heavy states to itself after query construction. The result package includes selected-state primitives, identity-mapped primitives and shared trigger denominators. The [workflow](docs/workflow.md#build-a-reusable-query) explains construction and the [fine-species export](docs/workflow.md#collection-and-physical-merge).
 
-The published campaign uses pooled results and delete-one-original-source-block jackknife covariance. Independent samples pool the observed counts and use ten tune-local event groups with their actual exposures. A tune with fewer than ten successful events retains defined centers and withholds the affected standard errors. `numerics.root` stores values, uncertainties, covariance factors, statuses and provenance. The renderer uses saved numerical and family products, so an independent portable package can support figures beyond the pages it ships. See [saved-result access](docs/quickstart.md#read-or-visualize-saved-numbers).
+The published campaign uses pooled results and delete-one-original-source-block jackknife covariance. `numerics.root` stores values, uncertainties, covariance factors, statuses and provenance. The renderer uses saved numerical and family products. See [saved-result access](docs/quickstart.md#read-or-visualize-saved-numbers).
 
 ## Main choices
 
@@ -98,7 +109,8 @@ The default correlation presentation shows MONASH identified OS and SS pairs. Ea
 | Guide | Contents |
 | --- | --- |
 | [Installation](docs/installation.md) | Dependencies, environment and first checks |
-| [Quickstart](docs/quickstart.md) | Figure roles, numeric exports and independent sample planning |
+| [Quickstart](docs/quickstart.md) | Verify, browse, export and render the published sample |
+| [Independent samples](docs/independent-samples.md) | Experimental planning and execution reference |
 | [Science](docs/science.md) | Sample, selections, formulas and statistical method |
 | [Workflow](docs/workflow.md) | Ordered commands, required inputs and restart behavior |
 | [Configuration](docs/configuration.md) | Parameters, constraints and coupled changes |

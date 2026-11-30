@@ -2,12 +2,28 @@
 
 [Documentation index](../README.md#documentation)
 
+## Choose dependencies for your task
+
+| Published-sample task | Prerequisites |
+| --- | --- |
+| Open the shipped PDF or PNG files | Any PDF or image viewer |
+| Check the published package bytes or list published figure and numerical roles | Git checkout and Python 3.9 or later |
+| Read and export saved ROOT values or run the uncertainty example | Python with PyROOT from a matching ROOT installation |
+| Render or verify selected figures | ROOT with `root-config` and PyROOT, a C++17 compiler, Ghostscript (`gs`) and Poppler (`pdffonts` and `pdfinfo`) |
+| Download public merged sparse files | Python, GitHub access and disk space |
+| Project merged sparse files | Downloaded ROOT files and Python with PyROOT |
+
+Use the [published-sample quickstart](quickstart.md) for the corresponding
+commands. PYTHIA and HTCondor are optional for saved-result work. The
+[experimental independent-sample reference](independent-samples.md)
+describes their use for generation.
+
 ## Runtime contract
 
 | Component | Requirement and consumer |
 | --- | --- |
 | Git | Required for repository identity, build provenance and source-based tests. Use a clone with commit history. |
-| Python | Version 3.9 or later according to `doctor`. Python entry points use the standard library and PyROOT. |
+| Python | Version 3.9 or later according to `doctor`. Numerical ROOT access additionally needs PyROOT. |
 | C++ compiler | C++17 support. Builds record their compiler and flags. Query and native statistical builds disable floating-point contraction. |
 | ROOT | Required for analysis, query, merge, numerical archives and rendering. Provide `root-config` and matching PyROOT. |
 | PYTHIA | Version 8.317 for generation. Provide headers, library, XML data and `pythia8-config`. |
@@ -17,7 +33,7 @@
 | HTCondor | Required only for scheduler execution. Preparation alone does not submit jobs. |
 | TeX | Optional for compiled tables. Exports use `booktabs`, `longtable`, `pdflscape` and `siunitx`. |
 
-The prepared cluster route checks ROOT 6.30.01, GCC 14.2.0, PYTHIA 8.317, x86_64 and AlmaLinux 9.6. Its image and CVMFS paths reside in [condor.py](../pipeline/query/condor.py) and the generated bundle. A different operating-system minor version fails its execute-node probe.
+The historical cluster query route checks ROOT 6.30.01, GCC 14.2.0, PYTHIA 8.317, x86_64 and AlmaLinux 9.6. Its image and CVMFS paths reside in [condor.py](../pipeline/query/condor.py) and the generated bundle. A different operating-system minor version fails its execute-node probe.
 
 Local code has Darwin and Linux publication paths. This does not establish support for every ROOT, compiler or filesystem version. The site resolver checks an exact ROOT version only when `ROOT_VERSION` is set. Always run the commands below on the intended machine.
 
@@ -41,11 +57,11 @@ python3 pipeline/generate/runtime.py json
 ./hadronization doctor
 ```
 
-Run the stage-specific environment checks:
+For numerical exports or rendering, confirm that the Python interpreter can import ROOT. For rendering, also check the build runtime.
 
 ```sh
-python3 pipeline/generate/runtime.py check --require-root
 python3 -c 'import ROOT; print(ROOT.gROOT.GetVersion())'
+python3 pipeline/generate/runtime.py check --require-root
 ```
 
 Before rendering, check the image tools:
@@ -79,9 +95,11 @@ export TMPDIR="$PWD/data/work/tmp"
 
 A published output destination must be new. Most stages refuse an existing output destination, even when its contents look reusable. The reducer scratch directory must already exist. Analysis has a separate verified resume mode. See [restart rules](workflow.md#restart-and-failure-rules).
 
-## First verification
+## Development verification
 
-These commands need no external research data or scheduler:
+Use [the quickstart package check](quickstart.md#verify-and-browse-the-package)
+for the distributed results. The following development checks need no
+external research data or scheduler:
 
 ```sh
 python3 pipeline/generate/study_contract.py check

@@ -4,6 +4,12 @@
 
 The `HF_RUN3_V1` result contains 300 million successful events from 3,000 accepted sources. MONASH, JUNCTIONS and CLOSEPACKING each contribute 100 million events in ten original blocks.
 
+Use the [published-sample quickstart](../docs/quickstart.md) to work from the
+files included in the Git checkout. Sparse projections use the public
+[merged ROOT downloads](#download-merged-root). Exact recomputation also
+needs the query support shards and collection records from the
+[data custodian](#external-data-and-retention).
+
 ## Included results
 
 The [collaboration package](results/manifest.json) contains numerical ROOT, 71 figure PDFs, 71 PNGs, ROOT canvases, tables and exact manifests. The [numerical report](results/numerical/report.json) records 60,860 points with separate value and uncertainty statuses. The tables retain explicit missing values.
@@ -33,52 +39,26 @@ The raw inventory records 284,750,292,184 ROOT bytes. The attempt ledger does no
 
 ## Verify or change figures
 
-Package verification checks the renderer build identity recorded in the figure manifest. Configure the environment as described in [installation](../docs/installation.md). A different renderer identity can require fresh rendering from the same numerical ROOT.
+Use the [published-sample quickstart](../docs/quickstart.md) for a byte check,
+figure and numerical role lists, a selected PDF/PNG render, a filtered
+numerical export, a visualization example and an editable style example.
 
-Numerical portable verification does not require the original production filesystem. The verifier writes build files outside the result package.
+`./hadronization results verify --results published` checks the 170
+declared package files against the independent publication pin, including the
+71 pairs. The [full package verifier](../docs/cli-reference.md#hadronization-package-verify)
+also reads numerical ROOT and verifies the figure products. Reopening original
+canvases needs a compatible renderer and external work space. A local
+render with the [renderer dependencies](../docs/installation.md) uses the
+same saved numerical inputs and writes its own PDF/PNG pairs, ROOT canvas
+archive, drawing records and manifest.
 
-```sh
-mkdir -p data/work/tmp
-export TMPDIR="$PWD/data/work/tmp"
-PACKAGE_SHA=7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e
-./hadronization package verify \
-  --package data/results --manifest-sha256 "$PACKAGE_SHA" \
-  --work-dir data/work/release-verification
-```
-
-Verify the distributed bytes with `./hadronization results verify`. The
-manifest pin identifies the release. Full runtime verification of the original
-canvases uses the original renderer source and build identity.
-
-Every normal render writes matching `pdfs/<stem>.pdf` and `pngs/<stem>.png` files below its output directory. Ghostscript creates opaque, white-background PNGs from the final PDFs at 300 dpi. ROOT, CSV, drawing-record and manifest companions remain at the figure root. The verifier checks PNG integrity and recreates each raster from its PDF.
-
-To change the presentation, copy `data/results/config/plot.json` and edit its
-display settings. Use the example below with a new output directory.
-
-```sh
-cp data/results/config/plot.json data/work/custom-plot.json
-./hadronization plot render-cold \
-  --results published --role multiplicity.composite \
-  --plot-config data/work/custom-plot.json \
-  --work-dir data/work/custom-render --output data/work/custom-figures
-```
-
-To recompute the trigger comparison with another supported signed recipe, use [the comparison workflow](../docs/workflow.md#compare-trigger-samples). With neither optional comparison companion, the renderer produces 69 PDF/PNG pairs. Each supplied companion adds one pair.
-
-To render correlation comparisons across tunes, use `config/plot-all-tune.json`. This configuration changes only the correlation presentation. It writes matching PDF and PNG files in a new local directory. The numerical ROOT and its statistical results remain unchanged.
-
-This command needs ROOT and the renderer dependencies described in [installation](../docs/installation.md). Keep the output directory absent before the first run.
-
-```sh
-./hadronization plot render-cold \
-  --numerics-root data/results/numerical/numerics.root \
-  --expected-root-sha256 f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4 \
-  --expected-value-sha256 fdc681d5cec7ddc8e4728eafa4b07caaa0b9bd8c9d4c2bf1f38ba0fe87b00271 \
-  --plot-config config/plot-all-tune.json \
-  --work-dir data/work/all-tune-render --output data/work/figures-all-tune
-```
-
-The command verifies both image formats, drawing records and reopened ROOT canvases before it publishes the local output. Other observable pages repeat the default presentation.
+The [all-tune correlation presentation](../config/plot-all-tune.json)
+uses saved values with a different display. Select a correlation role and pass
+this path as `--plot-config` with a fresh output directory. To change the
+signed recipe for the trigger comparison, use
+[the comparison workflow](../docs/workflow.md#compare-trigger-samples).
+The full default figure set includes 69 base pairs and one pair for each
+supplied comparison companion.
 
 ## Download merged ROOT
 

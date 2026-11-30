@@ -4,7 +4,16 @@
 
 ## Choose an entry point
 
-Start from raw ROOT, accepted analyzed ROOT or an existing verified query collection. Do not regenerate an accepted source to replace unavailable bytes. Obtain the original files and independent checksum records from the data custodian.
+Use the [published 300M results](quickstart.md) to verify or browse the
+package, export saved estimates and render figures from the checkout.
+For projections within the stored axes, download the
+[merged sparse ROOT files](../data/README.md#download-merged-root).
+Exact reduction also needs the query support shards and collection
+records from the [data custodian](../data/README.md#external-data-and-retention).
+
+The advanced workflow below starts from accepted raw or analyzed ROOT, or
+an existing verified query collection. Obtain original files and independent
+checksum records from the custodian.
 
 Commands below use shell variables for external paths and hashes. Set them from allocated storage and separately trusted records. A variable ending in `SHA256` contains 64 lowercase hexadecimal characters. Do not obtain a trust pin solely from an adjacent mutable manifest.
 
@@ -19,6 +28,12 @@ export TMPDIR="$RUN_ROOT/tmp"
 The [CLI reference](cli-reference.md) lists every option. `--help` requires no external scientific input.
 
 ## Raw inventory and generation
+
+Generation and continuation are advanced references outside the supported
+current-sample handover. The published sample already has a complete
+accepted source domain. Use the
+[experimental independent-sample guide](independent-samples.md) for the
+separate sample interface.
 
 Inventory the shipped campaign without contacting a scheduler:
 

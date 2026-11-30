@@ -8,7 +8,11 @@ Options marked **required** need an explicit value. A boolean flag takes no valu
 
 A read-only command can still import Python modules. Python can create bytecode caches unless `PYTHONDONTWRITEBYTECODE=1`. A cache-mutating verifier preserves its scientific inputs. The [workflow](workflow.md) supplies ordered operational examples and prerequisites.
 
-No `condor` subcommand submits to HTCondor directly. Native `condor_submit` and `condor_submit_dag` calls contact the scheduler. Generation contacts its configured scheduler only with `--submit` and a nonempty eligible plan.
+The `condor` subcommands prepare and inspect cluster bundles. Native
+`condor_submit` and `condor_submit_dag` contact the scheduler. The
+historical `generate` command requires `--submit` and a nonempty
+eligible plan for scheduler contact. The experimental `sample run`
+interface documents its separate Condor actions below.
 
 ## Main command
 
@@ -27,6 +31,9 @@ Inspect its syntax before use:
 ```
 
 ### `./hadronization sample`
+
+This interface is experimental and unqualified for new production. For the
+supported published 300M sample, use the [quickstart](quickstart.md).
 
 Use `init` to reserve identities and write an immutable definition. `plan`
 shows successful-event targets and group populations. `status` audits the
@@ -63,7 +70,7 @@ to retain accepted ancestors in a separate destination. Set a changed
 drawing scope or style in a distinct output. Plot recovery verifies the
 recorded drawing sources against the authorized revision's local Git objects.
 Keep those objects available when auditing an earlier plot receipt. See the
-[sample quickstart](quickstart.md#plan-an-independent-sample).
+[experimental sample guide](independent-samples.md#plan-an-independent-sample).
 
 Pass `init --generation-policy FILE` to create a v2 definition with explicit
 generation limits. Save the definition digest outside the sample directory
@@ -105,7 +112,7 @@ and an accepted claim from the previous source. `--collect` checks complete
 claims and writes the generation receipt. For v2 collection also pass
 `--plan-sha256 SHA256`. Target runtime, effective scheduler ads and the
 250,000-event job envelope require native qualification. See
-[scheduler preparation](quickstart.md#prepare-htcondor-generation).
+[scheduler preparation](independent-samples.md#prepare-htcondor-generation).
 
 #### Effective Condor ad approval
 
@@ -135,17 +142,30 @@ record available alongside the sample until collection finishes.
 
 ### `./hadronization results`
 
-Use `list` for numerical and figure roles, `verify` for saved-product
-verification and `export` for filtered measurements with covariance keys.
-For a saved sample, `--result-manifest-sha256` takes the recorded
-`receipts/reduce.json` digest. Omitting the pin trusts the locally recorded
-receipt. For a copied package, supply its independently recorded
-`manifest.json` digest. `results verify` checks the saved numerical products
-and, for portable packages, the exact shipped files. Use `sample status` to
-audit raw and intermediate lineage. See the
-[saved-result quickstart](quickstart.md#read-or-visualize-saved-numbers).
+All three subcommands default to `--results published`. Published
+`list` reads the saved point and drawing indexes. Published `verify`
+checks exact membership and bytes against the built-in manifest pin.
+These two operations use Python's standard library. `export` reads the
+saved numerical ROOT with PyROOT and preserves keys, values, statuses
+and covariance factors.
 
-Write package-backed exports outside the source package.
+| Option | Applies to | Meaning |
+| --- | --- | --- |
+| `--results SOURCE` | All | Published release, saved independent sample directory or portable package directory. |
+| `--result-manifest-sha256 SHA256` | All | Independent digest of a copied package's `manifest.json`, or of a saved sample's `receipts/reduce.json`. Omitting the sample pin trusts its local receipt. |
+| `--role ROLE` | Export | Repeatable numerical role filter. |
+| `--tune TUNE` | Export | Repeatable tune filter, matched in uppercase. |
+| `--quantity QUANTITY` | Export | Repeatable observable filter. |
+| `--trigger PDG`, `--associate PDG` | Export | Repeatable signed-integer PDG filters. |
+| `--output PATH` | Export | Required new JSON file outside a package input, in an existing output directory. |
+
+A copied publication package has the same byte-verification scope as
+`published`. For an independent sample, `list` reads saved numerical
+products and `verify` checks those products with PyROOT. For an independent
+portable package, `verify` checks both the exact shipped files and the saved
+numerical products. To verify the numerical content and canvases of the
+published package, use [`package verify`](#hadronization-package-verify).
+See the [saved-result quickstart](quickstart.md#read-or-visualize-saved-numbers).
 
 ### `./hadronization generate`
 
@@ -859,7 +879,8 @@ See [summed baryon-to-meson comparison](workflow.md#compare-summed-baryon-and-me
 
 ### `./hadronization plot list`
 
-List published figure roles or pass `--results` and
+List published figure roles from the saved drawing index using Python's
+standard library. Pass `--results` and
 `--result-manifest-sha256` to inspect an independent sample or package.
 The independent catalog labels renderable roles under
 `available_figure_roles` and shipped pages under `shipped_figure_roles`.
@@ -891,7 +912,10 @@ the invoking directory.
 | `--family-products` | Path, none | Verified fine/shared product directory required with the baryon/meson companion. |
 | `--family-manifest-sha256` | String, none | Independent family-product manifest pin. |
 | `--expected-manifest-sha256` | string, `none` | Optional independent figure-manifest SHA-256. |
-| `--plot-config` | Path, `config/plot.json` | Exact presentation JSON used by the renderer. |
+| `--results` | Source, none | Published release, saved sample or pinned portable package. Replaces explicit ROOT and companion paths and pins. |
+| `--result-manifest-sha256` | SHA-256, see `results` | Trusted package manifest or sample reduce receipt digest. |
+| `--role`, `--figure` | Repeatable role, all by default | Select roles from `plot list`. |
+| `--plot-config` | Path, source style by default | Exact presentation JSON used by the renderer. With explicit ROOT, the default is chosen for the numerical payload. |
 | `--work-dir` | Path, **required** | Writable archive or renderer scratch. |
 | `--output` | Path, **required** | Figure package root with `pdfs/`, `pngs/` and non-image companions. |
 
@@ -903,17 +927,23 @@ Inspect its syntax before use:
 
 ### `./hadronization plot verify-render-cold`
 
-Reopen every canvas and write verifier attestation in scratch.
+Reopen every canvas in the selected output and verify the figure payload
+against the saved numerical authority and requested style. This includes
+PDF/PNG checks and an attestation in scratch.
 Shipped figures may serve as read-only verification input. Put the work
 directory and its renderer cache and attestations outside the package.
+For a selected output, the verifier uses its manifest roles when no roles
+are specified. Supply the same `--plot-config` used for a styled render.
 
 **Side effects:** Local-mutating cache.
 
 | Option or argument | Type and default | Meaning |
 | --- | --- | --- |
-| `--numerics-root` | Path, **required** | Self-contained numerical ROOT input. |
-| `--expected-root-sha256` | string, **required** | Independent physical numerical-ROOT SHA-256. |
-| `--expected-value-sha256` | string, **required** | Independent decoded numerical-value digest. |
+| `--results`, `--result-manifest-sha256` | Source and pin, see `plot render-cold` | Use saved results with the same trust rules as for rendering. |
+| `--role`, `--figure` | Repeatable role, optional | Select the stored role scope explicitly. |
+| `--numerics-root` | Path, required without `--results` | Self-contained numerical ROOT input. |
+| `--expected-root-sha256` | string, required with `--numerics-root` | Independent physical numerical-ROOT SHA-256. |
+| `--expected-value-sha256` | string, required with `--numerics-root` | Independent decoded numerical-value digest. |
 | `--trigger-comparison-root` | Path, none | Optional numerical companion from `reduce compare-triggers`. |
 | `--expected-trigger-comparison-sha256` | String, none | Required physical pin when the companion is supplied. |
 | `--baryon-meson-comparison-root` | Path, none | Optional companion from `reduce compare-baryon-meson`. |
@@ -921,7 +951,7 @@ directory and its renderer cache and attestations outside the package.
 | `--family-products` | Path, none | Verified fine/shared product directory required with the baryon/meson companion. |
 | `--family-manifest-sha256` | String, none | Independent family-product manifest pin. |
 | `--expected-manifest-sha256` | string, `none` | Optional independent figure-manifest SHA-256. |
-| `--plot-config` | Path, `config/plot.json` | Exact presentation JSON used by the renderer. |
+| `--plot-config` | Path, source style by default | Exact presentation JSON used during rendering. With explicit ROOT, the default is chosen for the numerical payload. |
 | `--work-dir` | Path, **required** | Writable archive or renderer scratch. |
 | `--output` | Path, **required** | Figure package root with `pdfs/`, `pngs/` and non-image companions. |
 
@@ -981,6 +1011,9 @@ Inspect its syntax before use:
 ### `./hadronization package verify`
 
 Check exact package files and invoke numerical and canvas verifiers.
+This deeper verification needs the ROOT, compiler and PDF/PNG runtime
+described in [installation](installation.md). For byte verification of the
+shipped 300M package with Python alone, use `results verify --results published`.
 
 **Side effects:** Local-mutating cache.
 

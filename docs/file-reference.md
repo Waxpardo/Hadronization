@@ -23,10 +23,14 @@ This inventory identifies every tracked file. The release includes generated sci
 | [docs/configuration.md](../docs/configuration.md) | Repository readers | Scientific, presentation, runtime and resource settings. |
 | [docs/data-model.md](../docs/data-model.md) | Repository readers | ROOT structures, identities, statuses and retention. |
 | [docs/file-reference.md](../docs/file-reference.md) | Repository readers | Complete tracked file inventory and consumer mapping. |
+| [docs/independent-samples.md](../docs/independent-samples.md) | Repository readers | Experimental sample planning and scheduler reference. |
 | [docs/installation.md](../docs/installation.md) | Repository readers | Dependencies, environment and first checks. |
+| [docs/quickstart.md](../docs/quickstart.md) | Repository readers | Verify, browse, export and render published results. |
 | [docs/reproducibility.md](../docs/reproducibility.md) | Repository readers | Independent hashes, cold verification and output copying. |
 | [docs/science.md](../docs/science.md) | Repository readers | Sample, selections, formulas and statistical interpretation. |
 | [docs/workflow.md](../docs/workflow.md) | Repository readers | Ordered execution, required external inputs and restart rules. |
+| [docs/examples/plot_uncertainty.py](../docs/examples/plot_uncertainty.py) | Users with PyROOT | Plot saved multiplicity standard errors from a filtered JSON export. |
+| [docs/examples/test-only-uncertainty.json](../docs/examples/test-only-uncertainty.json) | Uncertainty example | Synthetic input for learning the export format. |
 
 ## Configuration
 
