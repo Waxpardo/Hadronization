@@ -166,7 +166,7 @@ def prepend(current, values):
 
 
 def resolve(values=None, base_environment=None, require_root=False,
-            require_pythia=False, verify=True):
+            require_pythia=False, verify=True, allow_static_pythia=False):
     values = dict(site_values() if values is None else values)
     base = dict(os.environ if base_environment is None else base_environment)
     environment = {}
@@ -248,6 +248,8 @@ def resolve(values=None, base_environment=None, require_root=False,
         header = pythia_prefix / "include/Pythia8/Pythia.h"
         libraries = [pythia_prefix / "lib/libpythia8.so",
                      pythia_prefix / "lib/libpythia8.dylib"]
+        if allow_static_pythia:
+            libraries.append(pythia_prefix / "lib/libpythia8.a")
         if verify and not header.is_file():
             raise ValueError("PYTHIA header is absent: {}".format(header))
         if verify:
@@ -255,7 +257,8 @@ def resolve(values=None, base_environment=None, require_root=False,
         if verify and not (data / "Index.xml").is_file():
             raise ValueError("PYTHIA8DATA has no Index.xml: {}".format(data))
         if verify and not any(path.is_file() for path in libraries):
-            raise ValueError("PYTHIA shared library is absent under {}".format(pythia_prefix / "lib"))
+            kind = "linkable library" if allow_static_pythia else "shared library"
+            raise ValueError("PYTHIA {} is absent under {}".format(kind, pythia_prefix / "lib"))
         if verify:
             require_flag_directory(
                 pythia_cxxflags, ("-isystem", "-I"),

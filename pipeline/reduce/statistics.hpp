@@ -62,6 +62,7 @@ struct JackknifeResult {
   std::vector<double> originalBlockSem;
   std::vector<std::vector<double>> complements;
   std::vector<double> leaveMean;
+  std::vector<std::vector<double>> exposureAwareFactors;
   std::vector<double> covariance;
   // The diagonal is always available when uncertainty is valid. Dense
   // covariance is an optional derived view; leaves are the primary factors.
@@ -139,6 +140,73 @@ inline double Sum(const std::vector<double>& values) {
   return total + correction;
 }
 
+inline bool CompleteExposure(const std::vector<double>& exposure) {
+  return exposure.size() == 10 && FiniteVector(exposure) &&
+      std::all_of(exposure.begin(), exposure.end(),
+                  [](double count) { return count >= 1.0 && std::floor(count) == count; });
+}
+
+inline bool EqualExposure(const std::vector<double>& exposure) {
+  return !exposure.empty() && std::all_of(
+      exposure.begin(), exposure.end(),
+      [&](double count) { return count == exposure.front(); });
+}
+
+// Signed factors for deleting one of ten independently assigned groups.
+// Center offsets so the pooled value is never added to each pseudovalue.
+inline std::vector<double> ExposureAwareFactors(double pooled,
+    const std::vector<double>& complements, const std::vector<double>& exposure) {
+  if (!CompleteExposure(exposure) || complements.size() != exposure.size() ||
+      !std::isfinite(pooled) || !FiniteVector(complements))
+    return {};
+  if (EqualExposure(exposure)) {
+    const double mean = Sum(complements) / 10.0;
+    std::vector<double> factors;
+    for (const double leaf : complements)
+      factors.push_back(std::sqrt(0.9) * (leaf - mean));
+    return factors;
+  }
+  const double total = Sum(exposure);
+  std::vector<double> removed, offsets, weightedOffsets;
+  for (std::size_t group = 0; group < exposure.size(); ++group) {
+    removed.push_back((total - exposure[group]) / exposure[group]);
+    offsets.push_back(removed.back() * (pooled - complements[group]));
+    weightedOffsets.push_back(exposure[group] / total * offsets.back());
+  }
+  const double meanOffset = Sum(weightedOffsets);
+  std::vector<double> factors;
+  for (std::size_t group = 0; group < exposure.size(); ++group)
+    factors.push_back((meanOffset - offsets[group]) / std::sqrt(10.0 * removed[group]));
+  return FiniteVector(factors) ? factors : std::vector<double>{};
+}
+
+inline double ExposureAwareTotalVariance(const std::vector<double>& contributions,
+                                        const std::vector<double>& exposure) {
+  if (!CompleteExposure(exposure) || contributions.size() != exposure.size() ||
+      !FiniteVector(contributions))
+    return std::numeric_limits<double>::quiet_NaN();
+  const double total = Sum(exposure);
+  const double pooled = Sum(contributions);
+  if (EqualExposure(exposure)) {
+    std::vector<double> squares;
+    for (double contribution : contributions) {
+      const double delta = contribution - pooled / 10.0;
+      squares.push_back(delta * delta);
+    }
+    return 10.0 / 9.0 * Sum(squares);
+  }
+  std::vector<double> rates;
+  for (std::size_t group = 0; group < exposure.size(); ++group)
+    rates.push_back((pooled - contributions[group]) / (total - exposure[group]));
+  auto factors = ExposureAwareFactors(pooled / total, rates, exposure);
+  if (factors.empty()) return std::numeric_limits<double>::quiet_NaN();
+  for (auto& factor : factors) {
+    factor *= total;
+    factor *= factor;
+  }
+  return Sum(factors);
+}
+
 inline int ActivityThreshold(const std::vector<double>& histogram,
                              int percentile) {
   if (percentile < 0 || percentile > 100 || histogram.empty() ||
@@ -195,7 +263,7 @@ inline ActivityClassBoundary ResolveActivityClass(
 // the pooled threshold remains statistically unresolved.
 inline ActivityThresholdAudit AuditActivityThreshold(
     const std::vector<std::vector<double>>& blockHistogram, int percentile,
-    const EstimatorPolicy& policy = {}) {
+    const EstimatorPolicy& policy = {}, const std::vector<double>& exposure = {}) {
   if (blockHistogram.size() != 10 || blockHistogram.front().empty())
     throw std::invalid_argument("activity margin requires the K10 design");
   const std::size_t bins = blockHistogram.front().size();
@@ -234,7 +302,8 @@ inline ActivityThresholdAudit AuditActivityThreshold(
     squares.reserve(10);
     for (double margin:margins)
       squares.push_back((margin-mean)*(margin-mean));
-    const double variance=10.0/9.0*Sum(squares);
+    const double variance=exposure.empty() ? 10.0/9.0*Sum(squares) :
+        ExposureAwareTotalVariance(margins, exposure);
     return std::isfinite(variance) && variance>=0.0 &&
         (positive?pooledMargin:-pooledMargin)>
             policy.phaseAT9Quantile*std::sqrt(variance);
@@ -359,7 +428,8 @@ inline bool IntervalContainsZero(double value, double error) {
 
 inline void AuditDenominators(const std::vector<DenominatorSeries>& denominators,
                               const EstimatorPolicy& policy,
-                              JackknifeResult& result) {
+                              JackknifeResult& result,
+                              const std::vector<double>& exposure = {}) {
   for (const auto& series : denominators) {
     if (series.blocks.size() != result.blocks ||
         (!series.absoluteErrorBounds.empty() &&
@@ -391,7 +461,9 @@ inline void AuditDenominators(const std::vector<DenominatorSeries>& denominators
     }
     const double squared = Sum(squaredTerms);
     const double absolute = Sum(absoluteTerms);
-    const double variance = result.blocks > 1
+    const double variance = !exposure.empty()
+        ? ExposureAwareTotalVariance(series.blocks, exposure)
+        : result.blocks > 1
         ? static_cast<double>(result.blocks) /
               static_cast<double>(result.blocks - 1) * squared
         : std::numeric_limits<double>::quiet_NaN();
@@ -443,7 +515,7 @@ inline void AuditDenominators(const std::vector<DenominatorSeries>& denominators
                               std::to_string(block + 1));
       }
     }
-    if (series.algebraicallySurvives &&
+    if (series.algebraicallySurvives && (exposure.empty() || std::isfinite(variance)) &&
         !(information > policy.phaseAT9Quantile * policy.phaseAT9Quantile)) {
       AddReason(result,
                 "DENOMINATOR_STATISTICALLY_UNRESOLVED:" + series.id);
@@ -457,7 +529,8 @@ inline JackknifeResult PooledDeleteOne(
     const std::vector<DenominatorSeries>& denominators = {},
     const EstimatorPolicy& policy = {},
     const std::vector<std::string>& externalUncertaintyReasons = {},
-    bool materializeDense = true) {
+    bool materializeDense = true,
+    const std::vector<double>& exposure = {}) {
   JackknifeResult result;
   result.blocks = blockVectors.size();
   result.dof = result.blocks == 0 ? 0 : static_cast<int>(result.blocks - 1);
@@ -480,7 +553,14 @@ inline JackknifeResult PooledDeleteOne(
     for (const auto& block : blockVectors) column.push_back(block[component]);
     pooled[component] = Sum(column);
   }
-  AuditDenominators(denominators, policy, result);
+  const bool explicitExposure = !exposure.empty();
+  if (explicitExposure && (exposure.size() != result.blocks ||
+      !FiniteVector(exposure) || std::any_of(exposure.begin(), exposure.end(),
+          [](double count) { return count < 0.0 || std::floor(count) != count; })))
+    throw std::invalid_argument("invalid accepted-event exposure");
+  const bool completeExposure = !explicitExposure || CompleteExposure(exposure);
+  const bool unequalExposure = explicitExposure && !EqualExposure(exposure);
+  AuditDenominators(denominators, policy, result, exposure);
   const FunctionValue center = function(pooled);
   if (!center.defined || center.values.empty() || !FiniteVector(center.values)) {
     AddReason(result, center.reason.empty() ? "UNDEFINED_POOLED" : center.reason);
@@ -518,6 +598,11 @@ inline JackknifeResult PooledDeleteOne(
   }
   for (const auto& reason : externalUncertaintyReasons) AddReason(result, reason);
   if (result.center.empty()) return result;
+  if (!completeExposure) {
+    AddReason(result, "INCOMPLETE_BLOCK_SET");
+    result.uncertaintyStatus = "INCOMPLETE_BLOCK_SET";
+    return result;
+  }
   bool allOriginalBlocksDefined = true;
   result.originalBlockEstimates.reserve(result.blocks);
   for (const auto& block : blockVectors) {
@@ -602,12 +687,22 @@ inline JackknifeResult PooledDeleteOne(
   }
   const std::size_t outputDimension = result.center.size();
   result.leaveMean.assign(outputDimension, 0.0);
+  if (unequalExposure) result.exposureAwareFactors.resize(outputDimension);
   for (std::size_t component = 0; component < outputDimension; ++component) {
     std::vector<double> column;
     column.reserve(result.blocks);
     for (const auto& value : result.complements) column.push_back(value[component]);
     result.leaveMean[component] = Sum(column) /
                                   static_cast<double>(result.blocks);
+    if (unequalExposure) {
+      result.exposureAwareFactors[component] =
+          ExposureAwareFactors(result.center[component], column, exposure);
+      if (result.exposureAwareFactors[component].empty()) {
+        AddReason(result, "COVARIANCE_ARITHMETIC_FAILURE");
+        result.exposureAwareFactors.clear();
+        return result;
+      }
+    }
   }
   if (materializeDense) {
     if (outputDimension > std::numeric_limits<std::size_t>::max() / outputDimension)
@@ -622,9 +717,11 @@ inline JackknifeResult PooledDeleteOne(
          column < (materializeDense ? outputDimension : row + 1); ++column) {
       std::vector<double> terms;
       terms.reserve(result.blocks);
-      for (const auto& value : result.complements) {
-        terms.push_back(factor * (value[row] - result.leaveMean[row]) *
-                        (value[column] - result.leaveMean[column]));
+      for (std::size_t block = 0; block < result.blocks; ++block) {
+        const auto& value = result.complements[block];
+        terms.push_back(unequalExposure ?
+            result.exposureAwareFactors[row][block] * result.exposureAwareFactors[column][block] :
+            factor * (value[row] - result.leaveMean[row]) * (value[column] - result.leaveMean[column]));
       }
       const double value = Sum(terms);
       if (materializeDense) result.covariance[row * outputDimension + column] = value;

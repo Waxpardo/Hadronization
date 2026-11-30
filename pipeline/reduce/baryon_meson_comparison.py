@@ -509,7 +509,9 @@ def write(value, output):
     return p.file_digest(output)
 
 
-def read(path, expected_sha):
+def read(path, expected_sha, *, historical_derivation_sha=None):
+    derivation_sha = historical_derivation_sha or SOURCE_SHA256
+    p.validate(derivation_sha, 'Digest', 'companion derivation source pin')
     path = Path(path).absolute()
     p._reducer().reject_symlink_components(path, "baryon/meson comparison ROOT")
     p._reducer().regular_file(path, "baryon/meson comparison ROOT")
@@ -528,7 +530,7 @@ def read(path, expected_sha):
             raise ValueError("baryon/meson comparison ROOT object set differs")
         value = json.loads(str(root.Get("payload").GetString()))
         if (value.get("schema") != SCHEMA or
-                value.get("derivation_source_sha256") != SOURCE_SHA256 or
+                value.get("derivation_source_sha256") != derivation_sha or
                 p.digest(value) != str(root.Get("value_sha256").GetString())):
             raise ValueError("baryon/meson comparison value identity differs")
         checked_recipe(value["recipe"])
@@ -560,8 +562,15 @@ def read(path, expected_sha):
         root.Close()
 
 
-def verify(value, parent, root_sha, value_sha, products, manifest_sha):
+def verify(value, parent, root_sha, value_sha, products, manifest_sha, *,
+           historical_statistics_sha=None, historical_derivation_sha=None):
     expected = derive(parent, root_sha, value_sha, products, manifest_sha, value["recipe"])
+    if historical_statistics_sha is not None:
+        p.validate(historical_statistics_sha, 'Digest', 'historical statistics source pin')
+        expected['statistics_header_sha256'] = historical_statistics_sha
+    if historical_derivation_sha is not None:
+        p.validate(historical_derivation_sha, 'Digest', 'historical derivation source pin')
+        expected['derivation_source_sha256'] = historical_derivation_sha
     def equal(left, right):
         if isinstance(left, dict):
             return (isinstance(right, dict) and set(left) == set(right) and

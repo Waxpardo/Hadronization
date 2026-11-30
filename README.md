@@ -1,5 +1,15 @@
 # Heavy-flavour balancing in PYTHIA 8
 
+## Start here
+
+- **Reproduce a figure.** Choose a role with `./hadronization plot list` and
+  render it directly from the published numerical ROOT. See the [quickstart](docs/quickstart.md#reproduce-a-figure).
+- **Analyze an existing dataset.** Begin with the [merged ROOT projection example](data/README.md#explore-sparse-projections).
+  For exact reduction, use the [query and reduction workflow](docs/workflow.md#build-a-reusable-query)
+  with the support shards as well as the merged files.
+- **Plan an independent sample.** Use `sample init`, `sample plan` and
+  `sample status` to reserve and inspect an exact event inventory. See [independent sample setup](docs/quickstart.md#plan-an-independent-sample).
+
 This repository measures heavy-flavour correlations and balancing yields in pp events from complete PYTHIA tune configurations. It compares MONASH, JUNCTIONS and CLOSEPACKING at a collision energy of 13.6 TeV.
 
 The sample selects hard charm and beauty production. It is a generator-level, heavy-flavour-biased sample. It is not a minimum-bias sample or a detector-level prediction. Reported uncertainties describe finite Monte Carlo statistics only. The calculation does not evaluate systematic uncertainty, agreement with data or the effect of one isolated tune parameter.
@@ -88,6 +98,7 @@ The default correlation presentation shows MONASH identified OS and SS pairs. Ea
 | Guide | Contents |
 | --- | --- |
 | [Installation](docs/installation.md) | Dependencies, environment and first checks |
+| [Quickstart](docs/quickstart.md) | Figure roles, numeric exports and independent sample planning |
 | [Science](docs/science.md) | Sample, selections, formulas and statistical method |
 | [Workflow](docs/workflow.md) | Ordered commands, required inputs and restart behavior |
 | [Configuration](docs/configuration.md) | Parameters, constraints and coupled changes |

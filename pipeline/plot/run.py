@@ -32,6 +32,11 @@ DRAWING_SCHEMA = "hadronization_plot_drawing_plan_v10"
 CANVAS_NAME = "canvases.root"
 RECORD_NAME = "drawing-record.tsv.gz"
 FIGURE_SCHEMA = "hadronization_cold_plot_render_v2"
+SUBSET_FIGURE_SCHEMA = "hadronization_cold_plot_subset_v1"
+COMPANION_ROLES = {
+    "balancing.trigger_comparison": "trigger_comparison",
+    "balancing.baryon_meson.all_triggers": "baryon_meson_comparison",
+}
 IMAGE_LAYOUT = {"pdf": "pdfs", "png": "pngs"}
 PNG_POLICY = {"policy": "final_pdf_full_page_rgb_opaque_white_v1", "dpi": 300,
               "device": "png16m", "text_antialias_bits": 4,
@@ -3820,6 +3825,10 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
         "filesystem_set": sorted([item["name"] for item in files] +
                                  ["manifest.json"]),
     }
+    if getattr(args, "role", None):
+        result.update(schema=SUBSET_FIGURE_SCHEMA, version="1.0.0",
+                      state="VERIFIED_SELECTED_FIGURES", roles=args.role,
+                      resolved_pages=[page["filename"] for page in plan["pages"]])
     comparison = getattr(args, '_comparison', None)
     if comparison is not None:
         result['trigger_comparison'] = {
@@ -3865,7 +3874,9 @@ def add_trigger_comparison(args, payload, context, adapter, config, plan, *, ver
         return
     from pipeline.reduce import trigger_comparison as comparison_api
     value = comparison_api.read(path, digest)
-    comparison_api.verify(value, payload, args.expected_root_sha256, args.expected_value_sha256)
+    comparison_api.verify(value, payload, args.expected_root_sha256, args.expected_value_sha256,
+                          historical_statistics_sha=getattr(
+                              args, '_companion_statistics_sha256', None))
     args._comparison, args._comparison_path = value, path
     plan['pages'].append(trigger_comparison_page(value, context, adapter, config))
 
@@ -3896,9 +3907,13 @@ def add_baryon_meson_comparison(args, payload, context, adapter, config, plan,
     if path is None:
         return
     from pipeline.reduce import baryon_meson_comparison as comparison_api
-    value = comparison_api.read(path, digest)
+    derivation_sha = getattr(args, '_companion_derivation_sha256', None)
+    value = comparison_api.read(path, digest, historical_derivation_sha=derivation_sha)
     comparison_api.verify(value, payload, args.expected_root_sha256,
-                          args.expected_value_sha256, products, manifest_sha)
+                          args.expected_value_sha256, products, manifest_sha,
+                          historical_derivation_sha=derivation_sha,
+                          historical_statistics_sha=getattr(
+                              args, '_companion_statistics_sha256', None))
     if binding is not None:
         expected_csv = comparison_api.csv_bytes(value)
         csv_path = args.output / binding['csv_path']
@@ -4046,8 +4061,61 @@ def trigger_comparison_page(value, context, adapter, config):
     move_annotation_blocks_from_panel_labels([page])
     return page
 
+def selected_drawing_plan(args, payload, context, adapter, config, *, verify=False):
+    plan = drawing_plan(context, adapter, config)
+    requested = getattr(args, "role", None) or []
+    if requested:
+        if len(requested) != len(set(requested)):
+            raise ValueError("duplicate figure role; select each role only once")
+        known = {page["role"] for page in plan["pages"]} | set(COMPANION_ROLES)
+        if set(requested) - known:
+            raise ValueError("unknown figure role(s): " + ", ".join(sorted(set(requested) - known))
+                             + "; use plot list")
+        plan["pages"] = [page for page in plan["pages"] if page["role"] in requested]
+    if not requested or "balancing.trigger_comparison" in requested:
+        add_trigger_comparison(args, payload, context, adapter, config, plan, verify=verify)
+    if not requested or "balancing.baryon_meson.all_triggers" in requested:
+        add_baryon_meson_comparison(args, payload, context, adapter, config, plan, verify=verify)
+    unavailable = set(requested) - {page["role"] for page in plan["pages"]}
+    if unavailable:
+        raise ValueError("requested figure requires its saved comparison companion: "
+                         + ", ".join(sorted(unavailable)))
+    return plan
+
+
+def resolve_cold_inputs(args, *, verify=False):
+    if getattr(args, "results", None):
+        fields = ("numerics_root", "expected_root_sha256", "expected_value_sha256",
+                  "trigger_comparison_root", "expected_trigger_comparison_sha256",
+                  "baryon_meson_comparison_root", "expected_baryon_meson_comparison_sha256",
+                  "family_products", "family_manifest_sha256")
+        if any(getattr(args, field, None) is not None for field in fields):
+            raise ValueError("use --results or explicit numerical and companion pins")
+        saved = saved_results(args)
+        for name, value in saved.plot_inputs(getattr(args, "role", None), verify).items():
+            if name != "plot_config" or args.plot_config is None:
+                setattr(args, name, value)
+    elif getattr(args, "result_manifest_sha256", None):
+        raise ValueError("--result-manifest-sha256 requires --results")
+    if not all(getattr(args, field, None) for field in (
+            "numerics_root", "expected_root_sha256", "expected_value_sha256")):
+        raise ValueError("pass --results published or a numerical ROOT and its two pins")
+    if args.plot_config is None:
+        args.plot_config = PLOT_CONFIG
+
+
+def saved_results(args):
+    sys.path.insert(0, str(ROOT))
+    try:
+        from pipeline.results import SavedResults
+    finally:
+        sys.path.pop(0)
+    return SavedResults(args.results, args.result_manifest_sha256)
+
+
 def render_cold(args):
     """Render persisted coordinates/errors/statuses; never run projection."""
+    resolve_cold_inputs(args)
     reject_symlink_components(args.numerics_root, "numerics ROOT")
     reject_symlink_components(args.output, "cold plot output")
     output = args.output.resolve(strict=False)
@@ -4058,9 +4126,7 @@ def render_cold(args):
     png_export = png_export_runtime(pdf_export)
     payload = cold_numerics(args)
     context, adapter = cold_drawing_inputs(payload, config)
-    plan = drawing_plan(context, adapter, config)
-    add_trigger_comparison(args, payload, context, adapter, config, plan)
-    add_baryon_meson_comparison(args, payload, context, adapter, config, plan)
+    plan = selected_drawing_plan(args, payload, context, adapter, config)
     record_expected = drawing_payload(plan)
     output.parent.mkdir(parents=True, exist_ok=True)
     environment, binary, build = build_renderer(args.work_dir)
@@ -4113,8 +4179,10 @@ def verify_cold_files(args, payload, config_sha, build, plan, output,
             sha_file(output / "manifest.json") != expected_manifest):
         raise ValueError("trusted cold render manifest SHA256 differs")
     manifest = json_file(output / "manifest.json", "cold plot manifest")
-    if (manifest.get('schema') != FIGURE_SCHEMA or manifest.get('version') != '2.0.0' or
-            manifest.get('state') != 'COMPLETE' or manifest.get('image_layout') != IMAGE_LAYOUT):
+    identity = ((SUBSET_FIGURE_SCHEMA, "1.0.0", "VERIFIED_SELECTED_FIGURES")
+                if getattr(args, "role", None) else (FIGURE_SCHEMA, "2.0.0", "COMPLETE"))
+    if (tuple(manifest.get(name) for name in ("schema", "version", "state")) != identity
+            or manifest.get('image_layout') != IMAGE_LAYOUT):
         raise ValueError('dual-format cold plot schema/layout differs')
     verify_nested_fileset(output, manifest["filesystem_set"], "cold plots")
     expected_pages = {page["filename"] for page in plan["pages"]}
@@ -4451,13 +4519,16 @@ def verify_review_packet(args):
 
 def verify_render_cold(args):
     reject_symlink_components(args.output, "cold plot output")
+    locator = args.output / "manifest.json"
+    if locator.is_file():
+        manifest = json_file(locator)
+        if manifest.get("schema") == SUBSET_FIGURE_SCHEMA and not args.role:
+            args.role = manifest["roles"]
+    resolve_cold_inputs(args, verify=True)
     config, config_sha = checked_plot_config(args.plot_config)
     payload = cold_numerics(args)
     context, adapter = cold_drawing_inputs(payload, config)
-    plan = drawing_plan(context, adapter, config)
-    add_trigger_comparison(args, payload, context, adapter, config, plan, verify=True)
-    add_baryon_meson_comparison(args, payload, context, adapter, config, plan,
-                                verify=True)
+    plan = selected_drawing_plan(args, payload, context, adapter, config, verify=True)
     environment, binary, build = build_renderer(args.work_dir)
     manifest = verify_cold_files(args, payload, config_sha, build, plan,
                                  args.output.resolve(), binary, environment)
@@ -4468,10 +4539,15 @@ def verify_render_cold(args):
     print(canonical(attestation))
 
 def cold_inputs(parser, *, comparison=True):
-    parser.add_argument("--numerics-root", type=Path, required=True)
-    parser.add_argument("--expected-root-sha256", required=True)
-    parser.add_argument("--expected-value-sha256", required=True)
+    parser.add_argument("--numerics-root", type=Path, required=not comparison)
+    parser.add_argument("--expected-root-sha256", required=not comparison)
+    parser.add_argument("--expected-value-sha256", required=not comparison)
     if comparison:
+        parser.add_argument("--results", metavar="PACKAGE",
+                            help="published or a pinned portable results package")
+        parser.add_argument("--result-manifest-sha256")
+        parser.add_argument("--role", "--figure", action="append",
+                            help="select a figure role (repeat to add more); see plot list")
         parser.add_argument('--trigger-comparison-root', type=Path,
                             help='optional numerical ROOT from reduce compare-triggers')
         parser.add_argument('--expected-trigger-comparison-sha256',
@@ -4486,7 +4562,8 @@ def cold_inputs(parser, *, comparison=True):
                             help='independent physical pin for family-products/manifest.json')
     parser.add_argument("--expected-manifest-sha256",
         help="optional independent manifest pin for verification")
-    parser.add_argument("--plot-config", type=Path, default=PLOT_CONFIG)
+    parser.add_argument("--plot-config", type=Path,
+                        default=None if comparison else PLOT_CONFIG)
     parser.add_argument("--work-dir", type=Path, required=True,
                         help="renderer and archive build scratch")
     parser.add_argument("--output", type=Path, required=True,
@@ -4497,6 +4574,9 @@ def parser():
         prog="hadronization plot",
         description="Draw and verify numerical ROOT results without projection")
     sub = top.add_subparsers(dest="command", required=True)
+    listing = sub.add_parser("list", help="list available saved figure roles and files")
+    listing.add_argument("--results", default="published")
+    listing.add_argument("--result-manifest-sha256")
     cold_render_parser = sub.add_parser(
         "render-cold", help="draw verified numerics.root")
     cold_inputs(cold_render_parser)
@@ -4516,6 +4596,8 @@ def main():
             render_cold(args)
         elif args.command == "verify-render-cold":
             verify_render_cold(args)
+        elif args.command == "list":
+            print(json.dumps(saved_results(args).roles(), indent=2, sort_keys=True))
         else:
             verify_review_packet(args)
         return 0

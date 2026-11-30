@@ -307,8 +307,11 @@ def read(path, expected_sha):
         root.Close()
 
 
-def verify(value, parent, root_sha, value_sha):
+def verify(value, parent, root_sha, value_sha, *, historical_statistics_sha=None):
     expected = derive(parent, value['recipe'], root_sha, value_sha)
+    if historical_statistics_sha is not None:
+        p.validate(historical_statistics_sha, 'Digest', 'historical statistics source pin')
+        expected['statistics_header_sha256'] = historical_statistics_sha
     # Native calculations can differ by a final rounding bit across supported hosts.
     def equal(a, b):
         if isinstance(a, dict):

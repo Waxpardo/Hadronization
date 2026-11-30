@@ -196,6 +196,9 @@ def build_parser():
         prog="hadronization",
         description="Generate, analyze, reduce and render heavy-flavour ROOT data.")
     sub = parser.add_subparsers(dest="command", required=True)
+    from pipeline import dataset, results
+    dataset.add_parser(sub)
+    results.add_parser(sub)
     sub.add_parser("doctor", help="report required and optional capabilities")
     generate_parser = sub.add_parser("generate", help="build/describe nominal generation work")
     generate_parser.add_argument("--submit", action="store_true",
@@ -255,6 +258,12 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "package":
         return package(sys.argv[2:])
     args = build_parser().parse_args()
+    if args.command == "sample":
+        from pipeline import dataset
+        return dataset.command(args)
+    if args.command == "results":
+        from pipeline import results
+        return results.command(args)
     if args.command == "doctor":
         return doctor()
     if args.command == "generate":

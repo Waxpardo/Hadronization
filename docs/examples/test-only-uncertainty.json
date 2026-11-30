@@ -1,0 +1,30 @@
+{
+  "schema": "hadronization_saved_points_v1",
+  "sample_kind": "TEST_ONLY",
+  "points": [
+    {
+      "key": {
+        "curve": {"role_id": "multiplicity.composite", "tune_id": "MONASH", "quantity": "normalized_distribution"},
+        "bins": [{"flow": "REGULAR", "low": "-0x1p-1", "high": "0x1p-1"}]
+      },
+      "standard_error": "0x1p-6",
+      "uncertainty_status": "AVAILABLE"
+    },
+    {
+      "key": {
+        "curve": {"role_id": "multiplicity.composite", "tune_id": "MONASH", "quantity": "normalized_distribution"},
+        "bins": [{"flow": "REGULAR", "low": "0x1p-1", "high": "0x1.8p0"}]
+      },
+      "standard_error": null,
+      "uncertainty_status": "WITHHELD_UNCERTAINTY"
+    },
+    {
+      "key": {
+        "curve": {"role_id": "multiplicity.composite", "tune_id": "MONASH", "quantity": "normalized_distribution"},
+        "bins": [{"flow": "REGULAR", "low": "0x1.8p0", "high": "0x1.4p1"}]
+      },
+      "standard_error": "0x1p-5",
+      "uncertainty_status": "AVAILABLE"
+    }
+  ]
+}
