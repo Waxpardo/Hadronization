@@ -41,6 +41,7 @@ struct Layout {
   std::map<int,std::set<int>> associatePdgs;
   std::map<int,std::array<int,4>> retainedHeavy;
   std::vector<HadronizationQuery::Profile> profiles;
+  std::set<int> activeOrdinalTunes;
   std::string text, analysisVersion, contentSha, scientificBindingSha, executionAttestationSha,
               dictionarySha, sparseDigestSchema, heavyCatalogSha;
 };
@@ -75,6 +76,10 @@ Layout ReadLayout(const std::string& text) {
         (fields[1]=="2.2.0" || fields[1]=="2.3.0" || fields[1]=="2.4.0" ||
          fields[1]=="2.5.0")) {
       layout.analysisVersion=fields[1];
+    } else if (fields.size() == 2 && fields[0] == "ORDINAL_TUNE" && !legacySpec) {
+      const int tune = std::stoi(fields[1]);
+      if (tune < 0 || tune > 2 || !layout.activeOrdinalTunes.insert(tune).second)
+        throw std::runtime_error("independent tune ordinal differs");
     } else if (fields.size() == 2 && fields[0] == "CONTENT_SHA256" && layout.contentSha.empty()) {
       layout.contentSha=fields[1];
     } else if (fields.size() == 2 && fields[0] == "SCIENTIFIC_BINDING_SHA256" && layout.scientificBindingSha.empty()) {
@@ -181,18 +186,25 @@ class Rows {
   Long64_t index = -1;
 };
 
-struct Source { int tune=0, block=0; U64 events=0, seen=0, logical=0; };
+struct Source {
+  int tune=0, block=0;
+  U64 events=0, seen=0, logical=0, ordinalStart=0;
+  bool assigned=false;
+};
 struct Range { U64 first=0, count=0; int source=0; };
 struct Ownership {
   std::map<int, Source> sources;
   std::vector<Range> ranges;
-  explicit Ownership(TFile& file,const Layout& layout) {
+  bool ordinalPartition;
+  explicit Ownership(TFile& file,const Layout& layout)
+      : ordinalPartition(!layout.activeOrdinalTunes.empty()) {
     const int tuneCount=static_cast<int>(layout.axes.at("tune").edges.size()-1);
     const int blockCount=static_cast<int>(layout.axes.at("block").edges.size()-1);
     Rows rows(file,"sources");
     while (rows.Next()) {
       const int id=rows.I("source_id"), tune=rows.I("tune");
       if (id != static_cast<int>(sources.size()) || tune < 0 || tune >= tuneCount ||
+          (ordinalPartition && !layout.activeOrdinalTunes.count(tune)) ||
           !sources.emplace(id,Source{tune,0,rows.U("events"),0,rows.U("logical_id")}).second)
         throw std::runtime_error("source identity differs");
     }
@@ -200,9 +212,16 @@ struct Ownership {
     while (blocks.Next()) {
       auto& source=sources.at(blocks.I("source_id"));
       const int block=blocks.I("block");
-      if (source.block || block!=static_cast<int>(source.logical%blockCount+1) || blocks.I("assignment_id")!=0)
+      const U64 assignment = blocks.U("assignment_id");
+      if (source.assigned ||
+          (ordinalPartition
+            ? (block != 0 || !assignment || assignment > 1000000000ULL ||
+               source.events > 1000000000ULL - (assignment - 1) || blockCount != 10)
+            : (block != static_cast<int>(source.logical % blockCount + 1) || assignment != 0)))
         throw std::runtime_error("source block duplication/domain differs");
       source.block=block;
+      source.ordinalStart=assignment ? assignment - 1 : 0;
+      source.assigned=true;
     }
     Rows intervals(file,"event_ranges");
     while (intervals.Next()) {
@@ -213,15 +232,20 @@ struct Ownership {
       ranges.push_back(range);
     }
     if (sources.empty() || ranges.empty()) throw std::runtime_error("source coverage is empty");
-    for (const auto& item:sources) if (!item.second.block) throw std::runtime_error("source block is missing");
+    for (const auto& item:sources) if (!item.second.assigned) throw std::runtime_error("source block is missing");
   }
-  Source& For(U64 event) {
+  std::pair<Source&,int> For(U64 event) {
     auto it=std::upper_bound(ranges.begin(),ranges.end(),event,
                            [](U64 value,const Range& range){return value<range.first;});
     if (it==ranges.begin()) throw std::runtime_error("event has no source range");
     --it;
     if (event-it->first>=it->count) throw std::runtime_error("event lies in source range gap");
-    return sources.at(it->source);
+    auto& source = sources.at(it->source);
+    const U64 local = event - it->first;
+    if (ordinalPartition && local != source.seen)
+      throw std::runtime_error("independent query event ordinal differs");
+    return {source, ordinalPartition ? 1 + static_cast<int>((source.ordinalStart + local) % 10)
+                                     : source.block};
   }
   void Finish() const {
     for (const auto& item:sources) if (item.second.events!=item.second.seen)
@@ -386,10 +410,12 @@ PairProof Populate(TFile& file,Plane& plane) {
     const U64 event=events.U("event_id");
     if (!first && event<=previous) throw std::runtime_error("exact event ordering differs");
     first=false; previous=event;
-    auto& source=ownership.For(event); ++source.seen;
+    auto [source, block]=ownership.For(event); ++source.seen;
     ++proof.events;
     const double weight=events.D("weight");
-    Values base{{"tune",source.tune},{"block",source.block},
+    if (ownership.ordinalPartition && weight != 1.0)
+      throw std::runtime_error("independent query requires unit weight for every event");
+    Values base{{"tune",source.tune},{"block",block},
                 {"a15_eta4",events.I("a15_eta4")},{"a15_eta1",events.I("a15_eta1")}};
     plane.Fill("activity",base,weight);
     std::map<int,Particle> particles;

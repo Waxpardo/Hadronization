@@ -122,7 +122,8 @@ def layout_spec(analysis, layout, binding, dictionary,
         edges = [low + (high-low)*i/bins for i in range(bins+1)]
         edges[0], edges[-1] = low, high
         axes[name] = (inclusive, edges)
-    tune_count = len(binding["tune_ordinals"])
+    ordinal_partition = reduce.analyzer_module().ordinal_assignment(binding["block_assignment"])
+    tune_count = max(binding["tune_ordinals"].values()) + 1
     block_count = binding["block_assignment"]["count"]
     uniform("tune", tune_count, -0.5, tune_count-0.5)
     uniform("block", block_count, 0.5, block_count+0.5)
@@ -156,6 +157,9 @@ def layout_spec(analysis, layout, binding, dictionary,
              "hadronization_root_query_spec_v3"]
     if analysis["version"] in {"2.2.0", "2.3.0", "2.4.0", "2.5.0"}:
         lines.append("ANALYSIS_VERSION\t" + analysis["version"])
+    if ordinal_partition:
+        lines.extend("ORDINAL_TUNE\t{}".format(value)
+                     for value in sorted(binding["tune_ordinals"].values()))
     lines += ["CONTENT_SHA256\t" + content_sha,
              "SCIENTIFIC_BINDING_SHA256\t" + scientific_binding_sha,
              "EXECUTION_ATTESTATION_SHA256\t" + execution_attestation_sha,
@@ -459,10 +463,13 @@ def validate_parent(receipt):
     sources = receipt["sources"]
     if not isinstance(sources, list) or not sources:
         raise ValueError("query parent source list is empty")
+    assignment = binding["block_assignment"]
+    ordinal_partition = analyzer.ordinal_assignment(assignment)
     for source in sources:
         reduce.exact_keys(source, {"source_id", "estimated_output_bytes", "manifest_row"},
                           "query parent source")
-        reduce.exact_keys(source["manifest_row"], analyzer.MANIFEST_FIELDS, "query parent manifest row")
+        fields = analyzer.ORDINAL_MANIFEST_FIELDS if ordinal_partition else analyzer.MANIFEST_FIELDS
+        reduce.exact_keys(source["manifest_row"], fields, "query parent manifest row")
     source_ids = [source["source_id"] for source in sources]
     rows = [source["manifest_row"] for source in sources]
     subset_sha = reduce.sha_bytes(reduce.canonical(rows).encode("ascii"))
@@ -479,19 +486,29 @@ def validate_parent(receipt):
             raise ValueError("query parent storage binding differs")
     if binding["lossless_dependency_identity_sha256"] != scientific["lossless_dependency_identity_sha256"]:
         raise ValueError("query parent dependency binding differs")
-    assignment = binding["block_assignment"]
     count = assignment["count"]
     tunes = binding["tune_ordinals"]
-    if (type(count) is not int or count <= 0 or
-            assignment["logical_id_rule"] != "block=(logical_id%{})+1".format(count) or
-            not isinstance(tunes, dict) or not tunes or
-            sorted(tunes.values()) != list(range(len(tunes)))):
+    if type(count) is not int or count <= 0 or not isinstance(tunes, dict) or not tunes:
+        raise ValueError("query parent statistical/tune topology differs")
+    if ordinal_partition:
+        if (count != 10 or assignment["groups"] != 10 or
+                any(type(i) is not int or not 0 <= i <= 2 for i in tunes.values()) or
+                len(set(tunes.values())) != len(tunes)):
+            raise ValueError("query parent independent tune/block topology differs")
+    elif (assignment["logical_id_rule"] != "block=(logical_id%{})+1".format(count) or
+          sorted(tunes.values()) != list(range(len(tunes)))):
         raise ValueError("query parent statistical/tune topology differs")
     for row in rows:
         if (type(row["logical_id"]) is not int or row["logical_id"] < 0 or
-                row["tune"] not in tunes or row["block"] != row["logical_id"] % count + 1 or
+                row["tune"] not in tunes or
+                row["block"] != (0 if ordinal_partition else row["logical_id"] % count + 1) or
                 type(row["successful_events"]) is not int or row["successful_events"] <= 0):
             raise ValueError("query parent manifest topology differs")
+        if ordinal_partition:
+            start, events = row["ordinal_start"], row["successful_events"]
+            if (type(start) is not int or not 0 <= start < start + events <= 1_000_000_000 or
+                    row["block_counts"] != analyzer.success_ordinal_counts(start, events)):
+                raise ValueError("query parent event group populations differ")
     if (set(receipt["rows"]) != set(analyzer.TABLES) or
             any(type(n) is not int or n < 0 for n in receipt["rows"].values()) or
             receipt["rows"]["events"] != sum(row["successful_events"] for row in rows) or

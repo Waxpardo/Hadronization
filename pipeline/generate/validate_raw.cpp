@@ -21,6 +21,7 @@
 #include <limits>
 #include <locale>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -231,6 +232,7 @@ struct Authorization {
   int seed = -1;
   unsigned long long events = 0;
   double pthatMin = -1.0;
+  bool independentSample = false;
 };
 
 template <typename T>
@@ -352,7 +354,15 @@ Authorization Arguments(int argc, char** argv) {
   auth.seed = std::stoi(required("seed"));
   auth.events = std::stoull(required("events"));
   auth.pthatMin = std::stod(required("pthat-min"));
-  if (values.size() != 12U) throw std::invalid_argument("unknown validator option");
+  const auto independent = values.find("sample-contract");
+  auth.independentSample = independent != values.end();
+  if (auth.independentSample &&
+      (independent->second != "independent-v1" || auth.campaignOrdinal < 1024 ||
+       auth.campaignOrdinal > 32767 || !std::regex_match(auth.campaign,
+       std::regex("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"))))
+    throw std::invalid_argument("independent sample authorization differs");
+  if (values.size() != (auth.independentSample ? 13U : 12U))
+    throw std::invalid_argument("unknown validator option");
   return auth;
 }
 
@@ -889,7 +899,9 @@ int Validate(const Authorization& auth) {
     if (total != auth.events || !Approximately(processHistogram->Integral(0, processHistogram->GetNbinsX() + 1), static_cast<double>(auth.events))) {
       fail("process accounting does not close to successes");
     }
-    if (charmTotal == 0ULL || beautyTotal == 0ULL) {
+    // Both hard processes must be configured and every observed event must
+    // match its channel. An independent one-event tail can only observe one.
+    if (!auth.independentSample && (charmTotal == 0ULL || beautyTotal == 0ULL)) {
       fail("completed nominal sample lacks a hard charm or beauty channel");
     }
   }

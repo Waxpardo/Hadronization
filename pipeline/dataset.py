@@ -1,6 +1,7 @@
 """Local sample definitions and deterministic successful-event planning."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import uuid
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -324,6 +326,98 @@ def stage_status(directory, pin):
     return status
 
 
+def run_local_stage(directory, definition, pin, stage, work_function):
+    from pipeline.analyze import run
+
+    lock = artifact_path(directory, f".{stage}.lock")
+    with lock.open("a") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(f"this sample already has a {stage} worker") from error
+        states = stage_status(directory, pin)
+        for parent in PARENTS[stage]:
+            if states[parent]["state"] != "valid":
+                raise ValueError(f"{stage} needs the verified {parent} stage; inspect sample status")
+        receipt_path = artifact_path(directory, f"receipts/{stage}.json")
+        if states[stage]["state"] == "valid":
+            return read_json(receipt_path)
+        if receipt_path.exists():
+            raise ValueError(f"{stage} receipt needs inspection: {receipt_path}")
+        parents = {name: sha(artifact_path(directory, f"receipts/{name}.json"))
+                   for name in PARENTS[stage]}
+        try:
+            artifacts = work_function(directory, definition)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            run.atomic_json(receipt_path, {"definition_sha256": pin, "stage": stage,
+                                         "state": "failed", "parents": parents,
+                                         "detail": str(error)}, exclusive=True)
+            raise
+        value = {"definition_sha256": pin, "stage": stage, "state": "valid",
+                 "parents": parents, "artifacts": artifacts}
+        run.atomic_json(receipt_path, value, exclusive=True)
+        return value
+
+
+def run_analysis(directory, definition):
+    from pipeline.analyze import run
+
+    raw_receipt = artifact_path(directory, "receipts/generate.json")
+    work = artifact_path(directory, "analysis-work")
+    output = artifact_path(directory, "analyzed")
+    plan = work / "plan.json"
+    if not plan.is_file():
+        run.make_plan(SimpleNamespace(
+            campaign=directory / "definition.json", manifest=raw_receipt, attempts=raw_receipt,
+            target_bytes=512 * (1 << 20), raw_root=directory / "raw", work_root=work,
+            output_root=output, rates=None, tune=None, logical_id=None, source=None,
+            plan=plan, replace_plan=False))
+    run.run_plan(SimpleNamespace(plan=plan, raw_root=directory / "raw",
+                                 work_root=work, output_root=output,
+                                 jobs=1, shard=None, resume=True))
+    shard_directory = output / definition["campaign_uuid"]
+    artifacts = {path.relative_to(directory).as_posix(): sha(path)
+                 for path in shard_directory.iterdir() if path.is_file()}
+    expected = {f"shard-{shard['ordinal']:04d}.{extension}"
+                for shard in run.json_file(plan)["shards"] for extension in ("root", "json")}
+    if {Path(name).name for name in artifacts} != expected:
+        raise ValueError("analyzed artifact inventory differs from the plan")
+    return artifacts
+
+
+def run_query(directory, definition):
+    from pipeline.query import run
+
+    work = artifact_path(directory, "query-work")
+    output = artifact_path(directory, "query")
+    output.mkdir(exist_ok=True)
+    parent = read_json(artifact_path(directory, "receipts/analyze.json"))
+    roots = sorted(name for name in parent["artifacts"] if name.endswith(".root"))
+    inputs = [artifact_path(directory, name) for name in roots]
+    receipt_names = [Path(name).with_suffix(".json").as_posix() for name in roots]
+    receipts = [artifact_path(directory, name) for name in receipt_names]
+    pins = [parent["artifacts"][name] for name in receipt_names]
+    analysis = ROOT / "config/analysis-individual-species.json"
+    if sha(analysis) != definition["config_sha256"][str(analysis.relative_to(ROOT))]:
+        raise ValueError("sample query configuration differs from the init pin")
+    dictionary = output / "dictionary.json"
+    run.census(SimpleNamespace(input=inputs, receipt=receipts,
+                               accepted_receipt_sha256=pins,
+                               expected_source_count=len(definition["sources"]),
+                               work_root=work, prepared_pack=None,
+                               analysis=analysis, output=dictionary))
+    artifacts = {dictionary.relative_to(directory).as_posix(): sha(dictionary)}
+    for source, receipt, pin in zip(inputs, receipts, pins):
+        shard = output / source.stem
+        run.build(SimpleNamespace(input=source, receipt=receipt, output=shard,
+                                  work_root=work, analysis=analysis, layout=None,
+                                  dictionary=dictionary, accepted_receipt_sha256=pin,
+                                  prepared_pack=None))
+        for path in sorted(shard.iterdir()):
+            artifacts[path.relative_to(directory).as_posix()] = sha(path)
+    return artifacts
+
+
 def add_parser(sub):
     sample = sub.add_parser("sample", help="define and inspect an independent sample")
     commands = sample.add_subparsers(dest="sample_command", required=True)
@@ -340,10 +434,10 @@ def add_parser(sub):
         command = commands.add_parser(name)
         command.add_argument("--sample", type=Path, required=True)
         command.add_argument("--definition-sha256", help="independent sample definition pin")
-    run = commands.add_parser("run", help="generate the sample with the local producer")
+    run = commands.add_parser("run", help="run a local stage on the independent sample")
     run.add_argument("--sample", type=Path, required=True)
     run.add_argument("--definition-sha256", help="independent sample definition pin")
-    run.add_argument("--stage", choices=("generate",), required=True)
+    run.add_argument("--stage", choices=("generate", "analyze", "query"), required=True)
     run.add_argument("--backend", choices=("local",), default="local")
     run.add_argument("--pythia-prefix", type=Path,
                      help="existing PYTHIA 8.317 installation for this local run")
@@ -367,8 +461,14 @@ def command(args):
                            if stages["generate"]["state"] == "valid" else "unknown")
                 value = {"definition_sha256": pin, "generation_runtime": runtime, "stages": stages}
             elif args.sample_command == "run":
-                from pipeline.generate.independent import generate
-                value = generate(directory, definition, pin, args.pythia_prefix)
+                if args.stage == "generate":
+                    from pipeline.generate.independent import generate
+                    value = generate(directory, definition, pin, args.pythia_prefix)
+                else:
+                    if args.pythia_prefix is not None:
+                        raise ValueError("--pythia-prefix is only used by the generation stage")
+                    work = {"analyze": run_analysis, "query": run_query}[args.stage]
+                    value = run_local_stage(directory, definition, pin, args.stage, work)
             else:
                 value = dict(definition, definition_sha256=pin, stage_dependencies=PARENTS)
                 value["resource_requirements"] = {

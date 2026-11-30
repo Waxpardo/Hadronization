@@ -30,6 +30,7 @@ RECEIPT_SCHEMA = "hadronization_analysis_shard_receipt_v1"
 WORKER_SCHEMA = "hadronization_lossless_analysis_v1"
 BUILD_SCHEMA = "hadronization_analysis_tool_build_v1"
 DEPENDENCY_SCHEMA = "hadronization_lossless_dependency_v1"
+ORDINAL_ASSIGNMENT = "tune-local-success-ordinal-modulo-10"
 SCHEMA_DIGEST = "3a83a7550c27c3f59989b84eea0204bce45bd9c401744f321758e56f3bf422c9"
 REGISTRIES_DIGEST = "5462be4f9fed821f6a0c09cda4b461343d1720112f8c76a3afd14ce8130895f3"
 RAW_MAPPING_DIGEST = "bdd6846d981d27b8efe02e8538c6fd43884c4bed6ae3bfbf2439610afd2f7898"
@@ -352,6 +353,96 @@ MANIFEST_FIELDS = {
     "raw_sha256", "raw_storage_key", "successful_events", "tune",
     "validation_log_sha256", "validation_receipt_sha256",
 }
+ORDINAL_MANIFEST_FIELDS = MANIFEST_FIELDS | {"ordinal_start", "block_counts"}
+
+
+def ordinal_assignment(value):
+    return isinstance(value, dict) and value.get("partition") == ORDINAL_ASSIGNMENT
+
+
+def success_ordinal_counts(start, count):
+    return [(start + count + 9 - offset) // 10 - (start + 9 - offset) // 10
+            for offset in range(10)]
+
+
+def campaign_inputs(campaign_path, manifest_path, attempts_path):
+    """Normalize a pinned independent receipt or use the historical reader."""
+    campaign = json_file(campaign_path)
+    if campaign.get("schema") != "hadronization_independent_sample_v1":
+        adapter = campaign_adapter(campaign)
+        manifest = load_manifest(manifest_path, campaign, adapter)
+        attempts, digest = load_attempts(attempts_path)
+        validate_attempts(campaign, adapter, manifest, attempts)
+        return campaign, adapter, manifest, attempts, digest
+
+    sys.path.insert(0, str(ROOT))
+    try:
+        from pipeline import dataset
+    finally:
+        sys.path.pop(0)
+    directory = campaign_path.parent
+    definition, pin = dataset.read_definition(directory)
+    raw_receipt = dataset.artifact_path(directory, "receipts/generate.json")
+    if campaign_path.name != "definition.json" or manifest_path != raw_receipt or attempts_path != raw_receipt:
+        raise ValueError("independent analysis requires its sample definition and generation receipt")
+    if dataset.stage_status(directory, pin)["generate"]["state"] != "valid":
+        raise ValueError("independent analysis requires a complete, verified generation receipt")
+    generation = dataset.read_json(raw_receipt)
+    build = dataset.read_json(dataset.artifact_path(directory, "generation-build/build.json"))
+    tune_rows = {row["name"]: row for row in definition["tunes"]}
+    manifest, attempts = [], []
+    for source in definition["sources"]:
+        tune = tune_rows[source["tune"]]
+        prefix = f"attempts/{tune['id']}/{source['logical_id']:05d}"
+        record_name = f"{prefix}/accepted.json"
+        record = dataset.read_json(dataset.artifact_path(directory, record_name))
+        identity = record["identity"]
+        expected = {"definition_sha256": pin, "campaign": definition["campaign_uuid"],
+                    "card_sha256": tune["card_sha256"],
+                    "packed_campaign_ordinal": definition["packed_campaign_ordinal"],
+                    "producer_sha256": build["producer_sha256"],
+                    "repository_commit": definition["source_commit"], **source}
+        if (any(identity.get(key) != value for key, value in expected.items()) or
+                record.get("state") != "accepted" or
+                record.get("accepted_successes") != source["successful_events"] or
+                record["sha256"] != generation["artifacts"][source["raw_path"]] or
+                record["validator_log_sha256"] != generation["artifacts"][
+                    f"{prefix}/validator.log"]):
+            raise ValueError(f"raw receipt disagrees with assigned source: {record_name}")
+        key = source["raw_path"].removeprefix("raw/")
+        manifest.append({
+            "tune": source["tune"], "logical_id": source["logical_id"],
+            "accepted_attempt": source["attempt"], "accepted_seed": source["seed"],
+            "successful_events": source["successful_events"], "block": 0,
+            "ordinal_start": source["ordinal_start"], "block_counts": source["block_counts"],
+            "bytes": record["bytes"], "raw_sha256": record["sha256"], "raw_storage_key": key,
+            "validation_receipt_sha256": generation["artifacts"][record_name],
+            "validation_log_sha256": record["validator_log_sha256"],
+        })
+        attempts.append({
+            "tune": source["tune"], "logical_id": str(source["logical_id"]),
+            "attempt": str(source["attempt"]), "seed": str(source["seed"]),
+            "outcome": "accepted", "raw_storage_key": key, "evidence_status": "accepted_manifest",
+        })
+    accepted = {
+        "raw_schema": "hf_primary_ground_raw_v7",
+        "producer_executable_sha256": build["producer_sha256"],
+        "producer_repository_commit": definition["source_commit"],
+        "definition_sha256": pin,
+        "generation_receipt_sha256": dataset.sha(raw_receipt),
+    }
+    campaign = {
+        "campaign": definition["campaign_uuid"],
+        "seed": {"campaign_ordinal": definition["packed_campaign_ordinal"],
+                 "tune_ordinals": {name: row["ordinal"] for name, row in tune_rows.items()}},
+        "blocks": {"count": 10, **definition["statistics"]},
+        "accepted_source": accepted,
+        "physics": json_file(ROOT / "data/campaign.json")["physics"],
+        "runtime": {"pythia_version": definition["runtime_requirements"]["pythia"]},
+    }
+    adapter = {"lossless_campaign_identity_sha256": sha_bytes(
+        canonical(campaign).encode("utf-8"))}
+    return campaign, adapter, manifest, attempts, dataset.sha(raw_receipt)
 
 
 def load_manifest(path, campaign, adapter):
@@ -575,11 +666,10 @@ def make_plan(args):
     manifest_path = args.manifest.resolve()
     attempts_path = args.attempts.resolve()
     regular_file(campaign_path, "campaign descriptor")
-    campaign = json_file(campaign_path)
-    adapter = campaign_adapter(campaign)
-    manifest_rows = load_manifest(manifest_path, campaign, adapter)
-    attempts, attempts_digest = load_attempts(attempts_path)
-    validate_attempts(campaign, adapter, manifest_rows, attempts)
+    campaign, adapter, manifest_rows, _, attempts_digest = campaign_inputs(
+        campaign_path, manifest_path, attempts_path)
+    if ordinal_assignment(campaign["blocks"]) and (args.tune or args.logical_id or args.source):
+        raise ValueError("independent sample analysis must cover the complete planned inventory")
     rows = selected_rows(manifest_rows, args)
     if args.target_bytes <= 0:
         raise ValueError("--target-bytes must be positive")
@@ -693,7 +783,9 @@ def checked_plan(path):
                 type(source["estimated_output_bytes"]) is not int or
                 source["estimated_output_bytes"] <= 0):
             raise ValueError("analysis plan source identity/estimate differs")
-        exact_keys(source["manifest_row"], MANIFEST_FIELDS,
+        fields = ORDINAL_MANIFEST_FIELDS if ordinal_assignment(
+            plan["block_assignment"]) else MANIFEST_FIELDS
+        exact_keys(source["manifest_row"], fields,
                    "analysis plan manifest row")
         manifest_rows.append(source["manifest_row"])
     if plan["source_subset_digest"] != sha_bytes(
@@ -733,12 +825,8 @@ def checked_plan(path):
         regular_file(path, label)
         if sha_file(path) != expected_sha:
             raise ValueError("{} changed since planning".format(label))
-    campaign = json_file(campaign_path)
-    adapter = campaign_adapter(campaign)
-    manifest = load_manifest(manifest_path, campaign, adapter)
-    attempts, unused_digest = load_attempts(attempts_path)
-    del unused_digest
-    validate_attempts(campaign, adapter, manifest, attempts)
+    campaign, adapter, manifest, _, _ = campaign_inputs(
+        campaign_path, manifest_path, attempts_path)
     if (plan["campaign"] != campaign["campaign"] or
             plan["campaign_lossless_identity_sha256"] !=
             adapter["lossless_campaign_identity_sha256"] or
@@ -904,6 +992,8 @@ def validate_raw(validator, environment, path, row, campaign, metadata):
         "--repository-commit", campaign["accepted_source"]["producer_repository_commit"],
         "--pythia-version", campaign["runtime"]["pythia_version"],
     ]
+    if ordinal_assignment(campaign["blocks"]):
+        command.extend(["--sample-contract", "independent-v1"])
     completed = subprocess.run(command, env=environment, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if completed.returncode:
@@ -917,7 +1007,9 @@ def hexadecimal(value):
 
 def write_spec(path, source_entries, source_paths, source_metadata, campaign,
                attempt_digest):
-    lines = ["hadronization_analysis_source_spec_v1"]
+    ordinal = ordinal_assignment(campaign["blocks"])
+    lines = ["hadronization_analysis_source_spec_v2" if ordinal else
+             "hadronization_analysis_source_spec_v1"]
     accepted = campaign["accepted_source"]
     for local_source_id, (entry, raw_path, metadata) in enumerate(
             zip(source_entries, source_paths, source_metadata)):
@@ -936,6 +1028,8 @@ def write_spec(path, source_entries, source_paths, source_metadata, campaign,
             metadata["effective_settings_sha256"], attempt_digest,
             hexadecimal(campaign["campaign"]),
         ]
+        if ordinal:
+            values.append(str(row["ordinal_start"]))
         lines.append("\t".join(values))
     path.write_text("\n".join(lines) + "\n", encoding="ascii")
 
@@ -1294,11 +1388,20 @@ def validate_root_contract(binding_view, receipt, root_summary, plan=None, shard
         exact_keys(root_range, {"count", "first_id", "source_id"},
                    "ROOT event_ranges binding row")
         campaign_ordinal = int(metadata_value(original, "campaign_ordinal"))
+        if ordinal_assignment(receipt_binding["block_assignment"]):
+            start, count = row["ordinal_start"], row["successful_events"]
+            if (type(start) is not int or not 0 <= start < start + count <= 1_000_000_000
+                    or row["block"] != 0):
+                raise ValueError("invalid independent sample source ordinal range")
+            if row["block_counts"] != success_ordinal_counts(start, count):
+                raise ValueError("independent sample source group populations differ")
         if (root_source != {"attempt": row["accepted_attempt"],
                             "events": row["successful_events"],
                             "logical_id": row["logical_id"], "source_id": local_id,
                             "tune": expected_tune_ordinal} or
-                root_block != {"assignment_id": 0, "block": row["block"],
+                root_block != {"assignment_id": row["ordinal_start"] + 1 if ordinal_assignment(
+                                   receipt_binding["block_assignment"]) else 0,
+                               "block": row["block"],
                                "source_id": local_id} or
                 root_range != {"count": row["successful_events"],
                                "first_id": event_id(campaign_ordinal,
@@ -1370,7 +1473,9 @@ def verify_receipt(receipt_path, root_path, plan=None, shard=None,
                 type(source["estimated_output_bytes"]) is not int or
                 source["estimated_output_bytes"] <= 0):
             raise ValueError("receipt source identity/estimate differs")
-        exact_keys(source["manifest_row"], MANIFEST_FIELDS,
+        fields = ORDINAL_MANIFEST_FIELDS if ordinal_assignment(
+            receipt["binding"]["block_assignment"]) else MANIFEST_FIELDS
+        exact_keys(source["manifest_row"], fields,
                    "receipt manifest row")
         source_ids.append(source["source_id"])
         source_rows.append(source["manifest_row"])
@@ -1563,7 +1668,8 @@ def produce_one(plan, shard, campaign, attempts, attempt_digest, runtime,
         staged_root = stage / "shard.root"
         staged_receipt = stage / "shard.json"
         write_spec(spec, entries, paths, inspections, campaign, attempt_digest)
-        adapter = campaign_adapter(campaign)
+        adapter = {"lossless_campaign_identity_sha256":
+                   plan["campaign_lossless_identity_sha256"]}
         dependency = lossless_dependency_identity(
             campaign, adapter, [entry["manifest_row"] for entry in entries])
         producer = producer_identity(runtime, analyzer_build, validator_build,
@@ -1623,17 +1729,14 @@ def run_plan(args):
         raise ValueError("attempt ledger changed since planning")
     if sha_file(Path(plan["campaign_descriptor"])) != plan["campaign_descriptor_sha256"]:
         raise ValueError("campaign descriptor changed since planning")
-    campaign = json_file(Path(plan["campaign_descriptor"]))
-    adapter = campaign_adapter(campaign)
-    manifest = load_manifest(Path(plan["manifest"]), campaign, adapter)
+    campaign, _, manifest, attempts, attempt_digest = campaign_inputs(
+        Path(plan["campaign_descriptor"]), Path(plan["manifest"]), Path(plan["attempts"]))
     manifest_encodings = {canonical(row) for row in manifest}
     if (len(plan["sources"]) != len({canonical(source["manifest_row"])
                                      for source in plan["sources"]}) or
             any(canonical(source["manifest_row"]) not in manifest_encodings
                 for source in plan["sources"])):
         raise ValueError("planned source subset is not authorized by the manifest")
-    attempts, attempt_digest = load_attempts(Path(plan["attempts"]))
-    validate_attempts(campaign, adapter, manifest, attempts)
     (runtime, environment, analyzer, validator, analyzer_build,
      validator_build) = build_tools(work_root)
     selected = set(args.shard or [shard["ordinal"] for shard in plan["shards"]])

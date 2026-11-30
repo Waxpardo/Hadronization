@@ -111,7 +111,7 @@ def raw_attempt(directory, definition, pin, source, tune, producer, validator, b
                identity["campaign"], str(campaign_ordinal), str(source["logical_id"]),
                "primary", str(source["attempt"])]
     commands = {"producer": command, "validator": submit.validator_command(
-        validator, partial, metadata, args)}
+        validator, partial, metadata, args) + ["--sample-contract", "independent-v1"]}
     timings = {}
     try:
         for stage, command in commands.items():

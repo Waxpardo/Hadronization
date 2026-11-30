@@ -35,6 +35,8 @@
 namespace {
 
 constexpr const char* kSpecSchema = "hadronization_analysis_source_spec_v1";
+constexpr const char* kOrdinalSpecSchema = "hadronization_analysis_source_spec_v2";
+constexpr ULong64_t kMaximumTuneEvents = 1000000000ULL;
 constexpr const char* kSchemaDigest =
     "3a83a7550c27c3f59989b84eea0204bce45bd9c401744f321758e56f3bf422c9";
 constexpr const char* kRegistriesDigest =
@@ -67,6 +69,7 @@ struct SourceSpec {
   ULong64_t events = 0;
   ULong64_t bytes = 0;
   UInt_t block = 0;
+  UInt_t assignmentId = 0;
   std::string rawSha256, validationReceiptSha256, validationLogSha256;
   std::string tune, storageKey, path, manifestJson;
   std::string producerSha256, producerCommit, effectiveSettingsSha256;
@@ -264,11 +267,14 @@ std::vector<SourceSpec> LoadSpecs(const std::string& path) {
   std::ifstream in(path);
   if (!in) throw std::runtime_error("cannot open source spec");
   std::string line;
-  if (!std::getline(in, line) || line != kSpecSchema) throw std::runtime_error("source spec schema differs");
+  if (!std::getline(in, line) || (line != kSpecSchema && line != kOrdinalSpecSchema))
+    throw std::runtime_error("source spec schema differs");
+  const bool eventOrdinal = line == kOrdinalSpecSchema;
   std::vector<SourceSpec> result;
   while (std::getline(in, line)) {
     const auto p = Split(line, '\t');
-    if (p.size() != 21U) throw std::runtime_error("source spec field count differs");
+    if (p.size() != (eventOrdinal ? 22U : 21U))
+      throw std::runtime_error("source spec field count differs");
     SourceSpec s;
     s.sourceId = ParseUnsigned<UInt_t>(p[0], "source id");
     s.tuneOrdinal = ParseUnsigned<UInt_t>(p[1], "tune ordinal");
@@ -284,12 +290,19 @@ std::vector<SourceSpec> LoadSpecs(const std::string& path) {
     s.manifestJson = HexDecode(p[15]); s.producerSha256 = p[16]; s.producerCommit = p[17];
     s.effectiveSettingsSha256 = p[18]; s.attemptLedgerSha256 = p[19];
     s.campaign = HexDecode(p[20]);
+    if (eventOrdinal) {
+      const auto ordinal = ParseUnsigned<UInt_t>(p[21], "successful ordinal start");
+      if (ordinal >= kMaximumTuneEvents || s.events > kMaximumTuneEvents - ordinal)
+        throw std::runtime_error("source ordinal interval is outside the tune domain");
+      s.assignmentId = ordinal + 1;
+    }
     for (const auto* digest : {&s.rawSha256, &s.validationReceiptSha256,
                                &s.validationLogSha256, &s.producerSha256,
                                &s.effectiveSettingsSha256, &s.attemptLedgerSha256}) {
       if (!LowerHex(*digest, 64)) throw std::runtime_error("source spec has invalid SHA-256");
     }
-    if (!LowerHex(s.producerCommit, 40) || s.events == 0 || s.bytes == 0 || s.block == 0 ||
+    if (!LowerHex(s.producerCommit, 40) || s.events == 0 || s.events >= (1ULL << 20) || s.bytes == 0 ||
+        ((s.block == 0) != eventOrdinal) ||
         s.tuneOrdinal > 3 || s.campaignOrdinal > 65535 || s.logicalId > 16383 ||
         s.attempt > 4095) throw std::runtime_error("source spec identity is outside raw-v7 domain");
     result.push_back(std::move(s));
@@ -909,10 +922,18 @@ void ValidateSemantics(RootView& view){
   for(const auto&s:sources){if(s.source_id>=sources.size()||s.source_id!=&s-&sources[0]||s.events==0||s.attempted_events<s.events||!std::isfinite(s.sumw)||!std::isfinite(s.sumw2)||!std::isfinite(s.sumabsw)||s.sumw2<0||s.sumabsw<0)throw std::runtime_error("source row contract differs");observed[s.source_id][kSources]=1;observed[s.source_id][kSourceBlocks]=1;observed[s.source_id][kEventRanges]=1;observed[s.source_id][kSourceCounts]=kFamilyCount;}
   for(std::size_t i=0;i<ranges.size();++i){if(ranges[i].source_id!=i||ranges[i].count!=sources[i].events||(i&&ranges[i-1].first_id+ranges[i-1].count>ranges[i].first_id))throw std::runtime_error("event range coverage/overlap differs");}
   for (std::size_t i = 0; i < blocks.size(); ++i) {
-    if (blocks[i].source_id != i || blocks[i].assignment_id != 0 ||
-        blocks[i].block == 0) {
+    // The v2 rule uses assignment_id = 1 + the tune-local start ordinal.
+    // Its block sentinel distinguishes it from the historical source block.
+    const bool ordinal = blocks[i].assignment_id > 0;
+    if (blocks[i].source_id != i || (ordinal != (blocks[i].block == 0)) ||
+        ordinal != (blocks.front().assignment_id > 0) ||
+        (ordinal && (blocks[i].assignment_id > kMaximumTuneEvents ||
+          sources[i].events > kMaximumTuneEvents - (blocks[i].assignment_id - 1)))) {
       throw std::runtime_error("source block assignment differs");
     }
+    if (ordinal && i && sources[i].tune == sources[i-1].tune &&
+        blocks[i-1].assignment_id + sources[i-1].events != blocks[i].assignment_id)
+      throw std::runtime_error("tune-local ordinal intervals do not continue exactly");
   }
   auto sourceFor=[&](ULong64_t event){auto it=std::upper_bound(ranges.begin(),ranges.end(),event,[](ULong64_t value,const EventRangeRow&r){return value<r.first_id;});if(it==ranges.begin())throw std::runtime_error("event outside source ranges");--it;if(event>=it->first_id+it->count)throw std::runtime_error("event outside source ranges");return it->source_id;};
   EventCursor<AncestryRow> ancestry(view.tree[kAncestry]);EventCursor<AncestryMotherRow> ancestryMothers(view.tree[kAncestryMothers]);EventCursor<ClosureRow> closure(view.tree[kClosure]);EventCursor<ConstituentRow> constituents(view.tree[kConstituents]);EventCursor<CompatibilityRow> compatibility(view.tree[kEventCompatibility]);EventCursor<HardRow> hard(view.tree[kHard]);EventCursor<HeavyRow> heavy(view.tree[kHeavy]);EventCursor<HeavyMotherRow> heavyMothers(view.tree[kHeavyMothers]);EventCursor<OriginRow> origins(view.tree[kOrigins]);EventCursor<PairRow> pairs(view.tree[kPairs]);EventCursor<TriggerRow> triggers(view.tree[kTriggers]);
@@ -921,7 +942,11 @@ void ValidateSemantics(RootView& view){
   for(Long64_t entry=0;entry<view.tree[kEvents]->GetEntries();++entry){
     if(view.tree[kEvents]->GetEntry(entry)<=0)throw std::runtime_error("cannot read event row");
     if(!std::isfinite(event.weight)||!std::isfinite(event.pthat)||!std::isfinite(event.hard_scale)||event.a15_eta1<0||event.a15_eta4<0||event.pthat<0||event.hard_scale<0||event.n_mpi<0)throw std::runtime_error("event value contract differs");
-    const UInt_t sid=sourceFor(event.event_id);++eventCount[sid];sw[sid]+=event.weight;sw2[sid]+=event.weight*event.weight;saw[sid]+=std::abs(event.weight);++observed[sid][kEvents];
+    const UInt_t sid=sourceFor(event.event_id);
+    if (blocks[sid].assignment_id > 0 &&
+        (event.weight != 1.0 || event.event_id != ranges[sid].first_id + eventCount[sid]))
+      throw std::runtime_error("independent sample event weight or exact ordinal differs");
+    ++eventCount[sid];sw[sid]+=event.weight;sw2[sid]+=event.weight*event.weight;saw[sid]+=std::abs(event.weight);++observed[sid][kEvents];
 
     const auto eventHard=hard.Take(event.event_id);for(const auto&r:eventHard){for(double value:{r.px,r.py,r.pz,r.energy})if(!std::isfinite(value))throw std::runtime_error("hard value contract differs");}observed[sid][kHard]+=eventHard.size();
     const auto eventHeavy=heavy.Take(event.event_id);std::map<Int_t,HeavyRow> heavyMap;
@@ -1001,7 +1026,47 @@ void WriteShard(const std::string& specPath,const std::string& outputPath,const 
   output.SetCompressionLevel(5);
   Trees trees(output);
   SourceMetadataBuilder metadata;
-  for(const auto&s:specs){std::ifstream bytes(s.path,std::ios::binary|std::ios::ate);if(!bytes||static_cast<ULong64_t>(bytes.tellg())!=s.bytes)throw std::runtime_error("raw physical size differs");TFile raw(s.path.c_str(),"READ");if(raw.IsZombie())throw std::runtime_error("raw source is unreadable");ValidateMetadata(raw,s,trees.sources);auto* tree=dynamic_cast<TTree*>(raw.Get("tree"));RawEvent event;BindRaw(tree,event);std::array<ULong64_t,kFamilyCount> counts{};trees.sources.sumabsw=0;for(ULong64_t local=0;local<s.events;++local){if(tree->GetEntry(static_cast<Long64_t>(local))<=0)throw std::runtime_error("cannot read raw event");const ULong64_t eventId=Hadronization::EventId(static_cast<int>(s.campaignOrdinal),static_cast<int>(s.tuneOrdinal),static_cast<int>(s.logicalId),static_cast<int>(s.attempt),local);ProcessEvent(trees,counts,event,eventId);trees.sources.sumabsw+=std::abs(event.weight);if((local+1)%kEventFlushInterval==0)trees.FlushBaskets();}tree->ResetBranchAddresses();if(!std::isfinite(trees.sources.sumabsw))throw std::runtime_error("invalid sumabsw");trees.Fill(kSources,trees.sources);counts[kSources]=1;trees.ranges={Hadronization::EventId(static_cast<int>(s.campaignOrdinal),static_cast<int>(s.tuneOrdinal),static_cast<int>(s.logicalId),static_cast<int>(s.attempt),0),s.events,s.sourceId};trees.Fill(kEventRanges,trees.ranges);counts[kEventRanges]=1;trees.sourceBlocks={s.sourceId,0,s.block};trees.Fill(kSourceBlocks,trees.sourceBlocks);counts[kSourceBlocks]=1;counts[kSourceCounts]=kFamilyCount;for(UInt_t family=0;family<kFamilyCount;++family){trees.sourceCounts={s.sourceId,family,counts[family]};trees.Fill(kSourceCounts,trees.sourceCounts);}metadata.Add(raw,dynamic_cast<TTree*>(raw.Get("job_metadata")),s);trees.FlushBaskets();raw.Close();}
+  for (const auto& s : specs) {
+    std::ifstream bytes(s.path, std::ios::binary | std::ios::ate);
+    if (!bytes || static_cast<ULong64_t>(bytes.tellg()) != s.bytes)
+      throw std::runtime_error("raw physical size differs");
+    TFile raw(s.path.c_str(), "READ");
+    if (raw.IsZombie()) throw std::runtime_error("raw source is unreadable");
+    ValidateMetadata(raw, s, trees.sources);
+    auto* tree = dynamic_cast<TTree*>(raw.Get("tree"));
+    RawEvent event;
+    BindRaw(tree, event);
+    std::array<ULong64_t, kFamilyCount> counts{};
+    trees.sources.sumabsw = 0;
+    const ULong64_t firstId = Hadronization::EventId(
+        static_cast<int>(s.campaignOrdinal), static_cast<int>(s.tuneOrdinal),
+        static_cast<int>(s.logicalId), static_cast<int>(s.attempt), 0);
+    for (ULong64_t local = 0; local < s.events; ++local) {
+      if (tree->GetEntry(static_cast<Long64_t>(local)) <= 0)
+        throw std::runtime_error("cannot read raw event");
+      ProcessEvent(trees, counts, event, firstId + local);
+      trees.sources.sumabsw += std::abs(event.weight);
+      if ((local + 1) % kEventFlushInterval == 0) trees.FlushBaskets();
+    }
+    tree->ResetBranchAddresses();
+    if (!std::isfinite(trees.sources.sumabsw)) throw std::runtime_error("invalid sumabsw");
+    trees.Fill(kSources, trees.sources);
+    counts[kSources] = 1;
+    trees.ranges = {firstId, s.events, s.sourceId};
+    trees.Fill(kEventRanges, trees.ranges);
+    counts[kEventRanges] = 1;
+    trees.sourceBlocks = {s.sourceId, s.assignmentId, s.block};
+    trees.Fill(kSourceBlocks, trees.sourceBlocks);
+    counts[kSourceBlocks] = 1;
+    counts[kSourceCounts] = kFamilyCount;
+    for (UInt_t family = 0; family < kFamilyCount; ++family) {
+      trees.sourceCounts = {s.sourceId, family, counts[family]};
+      trees.Fill(kSourceCounts, trees.sourceCounts);
+    }
+    metadata.Add(raw, dynamic_cast<TTree*>(raw.Get("job_metadata")), s);
+    trees.FlushBaskets();
+    raw.Close();
+  }
   output.cd();
   if (output.Write() <= 0) throw std::runtime_error("failed to write output trees");
   output.Close();
