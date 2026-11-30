@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -181,9 +182,7 @@ def checked_plan(directory, definition, pin, expected_sha):
 def submit_once(directory, definition, pin, plan_sha, executable=None):
     independent.frozen_inputs(definition)
     plan,description = checked_plan(directory,definition,pin,plan_sha)
-    command = executable or shutil.which("condor_submit")
-    if not command:
-        raise ValueError("condor_submit executable is unavailable")
+    command = scheduler_command("condor_submit", executable)
     target = dataset.artifact_path(directory,SUBMISSION)
     if target.exists():
         raise ValueError("a Condor submission was already reserved; inspect its outcome")
@@ -198,7 +197,7 @@ def submit_once(directory, definition, pin, plan_sha, executable=None):
             raise ValueError("a Condor submission was already reserved; inspect its outcome") from error
         if (directory/"attempts").exists() or (directory/"receipts/generate.json").exists():
             raise ValueError("generation started before Condor submission")
-        argv = [str(Path(command).resolve(strict=True)),"-terse",str(description)]
+        argv = [command,"-terse",str(description)]
         reservation = {"plan_sha256":plan_sha,"definition_sha256":pin,"argv":argv,
                        **dataset.generation_policy_binding(definition)}
         submit.atomic_json(target/"reservation.json",reservation,exclusive=True)
@@ -491,15 +490,19 @@ def verify_completed_source(directory, definition, identity, approval_sha=None):
     return {"process_id": identity["process_id"], "claim_sha256": claim, "native_event": terminal_event}
 
 
-def scheduler_command(name):
-    command = shutil.which(name)
-    if not command:
+def scheduler_command(name, executable=None):
+    """Check the target without changing the name a multicall utility sees."""
+    selected = shutil.which(name) if executable is None else executable
+    if not selected:
         raise ValueError(f"{name} executable is unavailable")
-    return str(Path(command).resolve(strict=True))
+    invocation = os.path.abspath(selected)
+    if not os.path.isfile(invocation) or not os.access(invocation, os.X_OK):
+        raise ValueError(f"{name} executable is not an executable file: {invocation}")
+    return invocation
 
 
-def held_jobs(directory, plan, policy, cluster, process, pin):
-    argv = [scheduler_command("condor_q"), "-constraint", f"ClusterId == {cluster}",
+def held_jobs(directory, plan, policy, cluster, process, pin, query_command):
+    argv = [query_command, "-constraint", f"ClusterId == {cluster}",
             "-json", "-attributes", ",".join(sorted(EFFECTIVE_AD_FIELDS))]
     output = subprocess.run(argv, cwd=directory, capture_output=True, text=True, timeout=30, check=True)
     ads = {}
@@ -550,6 +553,8 @@ def release_next(directory, definition, pin, plan_sha, approval_sha=None):
         raise ValueError("held serial release requires a v2 Condor policy")
     dataset.check_digest(approval_sha, "effective ad approval pin")
     plan, _ = checked_plan(directory, definition, pin, plan_sha)
+    query_command = scheduler_command("condor_q")
+    release_command = scheduler_command("condor_release")
     with dataset.artifact_path(directory, ".generate.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         cluster = verified_submission(directory, definition, pin, plan_sha)["cluster_id"]
@@ -562,13 +567,13 @@ def release_next(directory, definition, pin, plan_sha, approval_sha=None):
         if process:
             previous = release_identity(definition, pin, plan_sha, cluster, process - 1)
             predecessor = verify_completed_source(directory, definition, previous, approval_sha)
-        ads = held_jobs(directory, plan, policy, cluster, process, pin)
+        ads = held_jobs(directory, plan, policy, cluster, process, pin, query_command)
         compare_unreleased_ads(approved, ads, process)
         boundary = capture_boundary(directory, NATIVE_LOG, cluster, process,
                                     [ad for ad in ads if ad["ProcId"] >= process])
         identity = release_identity(definition, pin, plan_sha, cluster, process)
         path = release_path(directory, process)
-        argv = [scheduler_command("condor_release"), f"{cluster}.{process}"]
+        argv = [release_command, f"{cluster}.{process}"]
         path.mkdir(parents=True)
         submit.atomic_json(path / "reservation.json",
                            {"identity": identity, "argv": argv, "held_ads": ads, "predecessor": predecessor,

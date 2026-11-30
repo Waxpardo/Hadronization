@@ -219,16 +219,45 @@ class GenerationPolicy(unittest.TestCase):
                              dataset.generation_policy_binding(definition)["generation_policy_sha256"])
             self.assertEqual((evidence / "scratch/partial.root").read_bytes(), b"retained partial")
 
+    def test_invalid_submit_executables_leave_sample_untouched(self):
+        definition, pin = self.definition(targets={"MONASH": 1})
+        available = self.fake("condor_submit", "exit 99")
+        bad = self.root / "bad"
+        bad.mkdir()
+        (bad / "dangling").symlink_to("missing-target")
+        (bad / "nonexecutable").write_text("no execute bit")
+        relative = Path(os.path.relpath(bad, Path.cwd()))
+        with patch.object(independent, "frozen_inputs"), patch.dict(os.environ, {"PATH": str(available.parent)}):
+            plan = condor.prepare(self.sample, definition, pin)
+            for name in ("condor_submit", "dangling", "nonexecutable", "."):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "executable file"):
+                    condor.submit_once(self.sample, definition, pin, plan["plan_sha256"], relative / name)
+                self.assertFalse((self.sample / condor.SUBMISSION).exists())
+                self.assertFalse((self.sample / ".generate.lock").exists())
+                self.assertFalse((self.sample / "condor/logs").exists())
+
     def test_held_serial_condor_and_native_success(self):
         definition, pin = self.definition(self.policy, {"MONASH": 1, "JUNCTIONS": 1, "CLOSEPACKING": 1})
         site = {"environment": {}, "admitted_runtime": self.runtime}
         calls = self.root / "release-calls"
         queue = self.root / "queue.json"
-        self.fake("condor_q", f'cat "{queue}"')
-        self.fake("condor_release", f'printf "%s\\n" "$1" >> "{calls}"')
-        fake_submit = self.fake("submit", 'printf "826.0 - 826.2\\n"')
+        removed = self.root / "removal-marker"
+        queried = self.root / "query-marker"
+        binary = self.fake("condor_rm", f"""case "${{0##*/}}" in
+condor_q) printf '%s\n' "$0" >> "{queried}"
+          cat "{queue}" ;;
+condor_release) printf '%s\n' "$1" >> "{calls}" ;;
+condor_submit|authorized-wrapper) printf '826.0 - 826.2\n' ;;
+condor_rm) printf '%s\n' "$0" >> "{removed}" ;;
+*) exit 95 ;;
+esac""")
+        for alias in ("condor_submit", "condor_q", "condor_release", "authorized-wrapper"):
+            (self.root / alias).symlink_to(binary.name)
+        parent_alias = self.root / "visible"
+        parent_alias.symlink_to(self.root, target_is_directory=True)
+        relative = Path(os.path.relpath(parent_alias, Path.cwd()))
         build = self.make_build(True)
-        env = {"PATH": str(self.root) + os.pathsep + os.environ["PATH"]}
+        env = {"PATH": str(relative) + os.pathsep + os.environ["PATH"]}
         with patch.dict(os.environ, env), patch.object(independent, "frozen_inputs"), \
                 patch.object(independent, "checked_runtime", return_value=site) as preflight, \
                 patch.object(independent, "generation_build", return_value=build) as compile, \
@@ -241,8 +270,13 @@ class GenerationPolicy(unittest.TestCase):
                 self.assertIn(line, descriptor.read_text())
             self.assertEqual(manifest["generation_runtime_sha256"],
                              self.policy["condor"]["generation_runtime_sha256"])
-            submit_result = condor.submit_once(*argv, fake_submit)
+            selected = condor.scheduler_command("condor_submit")
+            self.assertEqual(selected, str(parent_alias / "condor_submit"))
+            self.assertEqual(subprocess.check_output([selected, "-terse"], cwd=self.sample, text=True).strip(),
+                             "826.0 - 826.2")
+            submit_result = condor.submit_once(*argv, relative / "authorized-wrapper")
             self.assertEqual(submit_result["cluster_id"], 826)
+            self.assertEqual(submit_result["argv"][0], str(parent_alias / "authorized-wrapper"))
             log = self.sample / "condor/logs/scheduler.log"
             def event(code, process=0, subproc=0, detail=""):
                 return f"{code:03d} (826.{process:03d}.{subproc:03d}) fixture\n{detail}...\n"
@@ -381,6 +415,17 @@ class GenerationPolicy(unittest.TestCase):
                 condor.worker(self.sample, definition, pin, 0, None, 826)
             compile.assert_not_called()
 
+            for command in ("condor_q", "condor_release"):
+                bad_path = self.root / ("bad-" + command)
+                bad_path.mkdir()
+                other = "condor_q" if command == "condor_release" else "condor_release"
+                (bad_path / other).symlink_to(self.root / other)
+                (bad_path / command).symlink_to("missing-target")
+                with self.subTest(unavailable=command), patch.dict(os.environ, {"PATH": str(bad_path)}):
+                    with self.assertRaisesRegex(ValueError, command + " executable"):
+                        condor.release_next(*release_argv)
+                    self.assertFalse(condor.release_path(self.sample, 0).exists())
+                    self.assertFalse(calls.exists())
             for process in range(3):
                 if process == 0:
                     edited = [dict(rows[0], PeriodicHold=False), *rows[1:]]
@@ -406,7 +451,9 @@ class GenerationPolicy(unittest.TestCase):
                     outcome = condor.release_next(*release_argv)
                 self.assertEqual(outcome["identity"]["process_id"], process)
                 reservation = condor.release_path(self.sample, process) / "reservation.json"
-                self.assertEqual(dataset.read_json(reservation)["effective_ad_approval_sha256"], approval_pin)
+                proof = dataset.read_json(reservation)
+                self.assertEqual(proof["effective_ad_approval_sha256"], approval_pin)
+                self.assertEqual(proof["argv"][0], str(parent_alias / "condor_release"))
 
                 def start_worker():
                     return condor.worker(self.sample, definition, pin, process, None, 826)
@@ -509,6 +556,8 @@ class GenerationPolicy(unittest.TestCase):
             self.assertEqual(compile.call_count, 3)
             self.assertEqual(preflight.call_count, 3)
             self.assertEqual(calls.read_text().splitlines(), ["826.0", "826.1", "826.2"])
+            self.assertFalse(removed.exists())
+            self.assertEqual(set(queried.read_text().splitlines()), {str(parent_alias / "condor_q")})
             for index in range(3):
                 reservation = dataset.read_json(condor.release_path(self.sample, index) / "reservation.json")
                 own_ad = next(ad for ad in reservation["held_ads"] if ad["ProcId"] == index)
