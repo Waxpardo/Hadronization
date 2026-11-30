@@ -326,6 +326,10 @@ def command(args):
         elif args.results_command == "verify":
             value = {"manifest_sha256": saved.manifest_sha,
                      "verified_files": saved.verify_bytes()}
+            if isinstance(saved, (SampleResults,IndependentPackageResults)):
+                payload = saved.read()
+                value["verified_numerical_points"] = len(payload["points"])
+                value["science_content_sha256"] = payload["science_content_sha256"]
         else:
             if args.output.exists() or args.output.is_symlink():
                 raise ValueError(f"export output already exists: {args.output}")

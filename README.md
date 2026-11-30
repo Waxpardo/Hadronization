@@ -7,8 +7,8 @@
 - **Analyze an existing dataset.** Begin with the [merged ROOT projection example](data/README.md#explore-sparse-projections).
   For exact reduction, use the [query and reduction workflow](docs/workflow.md#build-a-reusable-query)
   with the support shards as well as the merged files.
-- **Plan an independent sample.** Use `sample init`, `sample plan` and
-  `sample status` to reserve and inspect an exact event inventory. See [independent sample setup](docs/quickstart.md#plan-an-independent-sample).
+- **Generate an independent sample.** Reserve an exact event inventory and run
+  the stages locally. See [independent sample setup](docs/quickstart.md#plan-an-independent-sample).
 
 This repository measures heavy-flavour correlations and balancing yields in pp events from complete PYTHIA tune configurations. It compares MONASH, JUNCTIONS and CLOSEPACKING at a collision energy of 13.6 TeV.
 

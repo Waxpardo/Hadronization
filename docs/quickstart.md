@@ -101,7 +101,59 @@ independently of file layout. Keep the exact query shards and receipts with
 the merged files. Merged sparse histograms support inspection and projections
 inside the retained axes.
 
-Independent sample reduction and automatic packaging are still under
-development. The published numerical commands use the historical source-block
-contract. The 250,000-event plan defines job targets. Measured CPU, disk and
-runtime budgets for those jobs are a separate qualification.
+After merging, reduce the sample to an independently verified numerical ROOT.
+The analysis and merge stages have already retained the exact query support
+rows used by reduction. Results can be listed, exported and plotted immediately
+after the reduce receipt is published.
+
+```sh
+./hadronization sample run --sample /path/to/sample --stage reduce
+./hadronization results list --results /path/to/sample
+./hadronization results export --results /path/to/sample \
+  --role multiplicity.composite --quantity normalized_distribution \
+  --output /path/to/points.json
+./hadronization plot render-cold --results /path/to/sample \
+  --role multiplicity.composite --work-dir /path/to/drawing-work \
+  --output /path/to/drawing
+./hadronization sample run --sample /path/to/sample --stage plot
+./hadronization sample run --sample /path/to/sample --stage package
+```
+
+The full plot stage writes `figures/` and the optional package stage writes
+`package/`. Each selected render has separate figure membership. The numerical
+archive records the ten actual group populations per tune and signed covariance
+factors where defined. Samples with fewer than ten successful events in a tune
+retain defined centers and explicitly withhold its affected standard errors.
+Samples without MONASH retain absolute figures and omit MONASH-reference panels.
+
+After a downstream interruption, inspect `sample status` and run the same
+stage with `--resume`. It verifies the accepted parent receipts, stage
+revision and any published dictionary, shard, or collection before reuse.
+Failed attempt records stay in `stage-attempts/`. A failed generation
+attempt keeps its reserved source and logs.
+
+The default stage source and configuration identities come from initialization.
+A downstream revision file contains a full Git `source_commit` and a
+`config_sha256` object keyed by the checked configuration paths for that stage.
+Use `--stage-revision revision.json --revision-output /path/to/revised-sample`
+to retain the accepted ancestors in a separate output. For a presentation
+variant, use the plot stage with `--plot-config` and repeatable `--role` or
+use the saved-result render command above.
+
+## Prepare HTCondor generation
+
+```sh
+./hadronization sample run --sample /path/to/sample --stage generate --backend condor --prepare
+./hadronization sample run --sample /path/to/sample --stage generate --backend condor \
+  --submit --plan-sha256 PLAN_SHA256
+./hadronization sample run --sample /path/to/sample --stage generate --backend condor --collect
+```
+
+Preparation writes an inert descriptor for the recorded source and shared
+filesystem paths. Submission requires the independently recorded plan digest
+and site scheduler access. Collection checks every source claim and publishes
+the generation receipt. Inspect the submission record if the scheduler
+acknowledgement is ambiguous. Prepare in the shared checkout and sample paths
+visible to the workers. The current adapter has local scheduler simulations.
+The 250,000-event CPU, wall and storage envelope and the target scheduler
+runtime require separate measurements.

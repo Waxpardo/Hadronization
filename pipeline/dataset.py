@@ -48,7 +48,7 @@ WORK_AREAS = {
     "query": ("query-work", "query"),
     "merge": ("merge-work", "merged"),
     "reduce": ("numerical",),
-    "plot": ("figures",),
+    "plot": ("figures", "plot-style.json"),
     "package": ("package",),
 }
 # Reserve entire known allocation domains, including failed streams.
@@ -453,6 +453,8 @@ def validate_stage(directory, definition, pin, stage, receipt):
 
         plan_name = "analysis-work/plan.json"
         plan = run.checked_plan(artifact_path(directory, plan_name))
+        if plan["target_bytes"] != identity.get("analysis_target_bytes",512*(1<<20)):
+            raise ValueError("analysis plan packing differs from the authorized stage revision")
         expected.add(plan_name)
         prefix = f"analyzed/{definition['campaign_uuid']}"
         rows = ordered_shards(directory, artifacts, "analyze", range(len(plan["shards"])))
@@ -530,8 +532,15 @@ def validate_stage(directory, definition, pin, stage, receipt):
                 raise ValueError("numerical family product differs from its manifest")
             expected.add(path)
     elif stage == "plot":
+        drawing = identity.get("drawing", {"roles":None,
+            "style_sha256":identity["config_sha256"]["config/plot.json"]})
+        style_name = "plot-style.json"
+        if artifacts[style_name] != drawing["style_sha256"]:
+            raise ValueError("accepted plot style bytes differ from the drawing revision")
+        expected.add(style_name)
         expected.update(figure_artifacts(directory, "figures",
-            read_json(directory/"receipts/reduce.json")["artifacts"], identity))
+            read_json(directory/"receipts/reduce.json")["artifacts"], identity,
+            drawing["roles"],drawing["style_sha256"]))
     elif stage == "package":
         from pipeline.results import IndependentPackageResults
 
@@ -609,7 +618,7 @@ def check_stage_checkout(revision):
 
 
 def run_local_stage(directory, definition, pin, stage, work_function, *, resume=False,
-                    revision_path=None):
+                    revision_path=None, drawing=None, analysis_target_bytes=None):
     from pipeline.analyze import run
 
     lock = artifact_path(directory, f".{stage}.lock")
@@ -623,11 +632,16 @@ def run_local_stage(directory, definition, pin, stage, work_function, *, resume=
             if states[parent]["state"] != "valid":
                 raise ValueError(f"{stage} needs the verified {parent} stage; inspect sample status")
         receipt_path = artifact_path(directory, f"receipts/{stage}.json")
-        if states[stage]["state"] == "valid" and revision_path is None:
+        if (states[stage]["state"] == "valid" and revision_path is None and
+                drawing is None and analysis_target_bytes is None):
             return read_json(receipt_path)
         parents = {name: sha(artifact_path(directory, f"receipts/{name}.json"))
                    for name in PARENTS[stage]}
         revision = stage_revision(definition, pin, stage, parents, revision_path)
+        if drawing is not None:
+            revision["drawing"] = drawing
+        if analysis_target_bytes is not None:
+            revision["analysis_target_bytes"] = analysis_target_bytes
         attempt_area = artifact_path(directory, f"stage-attempts/{stage}")
         revision_sha = hashlib.sha256(canonical(revision)).hexdigest()
         revision_receipt = attempt_area / revision_sha / "revision.json"
@@ -694,7 +708,8 @@ def run_analysis(directory, definition, revision):
     if not plan.is_file():
         run.make_plan(SimpleNamespace(
             campaign=directory / "definition.json", manifest=raw_receipt, attempts=raw_receipt,
-            target_bytes=512 * (1 << 20), raw_root=directory / "raw", work_root=work,
+            target_bytes=revision.get("analysis_target_bytes",512*(1<<20)),
+            raw_root=directory / "raw", work_root=work,
             output_root=output, rates=None, tune=None, logical_id=None, source=None,
             plan=plan, replace_plan=False))
     run.run_plan(SimpleNamespace(plan=plan, raw_root=directory / "raw",
@@ -859,7 +874,20 @@ def render_sample(directory, revision, prefix, config, roles=None):
 
 
 def run_plot(directory, definition, revision):
-    return render_sample(directory,revision,"figures",ROOT/"config/plot.json")
+    return run_plot_with_style(directory,revision,ROOT/"config/plot.json")
+
+
+def run_plot_with_style(directory, revision, config):
+    style = artifact_path(directory,"plot-style.json")
+    drawing = revision.get("drawing",{"roles":None,
+        "style_sha256":revision["config_sha256"]["config/plot.json"]})
+    if not style.exists():
+        write_new(style,config.read_bytes())
+    if sha(style) != drawing["style_sha256"]:
+        raise ValueError("archived plot style differs from the authorized drawing revision")
+    artifacts = render_sample(directory,revision,"figures",style,drawing["roles"])
+    artifacts["plot-style.json"] = drawing["style_sha256"]
+    return artifacts
 
 
 def run_package(directory, definition, revision):
@@ -885,7 +913,7 @@ def run_package(directory, definition, revision):
                         raise ValueError(f"package copy differs from accepted {parent} bytes")
                     files[name] = {"sha256":digest,"bytes":destination.stat().st_size}
             figure = read_json(stage/"figures/manifest.json")
-            config = ROOT/"config/plot.json"
+            config = artifact_path(directory,"plot-style.json")
             if sha(config) != figure["plot_config_sha256"]:
                 raise ValueError("accepted figure style bytes differ from the package config")
             config_name = "presentation/plot.json"
@@ -901,6 +929,55 @@ def run_package(directory, definition, revision):
     manifest = read_json(output/"manifest.json")
     names = {"package/manifest.json", *("package/"+name for name in manifest["files"])}
     return {name:sha(artifact_path(directory,name)) for name in names}
+
+
+def retain_ancestors(directory, destination, definition, pin, stage, resume):
+    """Branch a downstream correction with the exact accepted ancestor files."""
+    import errno
+    import shutil
+    import tempfile
+    from pipeline.query.publication import publish_directory
+
+    destination = sample_path(destination)
+    if (destination == directory or directory in destination.parents or destination in directory.parents
+            or destination == ROOT or ROOT in destination.parents):
+        raise ValueError("revision destination must be a separate sample directory outside the checkout")
+    ancestors = set(PARENTS[stage])
+    for name in reversed(STAGES[:STAGES.index(stage)]):
+        if name in ancestors:
+            ancestors.update(PARENTS[name])
+    states = stage_status(directory,pin,through=stage)
+    if any(states[name]["state"] != "valid" for name in ancestors):
+        raise ValueError("downstream revision requires all accepted ancestor stages")
+    receipts = {name:sha(artifact_path(directory,f"receipts/{name}.json")) for name in ancestors}
+    if destination.exists():
+        if not resume or read_definition(destination,pin)[0] != definition or any(
+                sha(artifact_path(destination,f"receipts/{name}.json")) != digest
+                for name,digest in receipts.items()):
+            raise ValueError("existing revision sample differs from the accepted ancestor receipts")
+        return destination
+    closure = {"definition.json":pin, "definition.sha256":sha(directory/"definition.sha256")}
+    for parent,digest in receipts.items():
+        name=f"receipts/{parent}.json"
+        closure[name]=digest
+        closure.update(read_json(directory/name)["artifacts"])
+    with tempfile.TemporaryDirectory(prefix=".sample-revision-",dir=destination.parent) as temporary:
+        stage_root=Path(temporary)/"sample"
+        stage_root.mkdir()
+        for name,digest in closure.items():
+            old=artifact_path(directory,name)
+            new=stage_root/name
+            new.parent.mkdir(parents=True,exist_ok=True)
+            try:
+                os.link(old,new)
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                shutil.copy2(old,new)
+            if sha(new) != digest:
+                raise ValueError(f"revision ancestor bytes changed: {name}")
+        publish_directory(stage_root,destination)
+    return destination
 
 
 def add_parser(sub):
@@ -927,6 +1004,10 @@ def add_parser(sub):
     run.add_argument("--resume", action="store_true", help="verify and reuse exact local intermediates")
     run.add_argument("--stage-revision", type=Path,
                      help="JSON with a full source commit and the relevant configuration SHA-256 pins")
+    run.add_argument("--revision-output",type=Path,help="preserve accepted ancestors in a separate downstream sample")
+    run.add_argument("--plot-config",type=Path,help="explicit plot-stage style file")
+    run.add_argument("--role",action="append",help="select plot-stage roles")
+    run.add_argument("--analysis-target-bytes",type=int,help="target byte estimate for analysis shard packing")
     scheduler = run.add_mutually_exclusive_group()
     scheduler.add_argument("--prepare",action="store_true",help="write an inert Condor generation plan")
     scheduler.add_argument("--submit",action="store_true",help="submit a pinned generation plan exactly once")
@@ -961,6 +1042,21 @@ def command(args):
                     value["condor_submission"] = (read_json(outcome)["state"] if outcome.is_file()
                                                   else "UNKNOWN_SUBMISSION")
             elif args.sample_command == "run":
+                drawing = None
+                if args.analysis_target_bytes is not None:
+                    if args.stage != "analyze":
+                        raise ValueError("analysis packing applies to the analyze stage")
+                    checked_int(args.analysis_target_bytes,1,(1<<63)-1,"analysis target bytes")
+                if args.plot_config is not None or args.role:
+                    if args.stage != "plot":
+                        raise ValueError("style and role selection require the plot stage")
+                    style = (args.plot_config or ROOT/"config/plot.json").resolve(strict=True)
+                    drawing = {"style_sha256":sha(style),"roles":args.role}
+                if args.revision_output is not None:
+                    if args.stage == "generate" or args.backend != "local" or (
+                            args.stage_revision is None and drawing is None and args.analysis_target_bytes is None):
+                        raise ValueError("revision output requires an explicit local downstream or drawing revision")
+                    directory = retain_ancestors(directory,args.revision_output,definition,pin,args.stage,args.resume)
                 scheduler_options = (args.prepare,args.submit,args.collect,args.worker_source is not None)
                 if args.backend == "condor":
                     from pipeline.generate import independent_condor
@@ -996,8 +1092,12 @@ def command(args):
                         raise ValueError("--pythia-prefix is only used by the generation stage")
                     work = {"analyze": run_analysis, "query": run_query, "merge": run_merge,
                             "reduce": run_reduce, "plot": run_plot, "package": run_package}[args.stage]
+                    if drawing is not None:
+                        def work(directory, definition, revision):
+                            return run_plot_with_style(directory,revision,style)
                     value = run_local_stage(directory, definition, pin, args.stage, work,
-                                            resume=args.resume, revision_path=args.stage_revision)
+                                            resume=args.resume, revision_path=args.stage_revision,
+                                            drawing=drawing,analysis_target_bytes=args.analysis_target_bytes)
             else:
                 value = dict(definition, definition_sha256=pin, stage_dependencies=PARENTS)
                 value["resource_requirements"] = resource_requirements(definition)

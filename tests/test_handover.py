@@ -14,6 +14,7 @@ from unittest.mock import patch
 from pipeline import dataset, results
 from pipeline.analyze import run as analyze
 from pipeline.generate import independent
+from pipeline.generate import independent_condor
 from pipeline.plot import run as plot
 
 
@@ -203,6 +204,50 @@ class IndependentSample(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exact ordered manifest"):
                 analyze.require_manifest_sources(independent_campaign, manifest, planned)
         analyze.require_manifest_sources({"blocks": {}}, manifest, manifest[:1])
+
+    def test_query_layout_pin_requires_explicit_revision(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            with patch.dict(os.environ, {"XDG_STATE_HOME": str(base / "state")}):
+                definition, pin = dataset.make_definition(base/"sample",{"JUNCTIONS":9},10,"fixture",None)
+            expected = dataset.stage_revision(definition,pin,"query",{"analyze":"b"*64},None)
+            checkout = base/"checkout"
+            for name in dataset.STAGE_CONFIGS["query"]:
+                path = checkout/name
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes((dataset.ROOT/name).read_bytes())
+            with patch.object(dataset,"ROOT",checkout), patch.object(dataset.subprocess,
+                    "check_output",side_effect=[definition["source_commit"],"",definition["source_commit"],""]):
+                dataset.check_stage_checkout(expected)
+                with (checkout/"config/query-all-origin.json").open("ab") as stream:
+                    stream.write(b"\n")
+                with self.assertRaisesRegex(ValueError,"query-all-origin.json"):
+                    dataset.check_stage_checkout(expected)
+
+    def test_condor_preparation_and_ambiguous_submission_are_immutable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base=Path(temporary).resolve()
+            with patch.dict(os.environ,{"XDG_STATE_HOME":str(base/"state")}):
+                sample=base/"sample"
+                definition,pin=dataset.make_definition(sample,{"JUNCTIONS":2},1,"fixture",None)
+            fake=base/"fake-condor-submit"
+            calls=base/"invocations"
+            fake.write_text(f'#!/bin/sh\nprintf "invoked\\n" >> "{calls}"\nprintf "ambiguous\\n"\n')
+            fake.chmod(0o700)
+            with patch.object(independent,"frozen_inputs"):
+                plan=independent_condor.prepare(sample,definition,pin)
+                self.assertFalse(calls.exists())
+                self.assertEqual(plan["state"],"PREPARED_INERT")
+                with self.assertRaisesRegex(ValueError,"pin"):
+                    independent_condor.submit_once(sample,definition,pin,"e"*64,fake)
+                self.assertFalse(calls.exists())
+                with self.assertRaisesRegex(ValueError,"outcome is unknown"):
+                    independent_condor.submit_once(sample,definition,pin,plan["plan_sha256"],fake)
+                with self.assertRaisesRegex(ValueError,"already reserved"):
+                    independent_condor.submit_once(sample,definition,pin,plan["plan_sha256"],fake)
+            self.assertEqual(calls.read_text(),"invoked\n")
+            outcome=dataset.read_json(sample/"condor/submission/outcome.json")
+            self.assertEqual(outcome["state"],"UNKNOWN_SUBMISSION")
 
 
 class SavedResultSelection(unittest.TestCase):
