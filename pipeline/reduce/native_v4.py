@@ -161,7 +161,7 @@ def independent_admission(directory, definition, pin, revision, source):
         query_dictionary_sha256=queried['artifacts']['query/dictionary.json'],
         grouping_recipe_sha256=revision['config_sha256']['config/grouping-individual-species.json'],
         receipts=receipts, source_commit=revision['source_commit'],
-        revision_sha256=p.file_digest(directory/'stage-attempts/reduce/revision.json'))
+        revision_sha256=revision['revision_sha256'])
 
 
 def independent_accounting(request, closure):

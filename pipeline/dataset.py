@@ -433,9 +433,12 @@ def validate_stage(directory, definition, pin, stage, receipt):
 
         validate_generation(directory, definition, pin, receipt)
         return
-    identity_name = f"stage-attempts/{stage}/revision.json"
+    identity_name = receipt.get("revision_artifact", f"stage-attempts/{stage}/revision.json")
+    if not identity_name.startswith(f"stage-attempts/{stage}/") or not identity_name.endswith("/revision.json"):
+        raise ValueError("stage revision artifact is outside its attempt area")
     identity = read_json(artifact_path(directory, identity_name))
-    if (receipt.get("revision_sha256") != artifacts[identity_name] or identity["stage"] != stage
+    if (receipt.get("revision_sha256") != artifacts[identity_name]
+            or identity["schema"] != "hadronization_sample_stage_revision_v1" or identity["stage"] != stage
             or identity["definition_sha256"] != pin or identity["parents"] != receipt["parents"]
             or set(identity["config_sha256"]) != set(STAGE_CONFIGS[stage])):
         raise ValueError(f"{stage} stage revision differs from its recorded parents")
@@ -611,11 +614,17 @@ def run_local_stage(directory, definition, pin, stage, work_function, *, resume=
                    for name in PARENTS[stage]}
         revision = stage_revision(definition, pin, stage, parents, revision_path)
         attempt_area = artifact_path(directory, f"stage-attempts/{stage}")
-        revision_receipt = attempt_area / "revision.json"
+        revision_sha = hashlib.sha256(canonical(revision)).hexdigest()
+        revision_receipt = attempt_area / revision_sha / "revision.json"
+        older_receipt = attempt_area / "revision.json"
+        if older_receipt.is_file() and read_json(older_receipt) == revision:
+            revision_receipt = older_receipt
         if receipt_path.exists():
-            if (states[stage]["state"] == "valid" and revision_receipt.is_file() and
-                    read_json(revision_receipt) == revision):
-                return read_json(receipt_path)
+            if states[stage]["state"] == "valid":
+                existing = read_json(receipt_path)
+                pinned = existing.get("revision_artifact", f"stage-attempts/{stage}/revision.json")
+                if read_json(artifact_path(directory, pinned)) == revision:
+                    return existing
             raise ValueError(f"{stage} receipt needs inspection: {receipt_path}")
         check_stage_checkout(revision)
         if revision_receipt.is_file():
@@ -623,21 +632,30 @@ def run_local_stage(directory, definition, pin, stage, work_function, *, resume=
                 raise ValueError(f"{stage} has incomplete work; use --resume after inspection")
             if read_json(revision_receipt) != revision:
                 raise ValueError(f"{stage} resume parent or authorized revision has changed")
-        elif states[stage]["state"] == "incomplete":
-            raise ValueError(f"{stage} work lacks a revision receipt; inspect the existing intermediates")
         else:
-            attempt_area.mkdir(parents=True)
+            if states[stage]["state"] == "incomplete":
+                if not resume or revision_path is None or any(
+                        (directory / name).exists() for name in WORK_AREAS.get(stage, ())):
+                    raise ValueError(f"{stage} work differs from the requested parent or revision")
+                previous = [read_json(path) for path in attempt_area.glob("*/revision.json")]
+                if older_receipt.is_file():
+                    previous.append(read_json(older_receipt))
+                if not previous or any(item["parents"] != parents for item in previous):
+                    raise ValueError(f"{stage} resume cannot adopt changed parents")
+            revision_receipt.parent.mkdir(parents=True, exist_ok=True)
             run.atomic_json(revision_receipt, revision, exclusive=True)
-        attempt = attempt_area / uuid.uuid4().hex
+        attempt = revision_receipt.parent / uuid.uuid4().hex
         attempt.mkdir()
         revision_sha = sha(revision_receipt)
         run.atomic_json(attempt / "start.json", {"revision_sha256": revision_sha, "parents": parents},
                         exclusive=True)
         try:
-            artifacts = work_function(directory, definition, revision)
-            artifacts[revision_receipt.relative_to(directory).as_posix()] = revision_sha
+            revision_name = revision_receipt.relative_to(directory).as_posix()
+            artifacts = work_function(directory, definition, dict(revision, revision_sha256=revision_sha))
+            artifacts[revision_name] = revision_sha
             value = {"definition_sha256": pin, "stage": stage, "state": "valid",
-                     "parents": parents, "artifacts": artifacts, "revision_sha256": revision_sha}
+                     "parents": parents, "artifacts": artifacts, "revision_sha256": revision_sha,
+                     "revision_artifact": revision_name}
             check_stage_checkout(revision)
             if any(sha(directory / f"receipts/{parent}.json") != digest for parent, digest in parents.items()):
                 raise ValueError("accepted parent receipts changed during stage execution")

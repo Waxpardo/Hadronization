@@ -241,11 +241,11 @@ def _verify_streamed_pair_cells(primitives, proof):
     }
 
 
-def native_point_query(request,source,path,analysis=None,model_api=None):
+def native_point_query(request,source,path,analysis=None,model_api=None,*,independent_admission=None):
     """Serialize the exact requested natural domain, never a plot subset."""
     value=request.to_dict() if hasattr(request,'to_dict') else request
     typed=p.ProjectionRequest.from_dict(value,cold=True)
-    require_full_campaign_input(source,value)
+    require_full_campaign_input(source,value,independent_admission)
     if value['bindings']['expected_source_content_sha256'] != source.index['scientific_identity_sha256']:
         raise ValueError('native request/A collection scientific identity differs')
     axes={axis['id']:axis for axis in value['axes']}
@@ -992,7 +992,8 @@ def run_diagnostic(index_path,index_sha256,analysis_path,analysis_sha256,
                              g9=vars(g9_cells.metrics))
     del primitives, g9_cells
     query_path=work/'native-points.tsv'
-    query_receipt=native_point_query(typed,source,query_path,analysis,model_api)
+    query_receipt=native_point_query(typed,source,query_path,analysis,model_api,
+                                     independent_admission=independent_admission)
     binary,build=compile_engine(work/'build')
     output=work/'native-diagnostic.tsv'
     block_output=work/'native-block-primitives.tsv'
