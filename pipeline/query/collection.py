@@ -6,6 +6,7 @@ physical checksums; callers must independently pin the index SHA-256.
 
 import argparse
 from array import array
+import copy
 import hashlib
 import importlib.util
 import json
@@ -29,9 +30,11 @@ r = q.reduce
 FAMILIES = tuple(sorted(q.require_phase_a_layout(r.json_file(ROOT_DIR / "config/query.json"))["sparse"]))
 TREES = tuple(sorted(q.require_phase_a_layout(r.json_file(ROOT_DIR / "config/query.json"))["trees"]))
 SCHEMA = "hadronization_query_collection_v1"
+INDEPENDENT_SCHEMA = "hadronization_independent_query_collection_v1"
 LINEAGE_SCHEMA = "hadronization_query_collection_source_lineage_v1"
 ADMISSION_SCHEMA = "hadronization_query_collection_admission_closure_v1"
 MERGE_SCHEMA = "hadronization_query_merge_lineage_v1"
+INDEPENDENT_MERGE_SCHEMA = "hadronization_independent_query_merge_lineage_v1"
 MERGE_VERIFICATION_SCHEMA = "hadronization_query_merge_verification_v1"
 
 
@@ -87,8 +90,13 @@ MAX_COMPONENT_FILLS = 2_800_000
 
 def layout_for_index(index):
     """Resolve a collection's pinned geometry without rewriting older indexes."""
-    for name in ("query.json", "query-all-heavy.json", "query-all-origin.json"):
-        path = ROOT_DIR / "config" / name
+    if index["schema"] == INDEPENDENT_SCHEMA:
+        paths = [Path(index["shards"][0]["metadata"]["path"]).with_name("layout.json")]
+    else:
+        paths = [ROOT_DIR / "config" / name
+                 for name in ("query.json", "query-all-heavy.json", "query-all-origin.json")]
+    for path in paths:
+        r.regular_file(path, "collection layout")
         if r.sha_file(path) == index["layout_sha256"]:
             layout = r.json_file(path)
             if layout != r.json_file(path):
@@ -135,6 +143,33 @@ def _fact(path):
     r.reject_symlink_components(path, "collection artifact")
     r.regular_file(path, "collection artifact")
     return {"path": str(path), "bytes": path.stat().st_size, "sha256": r.sha_file(path)}
+
+
+def dataset_locator(base, locator):
+    path = Path(locator)
+    if path.is_absolute() or not path.parts or ".." in path.parts or path.as_posix() != locator:
+        raise ValueError("unsafe dataset-relative collection locator")
+    target = base / path
+    r.reject_symlink_components(target, "collection artifact")
+    return target
+
+
+def _locate_facts(index, transform):
+    """Translate physical locators on the serialization/read boundary only."""
+    for shard in index["shards"]:
+        for key in ("workspace_manifest", "query_root", "metadata"):
+            shard[key]["path"] = transform(shard[key]["path"])
+    for part in index["partitions"]:
+        part["root"]["path"] = transform(part["root"]["path"])
+
+
+def portable_index(index, path):
+    if index["schema"] != INDEPENDENT_SCHEMA:
+        return index
+    value = copy.deepcopy(index)
+    base = Path(path).absolute().parent.parent
+    _locate_facts(value, lambda locator: Path(locator).relative_to(base).as_posix())
+    return value
 
 
 def _stat_signature(path):
@@ -282,7 +317,9 @@ def create(workspaces, content_pins, expected_sources, output, work_root, test_o
     if [s["ordinal"] for s in records] != sorted({s["ordinal"] for s in records}):
         raise ValueError("duplicate or unordered query shard ordinal")
     expected = sorted(expected_sources, key=lambda m: m["source_id"])
-    index = {"schema": SCHEMA, "layout": "SHARDED", "state": "TEST_ONLY" if test_only else "EXTERNAL_ACCEPTANCE_REQUIRED",
+    independent = "ordinal_start" in expected[0]
+    index = {"schema": INDEPENDENT_SCHEMA if independent else SCHEMA,
+             "layout": "SHARDED", "state": "TEST_ONLY" if test_only else "EXTERNAL_ACCEPTANCE_REQUIRED",
              "analysis_sha256": common[0], "layout_sha256": common[1],
              "dictionary_body_sha256": common[2], "campaign": common[3],
              "manifest_sha256": common[4], "block_count": common[5],
@@ -291,7 +328,7 @@ def create(workspaces, content_pins, expected_sources, output, work_root, test_o
     _check_members(index, expected)
     index["scientific_identity_sha256"] = r.sha_bytes(r.canonical(scientific_identity(index)).encode("ascii"))
     _verify_sparse_roots(index)
-    r.atomic_json(output, index, exclusive=True)
+    r.atomic_json(output, portable_index(index, output), exclusive=True)
     return index
 
 
@@ -304,7 +341,7 @@ def read(path, expected_sha256, verify_roots=True, *, fact_cache=None):
                          "dictionary_body_sha256", "campaign", "manifest_sha256", "block_count",
                          "tune_ordinals", "sources", "shards", "partitions", "scientific_identity_sha256"},
                  "collection index")
-    if (index["schema"] != SCHEMA or index["layout"] not in {"SHARDED", "MERGED"} or
+    if (index["schema"] not in (SCHEMA, INDEPENDENT_SCHEMA) or index["layout"] not in {"SHARDED", "MERGED"} or
             index["state"] not in {"TEST_ONLY", "EXTERNAL_ACCEPTANCE_REQUIRED"}):
         raise ValueError("collection schema/layout differs")
     if r.sha_bytes(r.canonical(scientific_identity(index)).encode("ascii")) != index["scientific_identity_sha256"]:
@@ -312,6 +349,12 @@ def read(path, expected_sha256, verify_roots=True, *, fact_cache=None):
     if [s["ordinal"] for s in index["shards"]] != sorted({s["ordinal"] for s in index["shards"]}):
         raise ValueError("collection shard domain differs")
     _check_members(index, sorted(index["sources"], key=lambda m: m["source_id"]))
+    if index["schema"] == INDEPENDENT_SCHEMA:
+        if ("ordinal_start" not in index["sources"][0] or
+                [s["ordinal"] for s in index["shards"]] != list(range(len(index["shards"])))):
+            raise ValueError("independent collection lacks the complete ordinal domain")
+        base = Path(path).absolute().parent.parent
+        _locate_facts(index, lambda locator: str(dataset_locator(base, locator)))
     digest_schemas = set()
     for shard in index["shards"]:
         for key in ("workspace_manifest", "query_root", "metadata"):
@@ -660,19 +703,25 @@ def _merge_lineage_contract(index_path, expected_index_sha256, receipt_path,
     r.exact_keys(receipt, {"schema", "parent_index_path", "parent_index_sha256",
                            "merged_index_sha256", "scientific_identity_sha256",
                            "expected_sources_sha256", "partitions"}, "merge lineage")
-    if receipt["schema"] != MERGE_SCHEMA or receipt["merged_index_sha256"] != expected_index_sha256:
+    if (receipt["schema"] not in (MERGE_SCHEMA, INDEPENDENT_MERGE_SCHEMA) or
+            receipt["merged_index_sha256"] != expected_index_sha256):
         raise ValueError("merge lineage child index differs")
-    parent = read(Path(receipt["parent_index_path"]), receipt["parent_index_sha256"],
+    parent_path = Path(receipt["parent_index_path"])
+    independent = receipt["schema"] == INDEPENDENT_MERGE_SCHEMA
+    if independent:
+        parent_path = dataset_locator(receipt_path.parent.parent, receipt["parent_index_path"])
+    parent = read(parent_path, receipt["parent_index_sha256"],
                   verify_roots=verify_roots, fact_cache=fact_cache)
     child = read(index_path, expected_index_sha256, verify_roots=verify_roots,
                  fact_cache=fact_cache)
-    if (parent["layout"] != "SHARDED" or child["layout"] != "MERGED" or
+    if (independent != (child["schema"] == INDEPENDENT_SCHEMA) or
+            parent["layout"] != "SHARDED" or child["layout"] != "MERGED" or
             child["state"] != parent["state"] or
             child["scientific_identity_sha256"] != parent["scientific_identity_sha256"] or
             receipt["scientific_identity_sha256"] != parent["scientific_identity_sha256"] or
             receipt["expected_sources_sha256"] != r.sha_bytes(
                 r.canonical(parent["sources"]).encode("ascii")) or
-            receipt["partitions"] != child["partitions"] or
+            receipt["partitions"] != portable_index(child, index_path)["partitions"] or
             {key: value for key, value in child.items() if key not in ("layout", "partitions")} !=
             {key: value for key, value in parent.items() if key not in ("layout", "partitions")}):
         raise ValueError("merge lineage parent/content/domain differs")
@@ -696,7 +745,7 @@ def _merge_verification_value(receipt, child, expected_index_sha256,
         "scientific_identity_sha256": child["scientific_identity_sha256"],
         "expected_sources_sha256": receipt["expected_sources_sha256"],
         "partitions_sha256": r.sha_bytes(
-            r.canonical(child["partitions"]).encode("ascii")),
+            r.canonical(receipt["partitions"]).encode("ascii")),
         "checks": [
             "PARENT_AND_CHILD_PHYSICAL_FACTS",
             "MERGE_LINEAGE_AND_COMPLETE_SOURCE_DOMAIN",

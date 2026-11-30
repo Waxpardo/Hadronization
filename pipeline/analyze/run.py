@@ -385,7 +385,7 @@ def campaign_inputs(campaign_path, manifest_path, attempts_path):
     raw_receipt = dataset.artifact_path(directory, "receipts/generate.json")
     if campaign_path.name != "definition.json" or manifest_path != raw_receipt or attempts_path != raw_receipt:
         raise ValueError("independent analysis requires its sample definition and generation receipt")
-    if dataset.stage_status(directory, pin)["generate"]["state"] != "valid":
+    if dataset.stage_status(directory, pin, through="generate")["generate"]["state"] != "valid":
         raise ValueError("independent analysis requires a complete, verified generation receipt")
     generation = dataset.read_json(raw_receipt)
     build = dataset.read_json(dataset.artifact_path(directory, "generation-build/build.json"))
@@ -430,6 +430,7 @@ def campaign_inputs(campaign_path, manifest_path, attempts_path):
         "producer_repository_commit": definition["source_commit"],
         "definition_sha256": pin,
         "generation_receipt_sha256": dataset.sha(raw_receipt),
+        "generation_build_sha256": generation["artifacts"]["generation-build/build.json"],
     }
     campaign = {
         "campaign": definition["campaign_uuid"],
@@ -730,6 +731,12 @@ def make_plan(args):
         "shards": shards,
         "map_digest": sha_bytes(canonical(map_payload).encode("utf-8")),
     }
+    if ordinal_assignment(campaign["blocks"]):
+        plan["schema"] = INDEPENDENT_PLAN_SCHEMA
+        for field in PLAN_PATHS:
+            plan[field] = Path(plan[field]).relative_to(campaign_path.parent).as_posix()
+        if args.plan.resolve().parent.parent != campaign_path.parent:
+            raise ValueError("independent plans must be one directory below the sample root")
     plan["plan_digest"] = sha_bytes(canonical(plan).encode("utf-8"))
     raw, work, output = safe_roots(args.raw_root, args.work_root, args.output_root)
     del raw, output
@@ -738,6 +745,10 @@ def make_plan(args):
     atomic_json(plan_path, plan, exclusive=not args.replace_plan)
     print("ANALYSIS_PLAN={} SHARDS={} SOURCES={} MAP_DIGEST={}".format(
         plan_path, len(shards), len(rows), plan["map_digest"]))
+
+
+INDEPENDENT_PLAN_SCHEMA = "hadronization_independent_analysis_plan_v1"
+PLAN_PATHS = ("campaign_descriptor", "manifest", "attempts", "raw_root", "work_root", "output_root")
 
 
 def checked_plan(path):
@@ -754,7 +765,7 @@ def checked_plan(path):
         "plan_digest",
     }
     exact_keys(plan, expected, "analysis plan")
-    if plan["schema"] != PLAN_SCHEMA:
+    if plan["schema"] not in (PLAN_SCHEMA, INDEPENDENT_PLAN_SCHEMA):
         raise ValueError("analysis plan schema differs")
     digest = plan.pop("plan_digest")
     calculated = sha_bytes(canonical(plan).encode("utf-8"))
@@ -815,6 +826,19 @@ def checked_plan(path):
     if plan["map_digest"] != sha_bytes(canonical(map_payload).encode("utf-8")):
         raise ValueError("analysis plan map digest differs")
 
+    if plan["schema"] == INDEPENDENT_PLAN_SCHEMA:
+        sys.path.insert(0, str(ROOT))
+        try:
+            from pipeline.dataset import artifact_path
+        finally:
+            sys.path.pop(0)
+
+        if not ordinal_assignment(plan["block_assignment"]):
+            raise ValueError("independent analysis plan lacks ordinal assignment")
+        # Only resolve after checking the digest of the serialized relative locators.
+        sample = path.resolve().parent.parent
+        for field in PLAN_PATHS:
+            plan[field] = str(artifact_path(sample, plan[field]))
     campaign_path = Path(plan["campaign_descriptor"])
     manifest_path = Path(plan["manifest"])
     attempts_path = Path(plan["attempts"])
@@ -833,13 +857,22 @@ def checked_plan(path):
             plan["block_assignment"] != campaign["blocks"] or
             plan["tune_ordinals"] != campaign["seed"]["tune_ordinals"]):
         raise ValueError("analysis plan campaign binding differs")
-    authorized = {canonical(row) for row in manifest}
-    if any(canonical(row) not in authorized for row in manifest_rows):
-        raise ValueError("analysis plan source subset is not manifest-authorized")
+    require_manifest_sources(campaign, manifest, manifest_rows)
     expected_dependency = lossless_dependency_identity(campaign, adapter, manifest_rows)
     if dependency != expected_dependency:
         raise ValueError("analysis plan lossless dependency identity differs")
     return plan
+
+
+def require_manifest_sources(campaign, manifest, planned):
+    if ordinal_assignment(campaign["blocks"]):
+        if planned != manifest:
+            raise ValueError("independent analysis requires the exact ordered manifest source domain")
+        return
+    authorized = {canonical(row) for row in manifest}
+    selected = [canonical(row) for row in planned]
+    if len(set(selected)) != len(selected) or any(row not in authorized for row in selected):
+        raise ValueError("analysis plan source subset is not manifest-authorized")
 
 
 def command_tokens(command, arguments, environment, label):
@@ -1071,6 +1104,8 @@ def producer_identity(runtime, analyzer_build, validator_build, pre_hashes):
 def contract_template(plan, shard, campaign, source_entries, runtime,
                       producer, dependency):
     study_path = Path(plan["campaign_descriptor"]).parent.parent / "config/study.json"
+    if ordinal_assignment(campaign["blocks"]):
+        study_path = ROOT / "config/study.json"
     study_digest = sha_file(study_path) if study_path.is_file() else "UNAVAILABLE"
     interpretation = {
         "schema_digest": SCHEMA_DIGEST,
@@ -1731,12 +1766,7 @@ def run_plan(args):
         raise ValueError("campaign descriptor changed since planning")
     campaign, _, manifest, attempts, attempt_digest = campaign_inputs(
         Path(plan["campaign_descriptor"]), Path(plan["manifest"]), Path(plan["attempts"]))
-    manifest_encodings = {canonical(row) for row in manifest}
-    if (len(plan["sources"]) != len({canonical(source["manifest_row"])
-                                     for source in plan["sources"]}) or
-            any(canonical(source["manifest_row"]) not in manifest_encodings
-                for source in plan["sources"])):
-        raise ValueError("planned source subset is not authorized by the manifest")
+    require_manifest_sources(campaign, manifest, [source["manifest_row"] for source in plan["sources"]])
     (runtime, environment, analyzer, validator, analyzer_build,
      validator_build) = build_tools(work_root)
     selected = set(args.shard or [shard["ordinal"] for shard in plan["shards"]])

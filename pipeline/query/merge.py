@@ -166,15 +166,20 @@ def merge(index_path, expected_sha256, output):
         for part in partitions:
             part["root"]["path"] = str(output / Path(part["root"]["path"]).name)
         merged_index.pop("merge_elapsed_seconds")
-        c.r.atomic_json(stage / "index.json", merged_index, exclusive=True)
-        receipt = {"schema": c.MERGE_SCHEMA,
-                   "parent_index_path": str(Path(index_path).absolute()),
+        stored_index = c.portable_index(merged_index, output / "index.json")
+        c.r.atomic_json(stage / "index.json", stored_index, exclusive=True)
+        independent = index["schema"] == c.INDEPENDENT_SCHEMA
+        parent_path = Path(index_path).absolute()
+        if independent:
+            parent_path = parent_path.relative_to(output.parent)
+        receipt = {"schema": c.INDEPENDENT_MERGE_SCHEMA if independent else c.MERGE_SCHEMA,
+                   "parent_index_path": str(parent_path),
                    "parent_index_sha256": expected_sha256,
                    "merged_index_sha256": c.r.sha_file(stage / "index.json"),
                    "scientific_identity_sha256": index["scientific_identity_sha256"],
                    "expected_sources_sha256": c.r.sha_bytes(
                        c.r.canonical(index["sources"]).encode("ascii")),
-                   "partitions": partitions}
+                   "partitions": stored_index["partitions"]}
         c.r.atomic_json(stage / "merge-receipt.json", receipt, exclusive=True)
         for path in stage.iterdir():
             c.r.fsync_file(path)

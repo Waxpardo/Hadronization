@@ -28,6 +28,26 @@ PARENTS = {
     "merge": ("query",), "reduce": ("query", "merge"),
     "plot": ("reduce",), "package": ("reduce", "plot"),
 }
+STAGE_CONFIGS = {
+    "analyze": ("config/study.json",),
+    "query": ("config/analysis-individual-species.json", "config/query-all-origin.json",
+              "config/heavy-catalog.json"),
+    "merge": (),
+    "reduce": ("config/study.json", "config/analysis-individual-species.json",
+               "config/grouping-individual-species.json"),
+    "plot": ("config/study.json", "config/plot.json", "config/plot-all-tune.json",
+             "config/plot-dplus.json", "config/trigger-comparison.json",
+             "config/baryon-meson-comparison.json"),
+    "package": (),
+}
+QUERY_FILES = {"manifest.json", "query.root", "query.tsv", "analysis.json",
+               "layout.json", "dictionary.json", "metadata.json"}
+WORK_AREAS = {
+    "generate": ("attempts", "generation-build", "raw"),
+    "analyze": ("analysis-work", "analyzed"),
+    "query": ("query-work", "query"),
+    "merge": ("merge-work", "merged"),
+}
 # Reserve entire known allocation domains, including failed streams.
 HISTORICAL_SEEDS = (
     (250_000_001, 253_840_000), (810_000_000, 819_999_999),
@@ -63,6 +83,12 @@ def checked_int(value, low, high, label):
     if type(value) is not int or not low <= value <= high:
         raise ValueError(f"{label} must be an integer in [{low}, {high}]")
     return value
+
+
+def check_digest(value, label, length=64):
+    if (not isinstance(value, str) or len(value) != length or
+            any(character not in "0123456789abcdef" for character in value)):
+        raise ValueError(f"{label} must be a full lowercase hexadecimal digest")
 
 
 def publication_tunes():
@@ -249,10 +275,8 @@ def make_definition(directory, targets, cap, label, seed_start):
     campaign_id = str(uuid.uuid4())
     source_commit = subprocess.check_output(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
-    config_sha = {name: sha(ROOT / name) for name in (
-        "config/study.json", "config/analysis-individual-species.json",
-        "config/query-all-origin.json", "config/heavy-catalog.json",
-        "config/grouping-individual-species.json")}
+    config_sha = {name: sha(ROOT / name)
+                  for name in sorted({item for names in STAGE_CONFIGS.values() for item in names})}
     if os.path.lexists(directory):
         raise ValueError(f"sample destination already exists: {directory}")
     if not directory.parent.is_dir():
@@ -316,7 +340,171 @@ def read_definition(directory, expected_sha=None):
     return definition, pin
 
 
-def stage_status(directory, pin):
+def ordered_shards(directory, artifacts, stage, ordinals=None):
+    """Order already pinned receipts by their recorded ordinal and verify the domain."""
+    if stage == "analyze":
+        names = [name for name in artifacts if name.startswith("analyzed/") and name.endswith(".json")]
+    else:
+        names = [name for name in artifacts if name.endswith("/metadata.json")]
+    rows = []
+    for name in names:
+        path = artifact_path(directory, name)
+        if sha(path) != artifacts[name]:
+            raise ValueError(f"changed {stage} shard metadata: {name}")
+        value = read_json(path)
+        binding = (value if stage == "analyze" else value["input_receipt"])["binding"]
+        ordinal = checked_int(binding["shard_ordinal"], 0, (1 << 31) - 1, "shard ordinal")
+        rows.append((ordinal, name, value))
+    rows.sort(key=lambda row: row[0])
+    expected = range(len(rows)) if ordinals is None else ordinals
+    if not rows or [ordinal for ordinal, _, _ in rows] != list(expected):
+        raise ValueError(f"{stage} shard ordinal domain differs")
+    return rows
+
+
+def require_inventory(receipt, expected):
+    if set(receipt["artifacts"]) != expected:
+        raise ValueError(f"{receipt['stage']} artifact inventory differs from the required domain")
+
+
+def query_dictionary(path, analysis_sha, campaign, shards, sources, parent_artifacts):
+    from pipeline.query import run
+
+    value = run.read_dictionary(path)
+    parents = [{"shard_ordinal": ordinal, "source_ids": row["binding"]["source_ids"],
+                "input_root_sha256": parent_artifacts[Path(name).with_suffix(".root").as_posix()],
+                "input_receipt_sha256": parent_artifacts[name],
+                "heavy_rows": row["rows"]["heavy"], "closure_rows": row["rows"]["closure"]}
+               for ordinal, name, row in shards]
+    if len(value["census"]) != 1:
+        raise ValueError("independent dictionary must contain one census")
+    census = value["census"][0]
+    if (census["campaign"] != campaign or census["analysis_sha256"] != analysis_sha
+            or census["expected_source_count"] != len(sources)
+            or census["manifest_sha256"] != shards[0][2]["binding"]["manifest_sha256"]
+            or len(census["inputs"]) != len(parents)
+            or any(any(row[key] != expected for key, expected in binding.items())
+                   for row, binding in zip(census["inputs"], parents))):
+        raise ValueError("dictionary census differs from the accepted analysis domain")
+    return value
+
+
+def query_shard(directory, prefix, metadata, artifacts, config, dictionary_sha, parent_sha,
+                parent_root_sha):
+    manifest = read_json(artifact_path(directory, f"{prefix}/manifest.json"))
+    members = manifest["artifacts"]
+    if (set(row["path"] for row in members) != QUERY_FILES - {"manifest.json"}
+            or len(members) != len(QUERY_FILES) - 1
+            or manifest["scientific_content_sha256"] != metadata["query_content_sha256"]
+            or any(artifacts[f"{prefix}/{row['path']}"] != row["sha256"] or
+                   artifact_path(directory, f"{prefix}/{row['path']}").stat().st_size != row["bytes"]
+                   for row in members)
+            or metadata["analysis_sha256"] != config["config/analysis-individual-species.json"]
+            or metadata["layout_sha256"] != config["config/query-all-origin.json"]
+            or metadata["dictionary_sha256"] != dictionary_sha
+            or artifacts[f"{prefix}/dictionary.json"] != dictionary_sha
+            or artifacts[f"{prefix}/analysis.json"] != metadata["analysis_sha256"]
+            or artifacts[f"{prefix}/layout.json"] != metadata["layout_sha256"]
+            or metadata["input_receipt_sha256"] != parent_sha
+            or metadata["input_root_sha256"] != parent_root_sha):
+        raise ValueError("query shard evidence differs from the accepted parents or configuration")
+    return manifest["scientific_content_sha256"]
+
+
+def source_members(definition):
+    ordinals = {row["name"]: row["ordinal"] for row in definition["tunes"]}
+    return [{
+        "source_id": index, "tune": row["tune"], "tune_ordinal": ordinals[row["tune"]],
+        "logical_id": row["logical_id"], "block": 0, "events": row["successful_events"],
+        "ordinal_start": row["ordinal_start"], "block_counts": row["block_counts"],
+    } for index, row in enumerate(definition["sources"])]
+
+
+def validate_stage(directory, definition, pin, stage, receipt):
+    artifacts = receipt["artifacts"]
+    for name, expected in artifacts.items():
+        check_digest(expected, name)
+        target = artifact_path(directory, name)
+        if not target.is_file() or sha(target) != expected:
+            raise ValueError(f"missing or changed artifact: {name}")
+    if stage == "generate":
+        from pipeline.generate.independent import validate_generation
+
+        validate_generation(directory, definition, pin, receipt)
+        return
+    identity_name = f"stage-attempts/{stage}/revision.json"
+    identity = read_json(artifact_path(directory, identity_name))
+    if (receipt.get("revision_sha256") != artifacts[identity_name] or identity["stage"] != stage
+            or identity["definition_sha256"] != pin or identity["parents"] != receipt["parents"]
+            or set(identity["config_sha256"]) != set(STAGE_CONFIGS[stage])):
+        raise ValueError(f"{stage} stage revision differs from its recorded parents")
+    check_digest(identity["source_commit"], "stage source commit", 40)
+    for name, digest in identity["config_sha256"].items():
+        check_digest(digest, name)
+    expected = {identity_name}
+    if stage == "analyze":
+        from pipeline.analyze import run
+
+        plan_name = "analysis-work/plan.json"
+        plan = run.checked_plan(artifact_path(directory, plan_name))
+        expected.add(plan_name)
+        prefix = f"analyzed/{definition['campaign_uuid']}"
+        rows = ordered_shards(directory, artifacts, "analyze", range(len(plan["shards"])))
+        for (ordinal, name, row), shard in zip(rows, plan["shards"]):
+            stem = f"{prefix}/shard-{ordinal:04d}"
+            if (name != stem + ".json" or row["binding"]["source_ids"] != shard["source_ids"]
+                    or row["binding"]["campaign"] != definition["campaign_uuid"]
+                    or row["binding"]["manifest_sha256"] != receipt["parents"]["generate"]
+                    or row["binding"] != run.shard_binding(
+                        plan, shard, row["scientific_identity"]["lossless_dependency_identity_sha256"])
+                    or row["storage_identity"]["root_sha256"] != artifacts[stem + ".root"]
+                    or [item["manifest_row"] for item in row["sources"]] !=
+                    [plan["sources"][source_id]["manifest_row"] for source_id in shard["source_ids"]]):
+                raise ValueError("analyzed shard differs from its generation receipt or plan")
+            expected.update((name, stem + ".root"))
+    elif stage == "query":
+        dictionary_name = "query/dictionary.json"
+        expected.add(dictionary_name)
+        parent = read_json(artifact_path(directory, "receipts/analyze.json"))["artifacts"]
+        analyzed = ordered_shards(directory, parent, "analyze")
+        shards = ordered_shards(directory, artifacts, "query", range(len(analyzed)))
+        config = identity["config_sha256"]
+        query_dictionary(artifact_path(directory, dictionary_name),
+                         config["config/analysis-individual-species.json"],
+                         definition["campaign_uuid"], analyzed, definition["sources"], parent)
+        for (ordinal, name, row), (_, parent_name, _) in zip(shards, analyzed):
+            prefix = f"query/shard-{ordinal:04d}"
+            if name != f"{prefix}/metadata.json":
+                raise ValueError("query shard path differs from its bound ordinal")
+            query_shard(directory, prefix, row, artifacts, config, artifacts[dictionary_name],
+                        parent[parent_name], parent[Path(parent_name).with_suffix(".root").as_posix()])
+            expected.update(f"{prefix}/{item}" for item in QUERY_FILES)
+    elif stage == "merge":
+        from pipeline.query import collection
+
+        index = "merge-work/collection.json"
+        merged, lineage = "merged/index.json", "merged/merge-receipt.json"
+        expected.update((index, merged, lineage, "merged/merge-verification.json"))
+        expected.update(f"merged/tune-{row['ordinal']:02d}.root" for row in definition["tunes"])
+        parent = read_json(artifact_path(directory, "receipts/query.json"))["artifacts"]
+        shards = ordered_shards(directory, parent, "query")
+        value = collection.read(artifact_path(directory, index), artifacts[index], verify_roots=False)
+        if (value["sources"] != source_members(definition) or value["campaign"] != definition["campaign_uuid"]
+                or [(row["ordinal"], row["metadata"]["sha256"]) for row in value["shards"]]
+                != [(ordinal, parent[name]) for ordinal, name, _ in shards]):
+            raise ValueError("merge collection differs from the accepted query domain")
+        if read_json(artifact_path(directory, lineage))["parent_index_sha256"] != artifacts[index]:
+            raise ValueError("merge lineage does not bind the accepted collection")
+        collection.verify_merge_verification(
+            artifact_path(directory, merged), artifacts[merged], artifact_path(directory, lineage),
+            artifacts[lineage], verification_path=artifact_path(directory, "merged/merge-verification.json"),
+            expected_verification_sha256=artifacts["merged/merge-verification.json"])
+    else:
+        raise ValueError(f"{stage} has no complete-stage validator")
+    require_inventory(receipt, expected)
+
+
+def stage_status(directory, pin, through=None):
     status = {}
     receipts = {}
     for stage in STAGES:
@@ -334,23 +522,51 @@ def stage_status(directory, pin):
                 state = receipt["state"]
                 if state not in ("valid", "failed", "incomplete", "unknown_runtime"):
                     raise ValueError("unknown receipt state")
-                if state == "valid" and not receipt.get("artifacts"):
-                    raise ValueError("valid receipt lacks artifacts")
-                for name, expected in receipt.get("artifacts", {}).items():
-                    target = artifact_path(directory, name)
-                    if not target.is_file() or sha(target) != expected:
-                        raise ValueError(f"missing or changed artifact: {name}")
+                if state == "valid":
+                    definition, _ = read_definition(directory, pin)
+                    validate_stage(directory, definition, pin, stage, receipt)
                 receipts[stage] = sha(path)
                 detail = receipt.get("detail")
             except (OSError, TypeError, KeyError, ValueError) as error:
                 state, detail = "stale", str(error)
-        elif stage == "generate" and (directory / "attempts").is_dir():
-            state, detail = "incomplete", "generation attempts exist without a complete receipt"
+        elif any((directory / name).exists() for name in (
+                *WORK_AREAS.get(stage, ()), f"stage-attempts/{stage}")):
+            state, detail = "incomplete", f"{stage} work exists without a complete receipt"
         status[stage] = {"state": state, "detail": detail}
+        if stage == through:
+            break
     return status
 
 
-def run_local_stage(directory, definition, pin, stage, work_function):
+def stage_revision(definition, pin, stage, parents, revision_path):
+    configs = STAGE_CONFIGS[stage]
+    if revision_path is None:
+        source = definition["source_commit"]
+        pins = {name: definition["config_sha256"][name] for name in configs}
+    else:
+        revision = read_json(revision_path)
+        if set(revision) != {"source_commit", "config_sha256"} or set(revision["config_sha256"]) != set(configs):
+            raise ValueError("stage revision requires a full source commit and exactly the stage config pins")
+        source, pins = revision["source_commit"], revision["config_sha256"]
+    check_digest(source, "stage source commit", 40)
+    return {"schema": "hadronization_sample_stage_revision_v1", "definition_sha256": pin,
+            "stage": stage, "parents": parents, "source_commit": source, "config_sha256": pins}
+
+
+def check_stage_checkout(revision):
+    source = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+    changes = subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain",
+                                       "--untracked-files=normal"], text=True)
+    if changes or source != revision["source_commit"]:
+        raise ValueError("stage execution needs a clean checkout at the authorized source commit")
+    for name, digest in revision["config_sha256"].items():
+        check_digest(digest, name)
+        if sha(ROOT / name) != digest:
+            raise ValueError(f"stage configuration differs from the authorized pin: {name}")
+
+
+def run_local_stage(directory, definition, pin, stage, work_function, *, resume=False,
+                    revision_path=None):
     from pipeline.analyze import run
 
     lock = artifact_path(directory, f".{stage}.lock")
@@ -359,31 +575,58 @@ def run_local_stage(directory, definition, pin, stage, work_function):
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError(f"this sample already has a {stage} worker") from error
-        states = stage_status(directory, pin)
+        states = stage_status(directory, pin, through=stage)
         for parent in PARENTS[stage]:
             if states[parent]["state"] != "valid":
                 raise ValueError(f"{stage} needs the verified {parent} stage; inspect sample status")
         receipt_path = artifact_path(directory, f"receipts/{stage}.json")
-        if states[stage]["state"] == "valid":
+        if states[stage]["state"] == "valid" and revision_path is None:
             return read_json(receipt_path)
-        if receipt_path.exists():
-            raise ValueError(f"{stage} receipt needs inspection: {receipt_path}")
         parents = {name: sha(artifact_path(directory, f"receipts/{name}.json"))
                    for name in PARENTS[stage]}
+        revision = stage_revision(definition, pin, stage, parents, revision_path)
+        attempt_area = artifact_path(directory, f"stage-attempts/{stage}")
+        revision_receipt = attempt_area / "revision.json"
+        if receipt_path.exists():
+            if (states[stage]["state"] == "valid" and revision_receipt.is_file() and
+                    read_json(revision_receipt) == revision):
+                return read_json(receipt_path)
+            raise ValueError(f"{stage} receipt needs inspection: {receipt_path}")
+        check_stage_checkout(revision)
+        if revision_receipt.is_file():
+            if not resume:
+                raise ValueError(f"{stage} has incomplete work; use --resume after inspection")
+            if read_json(revision_receipt) != revision:
+                raise ValueError(f"{stage} resume parent or authorized revision has changed")
+        elif states[stage]["state"] == "incomplete":
+            raise ValueError(f"{stage} work lacks a revision receipt; inspect the existing intermediates")
+        else:
+            attempt_area.mkdir(parents=True)
+            run.atomic_json(revision_receipt, revision, exclusive=True)
+        attempt = attempt_area / uuid.uuid4().hex
+        attempt.mkdir()
+        revision_sha = sha(revision_receipt)
+        run.atomic_json(attempt / "start.json", {"revision_sha256": revision_sha, "parents": parents},
+                        exclusive=True)
         try:
-            artifacts = work_function(directory, definition)
+            artifacts = work_function(directory, definition, revision)
+            artifacts[revision_receipt.relative_to(directory).as_posix()] = revision_sha
+            value = {"definition_sha256": pin, "stage": stage, "state": "valid",
+                     "parents": parents, "artifacts": artifacts, "revision_sha256": revision_sha}
+            check_stage_checkout(revision)
+            if any(sha(directory / f"receipts/{parent}.json") != digest for parent, digest in parents.items()):
+                raise ValueError("accepted parent receipts changed during stage execution")
+            validate_stage(directory, definition, pin, stage, value)
+            run.atomic_json(receipt_path, value, exclusive=True)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            run.atomic_json(receipt_path, {"definition_sha256": pin, "stage": stage,
-                                         "state": "failed", "parents": parents,
-                                         "detail": str(error)}, exclusive=True)
+            run.atomic_json(attempt / "failed.json", {"revision_sha256": revision_sha,
+                                                    "parents": parents, "detail": str(error)},
+                            exclusive=True)
             raise
-        value = {"definition_sha256": pin, "stage": stage, "state": "valid",
-                 "parents": parents, "artifacts": artifacts}
-        run.atomic_json(receipt_path, value, exclusive=True)
         return value
 
 
-def run_analysis(directory, definition):
+def run_analysis(directory, definition, revision):
     from pipeline.analyze import run
 
     raw_receipt = artifact_path(directory, "receipts/generate.json")
@@ -406,63 +649,90 @@ def run_analysis(directory, definition):
                 for shard in run.json_file(plan)["shards"] for extension in ("root", "json")}
     if {Path(name).name for name in artifacts} != expected:
         raise ValueError("analyzed artifact inventory differs from the plan")
+    artifacts[plan.relative_to(directory).as_posix()] = sha(plan)
     return artifacts
 
 
-def run_query(directory, definition):
+def run_query(directory, definition, revision):
     from pipeline.query import run
 
     work = artifact_path(directory, "query-work")
     output = artifact_path(directory, "query")
     output.mkdir(exist_ok=True)
     parent = read_json(artifact_path(directory, "receipts/analyze.json"))
-    roots = sorted(name for name in parent["artifacts"] if name.endswith(".root"))
+    shards = ordered_shards(directory, parent["artifacts"], "analyze")
+    receipt_names = [name for _, name, _ in shards]
+    roots = [Path(name).with_suffix(".root").as_posix() for name in receipt_names]
     inputs = [artifact_path(directory, name) for name in roots]
-    receipt_names = [Path(name).with_suffix(".json").as_posix() for name in roots]
     receipts = [artifact_path(directory, name) for name in receipt_names]
     pins = [parent["artifacts"][name] for name in receipt_names]
     analysis = ROOT / "config/analysis-individual-species.json"
-    if sha(analysis) != definition["config_sha256"][str(analysis.relative_to(ROOT))]:
-        raise ValueError("sample query configuration differs from the init pin")
+    layout = ROOT / "config/query-all-origin.json"
+    config = revision["config_sha256"]
     dictionary = output / "dictionary.json"
-    run.census(SimpleNamespace(input=inputs, receipt=receipts,
-                               accepted_receipt_sha256=pins,
-                               expected_source_count=len(definition["sources"]),
-                               work_root=work, prepared_pack=None,
-                               analysis=analysis, output=dictionary))
-    artifacts = {dictionary.relative_to(directory).as_posix(): sha(dictionary)}
+    if not dictionary.exists():
+        run.census(SimpleNamespace(input=inputs, receipt=receipts,
+                                   accepted_receipt_sha256=pins,
+                                   expected_source_count=len(definition["sources"]),
+                                   work_root=work, prepared_pack=None,
+                                   analysis=analysis, output=dictionary))
+    query_dictionary(dictionary, config[analysis.relative_to(ROOT).as_posix()],
+                     definition["campaign_uuid"], shards, definition["sources"], parent["artifacts"])
+    dictionary_sha = sha(dictionary)
+    artifacts = {dictionary.relative_to(directory).as_posix(): dictionary_sha}
     for source, receipt, pin in zip(inputs, receipts, pins):
         shard = output / source.stem
-        run.build(SimpleNamespace(input=source, receipt=receipt, output=shard,
-                                  work_root=work, analysis=analysis, layout=None,
-                                  dictionary=dictionary, accepted_receipt_sha256=pin,
-                                  prepared_pack=None))
-        for path in sorted(shard.iterdir()):
-            artifacts[path.relative_to(directory).as_posix()] = sha(path)
+        reused = shard.exists()
+        if not reused:
+            run.build(SimpleNamespace(input=source, receipt=receipt, output=shard,
+                                      work_root=work, analysis=analysis, layout=layout,
+                                      dictionary=dictionary, accepted_receipt_sha256=pin,
+                                      prepared_pack=None))
+        prefix = shard.relative_to(directory).as_posix()
+        if {path.name for path in shard.iterdir()} != QUERY_FILES:
+            raise ValueError("query workspace has an incomplete output set")
+        for name in QUERY_FILES:
+            path = artifact_path(directory, f"{prefix}/{name}")
+            artifacts[f"{prefix}/{name}"] = sha(path)
+        metadata = read_json(artifact_path(directory, f"{prefix}/metadata.json"))
+        content = query_shard(directory, prefix, metadata, artifacts, config, dictionary_sha,
+                              pin, parent["artifacts"][source.relative_to(directory).as_posix()])
+        if reused:
+            run.verify(shard, work, content)
     return artifacts
 
 
-def run_merge(directory, definition):
+def run_merge(directory, definition, revision):
     from pipeline.query import collection
     from pipeline.query.merge import merge
 
     query_receipt = read_json(artifact_path(directory, "receipts/query.json"))
-    manifests = [artifact_path(directory, name) for name in sorted(query_receipt["artifacts"])
-                 if name.endswith("/manifest.json")]
+    shards = ordered_shards(directory, query_receipt["artifacts"], "query")
+    manifests = [artifact_path(directory, Path(name).with_name("manifest.json").as_posix())
+                 for _, name, _ in shards]
     workspaces = [path.parent for path in manifests]
     content_pins = [read_json(path)["scientific_content_sha256"] for path in manifests]
-    ordinals = {row["name"]: row["ordinal"] for row in definition["tunes"]}
-    expected = [{
-        "source_id": index, "tune": row["tune"], "tune_ordinal": ordinals[row["tune"]],
-        "logical_id": row["logical_id"], "block": 0, "events": row["successful_events"],
-        "ordinal_start": row["ordinal_start"], "block_counts": row["block_counts"],
-    } for index, row in enumerate(definition["sources"])]
+    expected = source_members(definition)
     work = artifact_path(directory, "merge-work")
     work.mkdir(exist_ok=True)
     index = work / "collection.json"
-    collection.create(workspaces, content_pins, expected, index, work)
+    if not index.exists():
+        collection.create(workspaces, content_pins, expected, index, work)
+    index_sha = sha(index)
+    value = collection.read(index, index_sha, verify_roots=False)
+    if (value["sources"] != expected or value["campaign"] != definition["campaign_uuid"]
+            or [row["workspace_manifest"]["sha256"] for row in value["shards"]] !=
+            [query_receipt["artifacts"][path.relative_to(directory).as_posix()] for path in manifests]):
+        raise ValueError("collection index differs from the accepted query workspaces")
     output = artifact_path(directory, "merged")
-    merge(index, sha(index), output)
+    if not output.exists():
+        merge(index, index_sha, output)
+    elif not (output / "merge-verification.json").exists():
+        child, lineage = output / "index.json", output / "merge-receipt.json"
+        if read_json(lineage)["parent_index_sha256"] != index_sha:
+            raise ValueError("existing merge differs from the accepted collection index")
+        collection.verify_merge_lineage(child, sha(child), lineage, sha(lineage),
+                                        verification_output=output / "merge-verification.json")
     return {path.relative_to(directory).as_posix(): sha(path)
             for path in [index, *sorted(output.iterdir())]}
 
@@ -488,6 +758,9 @@ def add_parser(sub):
     run.add_argument("--definition-sha256", help="independent sample definition pin")
     run.add_argument("--stage", choices=("generate", "analyze", "query", "merge"), required=True)
     run.add_argument("--backend", choices=("local",), default="local")
+    run.add_argument("--resume", action="store_true", help="verify and reuse exact local intermediates")
+    run.add_argument("--stage-revision", type=Path,
+                     help="JSON with a full source commit and the relevant configuration SHA-256 pins")
     run.add_argument("--pythia-prefix", type=Path,
                      help="existing PYTHIA 8.317 installation for this local run")
 
@@ -511,13 +784,16 @@ def command(args):
                 value = {"definition_sha256": pin, "generation_runtime": runtime, "stages": stages}
             elif args.sample_command == "run":
                 if args.stage == "generate":
+                    if args.stage_revision is not None or args.resume:
+                        raise ValueError("generation uses its frozen definition and reserved attempts")
                     from pipeline.generate.independent import generate
                     value = generate(directory, definition, pin, args.pythia_prefix)
                 else:
                     if args.pythia_prefix is not None:
                         raise ValueError("--pythia-prefix is only used by the generation stage")
                     work = {"analyze": run_analysis, "query": run_query, "merge": run_merge}[args.stage]
-                    value = run_local_stage(directory, definition, pin, args.stage, work)
+                    value = run_local_stage(directory, definition, pin, args.stage, work,
+                                            resume=args.resume, revision_path=args.stage_revision)
             else:
                 value = dict(definition, definition_sha256=pin, stage_dependencies=PARENTS)
                 value["resource_requirements"] = resource_requirements(definition)

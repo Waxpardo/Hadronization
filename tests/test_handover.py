@@ -12,6 +12,8 @@ import unittest
 from unittest.mock import patch
 
 from pipeline import dataset, results
+from pipeline.analyze import run as analyze
+from pipeline.generate import independent
 from pipeline.plot import run as plot
 
 
@@ -90,26 +92,117 @@ class IndependentSample(unittest.TestCase):
 
     def test_status_detects_stale_artifact_and_parent(self):
         with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary).resolve()
+            base = Path(temporary).resolve()
+            directory = base / "sample"
+            with patch.dict(os.environ, {"XDG_STATE_HOME": str(base / "state")}):
+                definition, pin = dataset.make_definition(directory, {"JUNCTIONS": 3}, 2, "fixture", None)
             receipts = directory / "receipts"
             receipts.mkdir()
-            filename = directory / "raw.root"
-            filename.write_bytes(b"TEST_ONLY")
-            pin = "f" * 64
+            build_name, _, paths, attempts = independent.generation_inventory(directory, definition)
+            build_path = directory / build_name
+            build_path.parent.mkdir()
+            fingerprint = "a" * 64
+            build = {"producer_sha256": fingerprint, "validator_sha256": fingerprint,
+                     "runtime": ["TEST_ONLY"], "commands": [[], []],
+                     "runtime_files": {"root_config": fingerprint, "cxx": fingerprint,
+                                       "pythia_xml": {"test.xml": fingerprint},
+                                       "pythia_libraries": {"test.a": fingerprint}}}
+            build_path.write_bytes(dataset.canonical(build))
+            for source, tune, evidence in attempts:
+                raw = directory / source["raw_path"]
+                raw.parent.mkdir(parents=True, exist_ok=True)
+                raw.write_bytes(b"TEST_ONLY")
+                card = evidence / "scratch" / Path(tune["card"]).name
+                card.parent.mkdir(parents=True)
+                card.write_bytes(b"card")
+                identity = independent.attempt_identity(
+                    definition, pin, source, tune, build, dataset.sha(build_path), dataset.sha(card))
+                (evidence / "reservation.json").write_bytes(dataset.canonical(identity))
+                for name in ("producer.log", "validator.log"):
+                    (evidence / name).write_bytes(name.encode())
+                claim = {"identity": identity, "state": "accepted",
+                         "accepted_successes": source["successful_events"], "bytes": raw.stat().st_size,
+                         "sha256": dataset.sha(raw), "commands": {"producer": [], "validator": []},
+                         "wall_seconds": {"producer": 0, "validator": 0},
+                         "producer_log_sha256": dataset.sha(evidence / "producer.log"),
+                         "validator_log_sha256": dataset.sha(evidence / "validator.log")}
+                (evidence / "accepted.json").write_bytes(dataset.canonical(claim))
             generate = receipts / "generate.json"
-            generate.write_bytes(dataset.canonical({
+            artifacts = {name: dataset.sha(directory / name) for name in paths}
+            complete = {
                 "definition_sha256": pin, "stage": "generate", "state": "valid",
-                "parents": {}, "artifacts": {"raw.root": dataset.sha(filename)}}))
+                "parents": {}, "artifacts": artifacts, "runtime": build["runtime"],
+                "accepted_successes": {"JUNCTIONS": 3}}
+            generate.write_bytes(dataset.canonical(complete))
             (receipts / "analyze.json").write_bytes(dataset.canonical({
                 "definition_sha256": pin, "stage": "analyze", "state": "failed",
                 "parents": {"generate": dataset.sha(generate)}, "detail": "TEST_ONLY"}))
             state = dataset.stage_status(directory, pin)
             self.assertEqual(state["generate"]["state"], "valid")
             self.assertEqual(state["analyze"]["state"], "failed")
-            filename.write_bytes(b"changed")
+            for omitted in paths:
+                with self.subTest(omitted=omitted):
+                    shortened = dict(complete, artifacts={name: digest for name, digest in artifacts.items()
+                                                         if name != omitted})
+                    generate.write_bytes(dataset.canonical(shortened))
+                    self.assertEqual(dataset.stage_status(directory, pin)["generate"]["state"], "stale")
+            generate.write_bytes(dataset.canonical(complete))
+            source, tune, evidence = attempts[0]
+            claim_path = evidence / "accepted.json"
+            claim = dataset.read_json(claim_path)
+            wrong_count = dict(claim, accepted_successes=1)
+            claim_path.write_bytes(dataset.canonical(wrong_count))
+            with self.assertRaisesRegex(ValueError, "attempt evidence"):
+                independent.verify_attempt(directory, source, tune, evidence, claim["identity"])
+            claim_path.write_bytes(dataset.canonical(claim))
+            (evidence / "producer.log").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "attempt evidence"):
+                independent.verify_attempt(directory, source, tune, evidence, claim["identity"])
             state = dataset.stage_status(directory, pin)
             self.assertEqual(state["generate"]["state"], "stale")
             self.assertEqual(state["analyze"]["state"], "stale")
+            (evidence / "producer.log").write_bytes(b"producer.log")
+            build["runtime_files"]["pythia_xml"]["test.xml"] = "b" * 64
+            build_path.write_bytes(dataset.canonical(build))
+            self.assertEqual(dataset.stage_status(directory, pin)["generate"]["state"], "stale")
+
+    def test_intermediate_work_reports_incomplete(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for name in ("query", "merge-work"):
+                (directory / name).mkdir()
+            state = dataset.stage_status(directory, "a" * 64)
+            self.assertEqual(state["query"]["state"], "incomplete")
+            self.assertEqual(state["merge"]["state"], "incomplete")
+
+    def test_numeric_shard_order_uses_pinned_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for stage in ("analyze", "query"):
+                artifacts = {}
+                for ordinal in (10000, 9999, 9998):
+                    name = (f"analyzed/shard-{ordinal:04d}.json" if stage == "analyze"
+                            else f"query/shard-{ordinal:04d}/metadata.json")
+                    path = directory / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    row = {"binding": {"shard_ordinal": ordinal}}
+                    if stage == "query":
+                        row = {"input_receipt": row}
+                    path.write_bytes(dataset.canonical(row))
+                    artifacts[name] = dataset.sha(path)
+                rows = dataset.ordered_shards(directory, artifacts, stage, range(9998, 10001))
+                self.assertEqual([ordinal for ordinal, _, _ in rows], [9998, 9999, 10000])
+                with self.assertRaisesRegex(ValueError, "ordinal domain"):
+                    dataset.ordered_shards(directory, artifacts, stage)
+
+    def test_independent_manifest_has_exact_ordered_domain(self):
+        manifest = [{"logical_id": logical} for logical in range(2)]
+        independent_campaign = {"blocks": {"partition": analyze.ORDINAL_ASSIGNMENT}}
+        analyze.require_manifest_sources(independent_campaign, manifest, manifest[:])
+        for planned in (manifest[:1], manifest[::-1]):
+            with self.assertRaisesRegex(ValueError, "exact ordered manifest"):
+                analyze.require_manifest_sources(independent_campaign, manifest, planned)
+        analyze.require_manifest_sources({"blocks": {}}, manifest, manifest[:1])
 
 
 class SavedResultSelection(unittest.TestCase):
@@ -175,6 +268,15 @@ int main() {
   primitives[8] = {0.0, 0.0};
   result = R::PooledDeleteOne(primitives, ratio, {}, {}, {}, true, exposure);
   assert(result.center[0] == -0.2);
+  assert(result.uncertaintyStatus == "INCOMPLETE_BLOCK_SET");
+  assert(result.standardError.empty());
+  exposure.assign(10, 1.0);
+  exposure.back() = 0.0;
+  primitives.assign(10, {1.0, 1.0});
+  primitives[0] = {-1.0, 1.0};
+  primitives.back() = {0.0, 0.0};
+  result = R::PooledDeleteOne(primitives, ratio, {}, {}, {}, true, exposure);
+  assert(result.center[0] == 7.0 / 9.0);
   assert(result.uncertaintyStatus == "INCOMPLETE_BLOCK_SET");
   assert(result.standardError.empty());
 }

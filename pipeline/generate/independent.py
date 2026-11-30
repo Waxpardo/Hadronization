@@ -61,27 +61,104 @@ def generation_build(directory, environment):
     return producer, validator, record
 
 
+def attempt_directory(directory, source, tune):
+    return dataset.artifact_path(directory, f"attempts/{tune['id']}/{source['logical_id']:05d}")
+
+
+def attempt_identity(definition, pin, source, tune, build, build_sha256, effective_sha256):
+    return {**source, "campaign": definition["campaign_uuid"],
+            "definition_sha256": pin, "packed_campaign_ordinal": definition["packed_campaign_ordinal"],
+            "card_sha256": tune["card_sha256"], "effective_card_sha256": effective_sha256,
+            "repository_commit": definition["source_commit"],
+            "producer_sha256": build["producer_sha256"],
+            "validator_sha256": build["validator_sha256"], "build_sha256": build_sha256}
+
+
+def verify_attempt(directory, source, tune, evidence, identity, verified=None):
+    def digest(path):
+        name = path.relative_to(directory).as_posix()
+        return dataset.sha(path) if verified is None else verified[name]
+
+    raw = dataset.artifact_path(directory, source["raw_path"])
+    card = evidence / "scratch" / Path(tune["card"]).name
+    receipt = dataset.read_json(evidence / "accepted.json")
+    if (set(receipt) != {"identity", "state", "accepted_successes", "bytes", "sha256",
+                         "commands", "wall_seconds", "producer_log_sha256", "validator_log_sha256"}
+            or receipt["identity"] != identity or receipt["state"] != "accepted"
+            or dataset.read_json(evidence / "reservation.json") != identity
+            or type(receipt["accepted_successes"]) is not int
+            or receipt["accepted_successes"] != source["successful_events"]
+            or type(receipt["bytes"]) is not int or receipt["bytes"] != raw.stat().st_size
+            or receipt["sha256"] != digest(raw)
+            or identity["effective_card_sha256"] != digest(card)
+            or receipt["producer_log_sha256"] != digest(evidence / "producer.log")
+            or receipt["validator_log_sha256"] != digest(evidence / "validator.log")
+            or set(receipt["commands"]) != {"producer", "validator"}
+            or set(receipt["wall_seconds"]) != {"producer", "validator"}):
+        raise ValueError(f"accepted attempt evidence differs from the frozen source: {evidence}")
+    return receipt
+
+
+def generation_inventory(directory, definition):
+    build_name = "generation-build/build.json"
+    tunes = {tune["name"]: tune for tune in definition["tunes"]}
+    paths = {build_name}
+    attempts = []
+    for source in definition["sources"]:
+        tune = tunes[source["tune"]]
+        evidence = attempt_directory(directory, source, tune)
+        prefix = evidence.relative_to(directory)
+        paths.add(source["raw_path"])
+        paths.update((prefix / name).as_posix() for name in (
+            "accepted.json", "reservation.json", "producer.log", "validator.log",
+            f"scratch/{Path(tune['card']).name}"))
+        attempts.append((source, tune, evidence))
+    return build_name, tunes, paths, attempts
+
+
+def validate_generation(directory, definition, pin, receipt):
+    build_name, tunes, paths, attempts = generation_inventory(directory, definition)
+    artifacts = receipt["artifacts"]
+    if set(artifacts) != paths:
+        raise ValueError("generation artifact inventory differs from the frozen source domain")
+    build = dataset.read_json(dataset.artifact_path(directory, build_name))
+    files = build["runtime_files"]
+    for name in ("producer_sha256", "validator_sha256"):
+        dataset.check_digest(build[name], name)
+    for name in ("root_config", "cxx"):
+        dataset.check_digest(files[name], name)
+    for name in ("pythia_libraries", "pythia_xml"):
+        if not files[name]:
+            raise ValueError(f"generation build lacks {name} attestations")
+        for digest in files[name].values():
+            dataset.check_digest(digest, name)
+    if receipt["runtime"] != build["runtime"] or len(build["commands"]) != 2:
+        raise ValueError("generation build/runtime receipt differs")
+    totals = dict.fromkeys(tunes, 0)
+    for source, tune, evidence in attempts:
+        card = evidence / "scratch" / Path(tune["card"]).name
+        identity = attempt_identity(definition, pin, source, tune, build, artifacts[build_name],
+                                    artifacts[card.relative_to(directory).as_posix()])
+        claim = verify_attempt(directory, source, tune, evidence, identity, artifacts)
+        totals[source["tune"]] += claim["accepted_successes"]
+    if (receipt["accepted_successes"] != totals or
+            totals != {name: tune["events"] for name, tune in tunes.items()}):
+        raise ValueError("generation accepted totals differ from the frozen targets")
+
+
 def raw_attempt(directory, definition, pin, source, tune, producer, validator, build, runtime):
     raw = dataset.artifact_path(directory, source["raw_path"])
-    evidence = dataset.artifact_path(directory, f"attempts/{tune['id']}/{source['logical_id']:05d}")
+    evidence = attempt_directory(directory, source, tune)
     outcome = evidence / "outcome.json"
     campaign_ordinal = definition["packed_campaign_ordinal"]
     card = dataset.ROOT / tune["card"]
     effective = submit.materialized_card(card, source["successful_events"])
-    identity = {**source, "campaign": definition["campaign_uuid"],
-                "definition_sha256": pin, "packed_campaign_ordinal": campaign_ordinal,
-                "card_sha256": tune["card_sha256"],
-                "effective_card_sha256": submit.digest_bytes(effective),
-                "repository_commit": definition["source_commit"],
-                "producer_sha256": build["producer_sha256"],
-                "validator_sha256": build["validator_sha256"]}
+    build_sha = dataset.sha(dataset.artifact_path(directory, "generation-build/build.json"))
+    identity = attempt_identity(definition, pin, source, tune, build, build_sha,
+                                submit.digest_bytes(effective))
     record = evidence / "accepted.json"
     if record.is_file():
-        receipt = dataset.read_json(record)
-        if (receipt["identity"] != identity or receipt["state"] != "accepted" or
-                receipt["sha256"] != dataset.sha(raw) or receipt["bytes"] != raw.stat().st_size):
-            raise ValueError(f"accepted attempt no longer matches the frozen source: {evidence}")
-        return receipt
+        return verify_attempt(directory, source, tune, evidence, identity)
     if evidence.exists() or os.path.lexists(raw):
         raise ValueError(f"previous attempt is failed or interrupted; inspect {evidence}")
     evidence.mkdir(parents=True)
@@ -165,7 +242,6 @@ def generation_runtime(pythia_prefix):
 
 
 def generate(directory, definition, pin, pythia_prefix=None):
-    frozen_inputs(definition)
     lock = dataset.artifact_path(directory, ".generate.lock")
     with lock.open("a") as stream:
         try:
@@ -178,38 +254,38 @@ def generate(directory, definition, pin, pythia_prefix=None):
             if status["state"] == "valid":
                 return dataset.read_json(path)
             raise ValueError(f"generation receipt needs inspection: {status['state']}")
+        frozen_inputs(definition)
         try:
             runtime = generation_runtime(pythia_prefix)
         except ValueError as error:
             raise ValueError(f"generation preflight failed: {error}; run hadronization doctor") from error
         producer, validator, build = generation_build(
             dataset.artifact_path(directory, "generation-build"), runtime)
-        tunes = {tune["name"]: tune for tune in definition["tunes"]}
-        artifacts = {}
+        build_name, tunes, expected_paths, attempts = generation_inventory(directory, definition)
+        artifacts = {build_name: dataset.sha(directory / build_name)}
         try:
-            for source in definition["sources"]:
-                tune = tunes[source["tune"]]
+            for source, tune, evidence in attempts:
                 receipt = raw_attempt(directory, definition, pin, source, tune,
                                       producer, validator, build, runtime)
                 artifacts[source["raw_path"]] = receipt["sha256"]
-                record = f"attempts/{tune['id']}/{source['logical_id']:05d}/accepted.json"
-                artifacts[record] = dataset.sha(directory / record)
-                evidence = Path(record).parent
-                artifacts[(evidence / "producer.log").as_posix()] = receipt["producer_log_sha256"]
-                artifacts[(evidence / "validator.log").as_posix()] = receipt["validator_log_sha256"]
+                for name in ("accepted.json", "reservation.json", "producer.log", "validator.log",
+                             f"scratch/{Path(tune['card']).name}"):
+                    path = evidence / name
+                    artifacts[path.relative_to(directory).as_posix()] = dataset.sha(path)
             expected_raw = {source["raw_path"] for source in definition["sources"]}
             actual_raw = {path.relative_to(directory).as_posix()
                           for path in (directory / "raw").rglob("*.root")}
-            if actual_raw != expected_raw:
+            if actual_raw != expected_raw or set(artifacts) != expected_paths:
                 raise ValueError("raw output inventory differs from the reserved sources")
+            result = {"definition_sha256": pin, "stage": "generate", "state": "valid",
+                      "parents": {}, "artifacts": artifacts,
+                      "accepted_successes": {name: tune["events"] for name, tune in tunes.items()},
+                      "runtime": runtime["diagnostics"]}
+            dataset.validate_stage(directory, definition, pin, "generate", result)
         except (OSError, RuntimeError, ValueError) as error:
             submit.atomic_json(path, {"definition_sha256": pin, "stage": "generate",
                                       "state": "failed", "parents": {},
                                       "artifacts": artifacts, "detail": str(error)}, exclusive=True)
             raise
-        result = {"definition_sha256": pin, "stage": "generate", "state": "valid",
-                  "parents": {}, "artifacts": artifacts,
-                  "accepted_successes": {name: tune["events"] for name, tune in tunes.items()},
-                  "runtime": runtime["diagnostics"]}
         submit.atomic_json(path, result, exclusive=True)
         return result
