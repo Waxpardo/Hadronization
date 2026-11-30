@@ -48,6 +48,8 @@ WORK_AREAS = {
     "query": ("query-work", "query"),
     "merge": ("merge-work", "merged"),
     "reduce": ("numerical",),
+    "plot": ("figures",),
+    "package": ("package",),
 }
 # Reserve entire known allocation domains, including failed streams.
 HISTORICAL_SEEDS = (
@@ -527,6 +529,19 @@ def validate_stage(directory, definition, pin, stage, receipt):
             if artifacts[path] != fact["sha256"] or artifact_path(directory, path).stat().st_size != fact["bytes"]:
                 raise ValueError("numerical family product differs from its manifest")
             expected.add(path)
+    elif stage == "plot":
+        expected.update(figure_artifacts(directory, "figures",
+            read_json(directory/"receipts/reduce.json")["artifacts"], identity))
+    elif stage == "package":
+        from pipeline.results import IndependentPackageResults
+
+        manifest = "package/manifest.json"
+        packaged = IndependentPackageResults(directory/"package",artifacts[manifest])
+        if packaged.manifest["upstream_receipts"] != receipt["parents"]:
+            raise ValueError("portable package differs from the accepted result receipts")
+        packaged.verify_bytes()
+        expected.add(manifest)
+        expected.update("package/"+name for name in packaged.manifest["files"])
     else:
         raise ValueError(f"{stage} has no complete-stage validator")
     require_inventory(receipt, expected)
@@ -786,6 +801,108 @@ def run_reduce(directory, definition, revision):
     return run_independent(directory, definition, revision)
 
 
+def figure_artifacts(directory, prefix, numerical, revision, roles=None, style_sha=None):
+    from pipeline.plot import run
+
+    manifest_path = artifact_path(directory,f"{prefix}/manifest.json")
+    manifest = read_json(manifest_path)
+    expected_schema = run.SUBSET_FIGURE_SCHEMA if roles else run.FIGURE_SCHEMA
+    expected_state = "VERIFIED_SELECTED_FIGURES" if roles else "COMPLETE"
+    if (manifest["schema"] != expected_schema or manifest["state"] != expected_state or
+            manifest["campaign_state"] != "INDEPENDENT_SAMPLE_COMPLETE"
+            or manifest["plot_config_sha256"] != (style_sha or revision["config_sha256"]["config/plot.json"])
+            or manifest["numerics_root"]["sha256"] != numerical["numerical/numerics.root"]
+            or roles is not None and manifest["roles"] != roles):
+        raise ValueError("figure manifest differs from the accepted numerical parent or drawing scope")
+    names = manifest["resolved_pages"]
+    if (not names or len(set(names)) != len(names) or
+            any(Path(name).name != name or not name.endswith(".pdf") for name in names)):
+        raise ValueError("figure page inventory differs")
+    expected = {run.CANVAS_NAME, run.RECORD_NAME}
+    for name in names:
+        expected.update((f"pdfs/{name}",f"pngs/{Path(name).stem}.png"))
+    for role, field, name in (
+            ("balancing.trigger_comparison","trigger_comparison","trigger-comparison.root"),
+            ("balancing.baryon_meson.all_triggers","baryon_meson_comparison","baryon-meson-comparison.root")):
+        if role in manifest['roles']:
+            if manifest[field]["path"] != name:
+                raise ValueError("figure companion output differs")
+            expected.add(name)
+            if field == "baryon_meson_comparison":
+                expected.add("baryon-meson-comparison.csv")
+    facts = {row["name"]:row for row in manifest["files"]}
+    if (set(facts) != expected or len(facts) != len(manifest["files"])
+            or set(manifest["filesystem_set"]) != expected | {"manifest.json"}):
+        raise ValueError("figure package does not have the exact drawing inventory")
+    run.verify_nested_fileset(manifest_path.parent,manifest["filesystem_set"],"sample figures")
+    for name, fact in facts.items():
+        path = artifact_path(directory,f"{prefix}/{name}")
+        if sha(path) != fact['sha256'] or path.stat().st_size != fact['bytes']:
+            raise ValueError(f"sample figure bytes differ: {name}")
+    return {f"{prefix}/{name}" for name in expected | {"manifest.json"}}
+
+
+def render_sample(directory, revision, prefix, config, roles=None):
+    from pipeline.plot import run
+
+    output = artifact_path(directory,prefix)
+    work = artifact_path(directory,"plot-work")
+    numerical = read_json(directory/"receipts/reduce.json")
+    if not output.exists():
+        args = SimpleNamespace(results=str(directory),
+            result_manifest_sha256=sha(directory/"receipts/reduce.json"),
+            output=output,work_dir=work,role=roles,plot_config=config,
+            expected_manifest_sha256=None)
+        run.render_cold(args)
+    names = figure_artifacts(directory,prefix,numerical["artifacts"],revision,roles,sha(config))
+    return {name:sha(artifact_path(directory,name)) for name in names}
+
+
+def run_plot(directory, definition, revision):
+    return render_sample(directory,revision,"figures",ROOT/"config/plot.json")
+
+
+def run_package(directory, definition, revision):
+    import shutil
+    import tempfile
+    from pipeline.query.publication import publish_directory
+    from pipeline.results import INDEPENDENT_PACKAGE_SCHEMA, IndependentPackageResults
+
+    output = artifact_path(directory,"package")
+    if not output.exists():
+        with tempfile.TemporaryDirectory(prefix=".package-",dir=directory) as temporary:
+            stage = Path(temporary)/"package"
+            stage.mkdir()
+            files = {}
+            for parent in PARENTS["package"]:
+                receipt = read_json(directory/f"receipts/{parent}.json")
+                for name, digest in receipt["artifacts"].items():
+                    source = artifact_path(directory,name)
+                    destination = stage/name
+                    destination.parent.mkdir(parents=True,exist_ok=True)
+                    shutil.copy2(source,destination)
+                    if sha(destination) != digest:
+                        raise ValueError(f"package copy differs from accepted {parent} bytes")
+                    files[name] = {"sha256":digest,"bytes":destination.stat().st_size}
+            figure = read_json(stage/"figures/manifest.json")
+            config = ROOT/"config/plot.json"
+            if sha(config) != figure["plot_config_sha256"]:
+                raise ValueError("accepted figure style bytes differ from the package config")
+            config_name = "presentation/plot.json"
+            (stage/"presentation").mkdir()
+            shutil.copy2(config,stage/config_name)
+            files[config_name] = {"sha256":sha(config),"bytes":config.stat().st_size}
+            manifest = dict(schema=INDEPENDENT_PACKAGE_SCHEMA,state="EXACT_PORTABLE_FILESET",
+                campaign_uuid=definition["campaign_uuid"],definition_sha256=revision["definition_sha256"],
+                upstream_receipts=revision["parents"],files=files,plot_config={"path":config_name})
+            write_new(stage/"manifest.json",canonical(manifest))
+            IndependentPackageResults(stage,sha(stage/"manifest.json")).verify_bytes()
+            publish_directory(stage,output)
+    manifest = read_json(output/"manifest.json")
+    names = {"package/manifest.json", *("package/"+name for name in manifest["files"])}
+    return {name:sha(artifact_path(directory,name)) for name in names}
+
+
 def add_parser(sub):
     sample = sub.add_parser("sample", help="define and inspect an independent sample")
     commands = sample.add_subparsers(dest="sample_command", required=True)
@@ -805,11 +922,18 @@ def add_parser(sub):
     run = commands.add_parser("run", help="run a local stage on the independent sample")
     run.add_argument("--sample", type=Path, required=True)
     run.add_argument("--definition-sha256", help="independent sample definition pin")
-    run.add_argument("--stage", choices=("generate", "analyze", "query", "merge", "reduce"), required=True)
-    run.add_argument("--backend", choices=("local",), default="local")
+    run.add_argument("--stage", choices=STAGES, required=True)
+    run.add_argument("--backend", choices=("local","condor"), default="local")
     run.add_argument("--resume", action="store_true", help="verify and reuse exact local intermediates")
     run.add_argument("--stage-revision", type=Path,
                      help="JSON with a full source commit and the relevant configuration SHA-256 pins")
+    scheduler = run.add_mutually_exclusive_group()
+    scheduler.add_argument("--prepare",action="store_true",help="write an inert Condor generation plan")
+    scheduler.add_argument("--submit",action="store_true",help="submit a pinned generation plan exactly once")
+    scheduler.add_argument("--collect",action="store_true",help="publish completed Condor generation claims")
+    scheduler.add_argument("--worker-source",type=int,help=argparse.SUPPRESS)
+    run.add_argument("--plan-sha256")
+    run.add_argument("--condor-submit-executable",type=Path)
     run.add_argument("--pythia-prefix", type=Path,
                      help="existing PYTHIA 8.317 installation for this local run")
 
@@ -831,7 +955,37 @@ def command(args):
                 runtime = (read_json(directory / "receipts/generate.json").get("runtime")
                            if stages["generate"]["state"] == "valid" else "unknown")
                 value = {"definition_sha256": pin, "generation_runtime": runtime, "stages": stages}
+                reservation = directory/"condor/submission"
+                if reservation.is_dir():
+                    outcome = reservation/"outcome.json"
+                    value["condor_submission"] = (read_json(outcome)["state"] if outcome.is_file()
+                                                  else "UNKNOWN_SUBMISSION")
             elif args.sample_command == "run":
+                scheduler_options = (args.prepare,args.submit,args.collect,args.worker_source is not None)
+                if args.backend == "condor":
+                    from pipeline.generate import independent_condor
+
+                    if args.stage != "generate" or not any(scheduler_options) or args.resume or args.stage_revision:
+                        raise ValueError("Condor generate requires exactly one scheduler action on the frozen sample")
+                    if args.prepare:
+                        value = independent_condor.prepare(directory,definition,pin,args.pythia_prefix)
+                    elif args.submit:
+                        if args.pythia_prefix:
+                            raise ValueError("Condor submit uses the runtime prefix recorded in its prepared plan")
+                        value = independent_condor.submit_once(directory,definition,pin,args.plan_sha256,
+                                                                args.condor_submit_executable)
+                    elif args.worker_source is not None:
+                        value = independent_condor.worker(directory,definition,pin,args.worker_source,args.pythia_prefix)
+                    else:
+                        from pipeline.generate.independent import generate
+
+                        if not (directory/"condor/submission/reservation.json").is_file():
+                            raise ValueError("Condor collect requires the existing submission reservation")
+                        value = generate(directory,definition,pin)
+                    print(json.dumps(value,indent=2,sort_keys=True,allow_nan=False))
+                    return 0
+                if any(scheduler_options) or args.plan_sha256 or args.condor_submit_executable:
+                    raise ValueError("scheduler options require --backend condor")
                 if args.stage == "generate":
                     if args.stage_revision is not None or args.resume:
                         raise ValueError("generation uses its frozen definition and reserved attempts")
@@ -841,7 +995,7 @@ def command(args):
                     if args.pythia_prefix is not None:
                         raise ValueError("--pythia-prefix is only used by the generation stage")
                     work = {"analyze": run_analysis, "query": run_query, "merge": run_merge,
-                            "reduce": run_reduce}[args.stage]
+                            "reduce": run_reduce, "plot": run_plot, "package": run_package}[args.stage]
                     value = run_local_stage(directory, definition, pin, args.stage, work,
                                             resume=args.resume, revision_path=args.stage_revision)
             else:

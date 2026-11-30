@@ -257,6 +257,8 @@ def generate(directory, definition, pin, pythia_prefix=None):
         build_name, tunes, expected_paths, attempts = generation_inventory(directory, definition)
         needs_workers = not all((evidence / "accepted.json").is_file() for _, _, evidence in attempts)
         if needs_workers:
+            if (directory/"condor/submission").exists():
+                raise ValueError("Condor generation is reserved; collect only after all source claims are accepted")
             frozen_inputs(definition)
             try:
                 runtime = generation_runtime(pythia_prefix)

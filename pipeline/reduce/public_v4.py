@@ -447,7 +447,7 @@ def run_independent(directory, definition, revision):
     with tempfile.TemporaryDirectory(prefix='.reduce-',dir=directory) as temporary:
         work = Path(temporary)
         tunes = closure['ordered_tunes']
-        selection = _selection(SimpleNamespace(charm_trigger=411,profile_id='inclusive',
+        selection = _selection(SimpleNamespace(charm_trigger=421,profile_id='inclusive',
             activity_id=None,reference_tune='MONASH' if 'MONASH' in tunes else None),analysis)
         admission = dict(closure,group_exposures={row['name']:row['block_counts'] for row in definition['tunes']})
         run = native_runner.run_diagnostic(index,index_sha,analysis_path,analysis_sha,None,work,

@@ -26,6 +26,8 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 PLOT_CONFIG = ROOT / "config/plot.json"
+INDEPENDENT_NUMERICS = 'hadronization_independent_projection_result_v1'
+NATIVE_NUMERICS = {'hadronization_projection_result_v4', INDEPENDENT_NUMERICS}
 TARGET_CAMPAIGN = ROOT / "data/campaign.json"
 TARGET_CAMPAIGN_SHA256 = "abb02e9317ed18360e518fb02a7aa2976c3e4179665c7f3357e91290a6652cb8"
 DRAWING_SCHEMA = "hadronization_plot_drawing_plan_v10"
@@ -665,10 +667,10 @@ def species_display_order(species):
     return sorted(species, key=lambda pdg: (rank[abs(int(pdg))], int(pdg) < 0))
 
 def checked_tune_ratio_layout(tunes, reference_tune, rows, role,
-                              partial=False):
+                              partial=False, independent=False):
     """Bind lower-pad topology to authenticated tune/reference rows."""
     if (not tunes or len(tunes) != len(set(tunes)) or
-            reference_tune not in tunes):
+            (reference_tune not in tunes and not (independent and reference_tune is None))):
         raise ValueError("plot tune/reference layout differs")
     ratio_capable = role == "multiplicity.composite" or \
         role.startswith(("balancing.", "correlations.", "spectra."))
@@ -676,10 +678,10 @@ def checked_tune_ratio_layout(tunes, reference_tune, rows, role,
     if any(row["reference_tune"] != reference_tune for row in ratio_rows):
         raise ValueError("plot ratio reference identity differs")
     observed = {row["tune"] for row in ratio_rows}
-    expected = set(tunes) - {reference_tune} if ratio_capable else set()
+    expected = set(tunes) - {reference_tune} if ratio_capable and reference_tune else set()
     if observed != expected and not (partial and observed.issubset(expected)):
         raise ValueError("plot tune-ratio coverage differs")
-    if role.startswith("correlations.") and expected and not partial:
+    if role.startswith("correlations.") and expected and not partial and not independent:
         absolute = {(row["trigger_pdg"], row["component"], row["tune"])
                     for row in rows if not row["reference_tune"]}
         comparisons = {(row["trigger_pdg"], row["component"], row["tune"])
@@ -921,7 +923,7 @@ def checked_charm_recipe_binding(scope, config):
 
 def checked_paper_pair_profile(payload, config, profile):
     """Bind every pair figure to one archived inclusive or rectangular profile."""
-    if payload['schema'] != 'hadronization_projection_result_v4':
+    if payload['schema'] not in NATIVE_NUMERICS:
         return ''
     if profile['relative_pt'] != 'NONE':
         raise ValueError('S paper requires a no-diagonal pair profile')
@@ -1411,7 +1413,7 @@ def partial_numerics(value):
         campaign_state = value.campaign_state
     if schema == 'hadronization_projection_result_v3_g9_science':
         return package_state == 'VALIDATED_PARTIAL'
-    if schema == 'hadronization_projection_result_v4':
+    if schema in NATIVE_NUMERICS:
         if package_state != 'VALIDATED_COMPLETE':
             raise ValueError('v4 numerical package state differs')
         return campaign_state == 'PARTIAL_SAMPLE'
@@ -1433,7 +1435,7 @@ def g9_signed_species(curve):
     return curve['associate_pdg']
 
 def tune_display_name(tune):
-    return {'MONASH': 'Monash', 'JUNCTIONS': 'SJ', 'CLOSEPACKING': 'CP'}.get(tune, tune)
+    return {'MONASH': 'Monash', 'JUNCTIONS': 'SJ', 'CLOSEPACKING': 'CP'}.get(tune, tune or '')
 
 
 def generator_display_name(name, version):
@@ -1502,6 +1504,12 @@ def activity_proxy_caption(selection, threshold, eta_window):
 def sample_caption(payload):
     """Read sample facts from the checksum-bound campaign descriptor."""
     campaign_id = payload['request_echo']['sources']['campaign_id']
+    if payload['schema'] == INDEPENDENT_NUMERICS:
+        exposure = {row['tune_id']:row['count'] for row in
+                    payload['request_echo']['sources']['expected_events_by_tune']}
+        entries = [f'{tune_display_name(tune)} {exposure[tune]:,}' for tune in
+                   payload['request_echo']['scope']['ordered_tunes']]
+        return ['Accepted events: '+', '.join(entries)]
     if campaign_id != 'HF_RUN3_V1' and not synthetic_provenance(payload):
         return ['Generator-level sample; selection in numerical provenance']
     if sha_file(TARGET_CAMPAIGN) != TARGET_CAMPAIGN_SHA256:
@@ -1728,7 +1736,7 @@ def review_uncertainty_presentation(page):
 
 def g9_science_caption(science, reference, numerics_schema):
     """Translate S's authenticated G9 selection and normalization into text."""
-    current = numerics_schema == 'hadronization_projection_result_v4'
+    current = numerics_schema in NATIVE_NUMERICS
     legacy = numerics_schema == 'hadronization_projection_result_v3_g9_science'
     if not (current or legacy):
         raise ValueError('S G9 numerical schema differs')
@@ -1790,12 +1798,11 @@ def cold_drawing_inputs(payload, config):
     unarchived category, support boundary, or particle identity.
     """
     resolved = payload["resolved"]
-    if payload['schema'] not in (
-            'hadronization_projection_result_v3_g9_science',
-            'hadronization_projection_result_v4'):
+    if payload['schema'] not in NATIVE_NUMERICS | {'hadronization_projection_result_v3_g9_science'}:
         raise ValueError('S numerical ROOT lacks typed G9 science record')
     partial = partial_numerics(payload)
-    if payload['schema'] == 'hadronization_projection_result_v4':
+    independent = payload['schema'] == INDEPENDENT_NUMERICS
+    if payload['schema'] in NATIVE_NUMERICS:
         checked_charm_recipe_binding(payload['request_echo']['scope'], config)
     g9_science = resolved['g9_science']
     order_records = resolved.get("category_order")
@@ -1854,7 +1861,7 @@ def cold_drawing_inputs(payload, config):
     scope = request["scope"]
     tunes = scope["ordered_tunes"]
     reference_tune = scope["reference_tune"]
-    if reference_tune not in tunes:
+    if reference_tune not in tunes and not (independent and reference_tune is None):
         raise ValueError("numerical reference tune is absent")
     profiles = payload["resolved"]["profiles"]
     # A/S fix the scientific profile in the archived request. Presentation
@@ -1883,8 +1890,7 @@ def cold_drawing_inputs(payload, config):
     activity_id = next(iter(activity_ids))
     activity = request["activity"]
     boundary_activity_id = (activity['semantic_id']
-                            if payload['schema'] ==
-                            'hadronization_projection_result_v4'
+                            if payload['schema'] in NATIVE_NUMERICS
                             else activity_id)
     boundaries = []
     requested_class_ids = [str(item["id"]) for item in classes]
@@ -1972,6 +1978,7 @@ def cold_drawing_inputs(payload, config):
     context = SimpleNamespace(
         cold=True, typed=True, request_id=payload["request_sha256"],
         numerics_schema=payload['schema'],
+        independent=independent,
         tunes=tunes, reference_tune=reference_tune,
         profile_id=selected_profile, profile_definition=profile,
         profile_caption=metadata.get("profile_caption", selected_profile),
@@ -2170,6 +2177,36 @@ def reserve_annotation_headroom(pages):
         for panel in panels:
             if panel in row or (page['role'].startswith('balancing.') and panel['id'].startswith('upper.')):
                 panel['y_range'][1]=required
+
+
+def reserve_correlation_scale_headroom(pages):
+    for page in pages:
+        if not page['role'].startswith('correlations.'):
+            continue
+        for panel in page['panels']:
+            labels = [item for item in panel['annotations'] if item['text'].startswith('All curves #times ')]
+            if not labels:
+                continue
+            box = annotation_box(page,panel,labels)
+            left,right,bottom,top = panel['margins']
+            fraction = (box[1]-bottom)/(1.-bottom-top)
+            if not 0. < fraction < 1.:
+                raise ValueError('scale label exceeds its correlation frame')
+            x_low,x_high = panel['x_range']
+            x_start = x_low+(box[0]-left)/(1.-left-right)*(x_high-x_low)
+            x_stop = x_low+(box[2]-left)/(1.-left-right)*(x_high-x_low)
+            occupied = [point['y']+(point['error'] or 0.) for series in panel['series']
+                        for point in series['points'] if point['state']=='DRAW'
+                        and point['bin_low'] <= x_stop and point['bin_high'] >= x_start]
+            if not occupied:
+                continue
+            peak = max(occupied)
+            low,high = panel['y_range']
+            if peak > low:
+                fraction *= .90
+                required = (low*math.exp(math.log(peak/low)/fraction) if panel['log_y'] else
+                            low+(peak-low)/fraction)
+                panel['y_range'][1] = max(high,required)
 
 
 def panel_label_pixels(page, panel):
@@ -2406,6 +2443,7 @@ def drawing_plan(projection, manifest, config):
     if not isinstance(projection, SimpleNamespace) or not projection.cold:
         raise ValueError("paper layout requires S-admitted cold numerics")
     context = projection
+    independent = getattr(context,'independent',False)
     if context.request_id != manifest["request_id"]:
         raise ValueError("projection/layout request identity differs")
     presentation=manifest["presentation"]
@@ -2508,10 +2546,10 @@ def drawing_plan(projection, manifest, config):
                           trigger_shown_ids)
         correlation_view = config['layout']['correlation_view']
         pair_sign_view = (family == 'correlations' and
-                          correlation_view == 'monash_pair_sign')
+                          correlation_view == 'monash_pair_sign' and reference_tune is not None)
         teaching_view = (family == 'correlations' and
                          correlation_view in ('monash_pair_sign',
-                                              'monash_balance'))
+                                              'monash_balance') and reference_tune is not None)
         if family == 'correlations':
             unfiltered = trigger_shown
             if pair_sign_view:
@@ -2549,7 +2587,7 @@ def drawing_plan(projection, manifest, config):
         triggers=sorted({r['trigger_pdg'] for r in shown if r['trigger_pdg']},key=lambda p:(abs(int(p)),int(p)<0))
         has_tune_ratios=checked_tune_ratio_layout(
             tunes, reference_tune, rows, role,
-            partial=partial_numerics(context))
+            partial=partial_numerics(context),independent=independent)
         if teaching_view:
             has_tune_ratios = False
         recipes=[]; width,height=1100,850
@@ -2586,7 +2624,7 @@ def drawing_plan(projection, manifest, config):
                               .89 if half=='upper' else .32],
                         title=(label(t)+' trigger: '+exact_ratio_title
                                if half=='upper' else ''),
-                        x_title='' if half=='upper' else
+                        x_title='' if half=='upper' and has_tune_ratios else
                             'Multiplicity Percentile Interval (%)',
                         y_title=('#it{Y}_{baryon}/#it{Y}_{meson}'
                                  if half=='upper' else 'TUNE/Monash'),
@@ -2610,11 +2648,12 @@ def drawing_plan(projection, manifest, config):
             if has_tune_ratios:
                 add('lower.ratio',[0.,0.,1.,.26],title='',x_title='Multiplicity #it{N}_{ch}',y_title='TUNE/'+tune_display_name(reference_tune),ratio=True)
             # Nested-pad placement, retaining its physical aspect.
-            add('inset.monash_boundaries',
-                nested_inset_geometry(config['layout']['p1_inset_geometry'],
-                    [0.,.26 if has_tune_ratios else 0.,1.,.98],width,height),
-                title='',x_title='Multiplicity #it{N}_{ch}',
-                y_title='Normalized event counts',inset=True)
+            if reference_tune is not None:
+                add('inset.monash_boundaries',
+                    nested_inset_geometry(config['layout']['p1_inset_geometry'],
+                        [0.,.26 if has_tune_ratios else 0.,1.,.98],width,height),
+                    title='',x_title='Multiplicity #it{N}_{ch}',
+                    y_title='Normalized event counts',inset=True)
         elif family=='correlations':
             sector=role.split('.')[-1]
             title=(('' if pair_sign_view else 'Monash balance' if teaching_view else
@@ -2934,7 +2973,11 @@ def drawing_plan(projection, manifest, config):
                 panel['geometry'][3] *= .79/.90
         pages.append(page)
     mult={p['id']:p for page in pages if page['role']=='multiplicity.composite' for p in page['panels']}
-    if mult:
+    if mult and reference_tune is None:
+        occupied = context.p1_occupied_support
+        if occupied:
+            mult['upper.distribution']['x_range'][1] = max(1., occupied['high'])
+    if mult and reference_tune is not None:
         top=mult['upper.distribution']; inset=mult['inset.monash_boundaries']
         # Use the complete populated reference-tune range for the shared
         # linear paper axis. Other tunes retain their complete 4096-bin
@@ -2997,7 +3040,7 @@ def drawing_plan(projection, manifest, config):
                     'y_high':inset['y_range'][1],
                     'color':'#666666','line_style':2,
                     'label':class_definition})
-    if mult:
+    if mult and reference_tune is not None:
         inset['note']=''
         inset['ticks']=[]
         inset_values=[point['y'] for series in monash_series for point in series['points']
@@ -3013,12 +3056,16 @@ def drawing_plan(projection, manifest, config):
     pages = balancing_species_views(pages, context, config)
     focused = focused_extreme_pages(
         pages, context, config['layout']['axis_padding_fraction'])
-    tune_order = [item['id'] for item in
-                  config['style_identities']['tunes']]
-    pages = tune_separated_activity_pages(pages, tune_order)
-    pages.extend(tune_separated_activity_pages(focused, tune_order))
+    tune_order = [item['id'] for item in config['style_identities']['tunes']
+                  if not independent or item['id'] in tunes]
+    if len(tune_order) == 3:
+        pages = tune_separated_activity_pages(pages, tune_order)
+        pages.extend(tune_separated_activity_pages(focused, tune_order))
+    else:
+        pages.extend(focused)
     activity_lines_without_markers(pages)
-    pages.append(tune_separated_baryon_meson_page(pages, tune_order))
+    if len(tune_order) == 3:
+        pages.append(tune_separated_baryon_meson_page(pages, tune_order))
     maximum=config['layout']['maximum_panels_per_page']
     if maximum < 6:
         paginated=[]
@@ -3053,6 +3100,7 @@ def drawing_plan(projection, manifest, config):
     reserve_spectrum_tune_key(pages)
     move_annotation_blocks_from_panel_labels(pages)
     reserve_annotation_headroom(pages)
+    reserve_correlation_scale_headroom(pages)
     synchronize_paired_y_ranges(pages)
     reserve_panel_label_data_headroom(pages)
     synchronize_complete_comparison_y_ranges(pages)
@@ -3113,8 +3161,7 @@ def g9_drawing_pages(context, rows, config, header, information, labels):
             # occupied bins of a sparse partial sample.
             x_low, x_high = regular_edges[0], regular_edges[-1]
         no_floor_pt = (variable == 'pt' and
-                       context.numerics_schema ==
-                       'hadronization_projection_result_v4')
+                       context.numerics_schema in NATIVE_NUMERICS)
         log_x = variable == 'pt' and not no_floor_pt
         if no_floor_pt:
             if regular_edges[0] != 0. or regular_edges[1] != .5:
@@ -3152,7 +3199,8 @@ def g9_drawing_pages(context, rows, config, header, information, labels):
             'header_bottom':.99, 'width':1100, 'height':1200,
             'panels':[],
         }
-        for ratio in (False, True):
+        has_ratio = not getattr(context,'independent',False) or any(row['reference_tune'] for row in members)
+        for ratio in ((False, True) if has_ratio else (False,)):
             selected = [row for row in members
                         if bool(row['reference_tune']) == ratio]
             units = {row['units'] for row in selected if row['units']}
@@ -3243,10 +3291,10 @@ def g9_drawing_pages(context, rows, config, header, information, labels):
                 'id':'g9.ratio' if ratio else 'g9.absolute',
                 'status':panel_status,
                 'log_y':log_y, 'log_x':log_x,
-                'geometry':[0.,.12,1.,.34] if ratio else [0.,.34,1.,.90],
+                'geometry':[0.,.12,1.,.34] if ratio else [0.,.34 if has_ratio else .12,1.,.90],
                 'x_range':[x_low,x_high], 'y_range':y_range,
                 'title':'',
-                'x_title':x_title if ratio else '',
+                'x_title':x_title if ratio or not has_ratio else '',
                 'y_title':ratio_title if ratio else absolute_title,
                 'note':(note if not valid or ratio else ''),
                 'series':series,
@@ -3256,7 +3304,7 @@ def g9_drawing_pages(context, rows, config, header, information, labels):
                             'y_low':1.,'y_high':1.,'color':'#777777',
                             'line_style':10,'label':''}] if ratio else []),
                 'ticks':[],
-                'margins':[.16,.04,.28,.08] if ratio else [.16,.04,.06,.13],
+                'margins':[.16,.04,.28,.08] if ratio else [.16,.04,.06 if has_ratio else .15,.13],
                 'legend':[.53,.69,.95,.87] if ratio else
                          [.53,.86,.95,.98], 'reuse':None,
             }
@@ -3781,6 +3829,7 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
         "presentation_state": (
             "TEST_ONLY_SYNTHETIC" if synthetic_provenance(payload) else
             "TEST_ONLY_PARTIAL" if payload["campaign_state"] == "PARTIAL_SAMPLE"
+            else "INDEPENDENT_SAMPLE_COMPLETE" if payload["schema"] == INDEPENDENT_NUMERICS
             else "FULL_ACCEPTED_CAMPAIGN"),
         "numerics_root": {
             "logical_name": "numerics.root",
@@ -3812,8 +3861,7 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
                 "pipeline/plot/run.py", "pipeline/plot/render.cpp",
                 "pipeline/reduce/archive.py", "pipeline/reduce/typed_nodes.py",
                 "pipeline/reduce/projection.py") +
-                (("pipeline/reduce/archive_v4.py",) if payload["schema"] ==
-                 "hadronization_projection_result_v4" else ()))},
+                (("pipeline/reduce/archive_v4.py",) if payload["schema"] in NATIVE_NUMERICS else ()))},
         "renderer_build": build,
         "pdf_export": pdf_export,
         "png_export": png_export,
@@ -3825,6 +3873,10 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
         "filesystem_set": sorted([item["name"] for item in files] +
                                  ["manifest.json"]),
     }
+    if payload["schema"] == INDEPENDENT_NUMERICS:
+        result["roles"] = list(dict.fromkeys(page["role"] for page in plan["pages"]))
+        result["resolved_pages"] = [page["filename"] for page in plan["pages"]]
+        result["comparison_exclusions"] = payload["comparison_exclusions"]
     if getattr(args, "role", None):
         result.update(schema=SUBSET_FIGURE_SCHEMA, version="1.0.0",
                       state="VERIFIED_SELECTED_FIGURES", roles=args.role,
@@ -3853,6 +3905,9 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
                      'pipeline/reduce/statistics.hpp',
                      'config/heavy-hadron-classification.json'):
             result['source_sha256'][name] = sha_file(ROOT / name)
+        if payload["schema"] == INDEPENDENT_NUMERICS:
+            name = 'pipeline/reduce/family_product_stream.hpp'
+            result['source_sha256'][name] = sha_file(ROOT / name)
     return result
 
 
@@ -3870,13 +3925,21 @@ def add_trigger_comparison(args, payload, context, adapter, config, plan, *, ver
             path, digest = args.output / binding['path'], binding['sha256']
     if (path is None) != (digest is None):
         raise ValueError('trigger comparison requires a ROOT file and independent SHA-256')
-    if path is None:
-        return
     from pipeline.reduce import trigger_comparison as comparison_api
-    value = comparison_api.read(path, digest)
-    comparison_api.verify(value, payload, args.expected_root_sha256, args.expected_value_sha256,
-                          historical_statistics_sha=getattr(
-                              args, '_companion_statistics_sha256', None))
+    if path is None:
+        if not getattr(args,'_sample_independent',False) or verify:
+            return
+        recipe = sample_comparison_recipes(payload).get('trigger_comparison')
+        if recipe is None:
+            return
+        value = comparison_api.derive(payload,recipe,args.expected_root_sha256,args.expected_value_sha256)
+        path = args._companion_workspace / 'trigger-comparison.root'
+        comparison_api.write(value,path)
+    else:
+        value = comparison_api.read(path, digest)
+        comparison_api.verify(value, payload, args.expected_root_sha256, args.expected_value_sha256,
+                              historical_statistics_sha=getattr(
+                                  args, '_companion_statistics_sha256', None))
     args._comparison, args._comparison_path = value, path
     plan['pages'].append(trigger_comparison_page(value, context, adapter, config))
 
@@ -3902,18 +3965,28 @@ def add_baryon_meson_comparison(args, payload, context, adapter, config, plan,
             path, digest = args.output / binding['path'], binding['sha256']
             manifest_sha = manifest_sha or binding.get('family_manifest_sha256')
     supplied = (path, digest, products, manifest_sha)
-    if any(item is not None for item in supplied) and any(item is None for item in supplied):
+    derive_sample = path is None and getattr(args,'_sample_independent',False) and not verify
+    if not derive_sample and any(item is not None for item in supplied) and any(item is None for item in supplied):
         raise ValueError('baryon/meson comparison requires ROOT, family products, and independent pins')
-    if path is None:
+    if path is None and not derive_sample:
         return
     from pipeline.reduce import baryon_meson_comparison as comparison_api
     derivation_sha = getattr(args, '_companion_derivation_sha256', None)
-    value = comparison_api.read(path, digest, historical_derivation_sha=derivation_sha)
-    comparison_api.verify(value, payload, args.expected_root_sha256,
-                          args.expected_value_sha256, products, manifest_sha,
-                          historical_derivation_sha=derivation_sha,
-                          historical_statistics_sha=getattr(
-                              args, '_companion_statistics_sha256', None))
+    if derive_sample:
+        recipe = sample_comparison_recipes(payload).get('baryon_meson_comparison')
+        if recipe is None:
+            return
+        value = comparison_api.derive(payload,args.expected_root_sha256,args.expected_value_sha256,
+                                      products,manifest_sha,recipe)
+        path = args._companion_workspace / 'baryon-meson-comparison.root'
+        comparison_api.write(value,path)
+    else:
+        value = comparison_api.read(path, digest, historical_derivation_sha=derivation_sha)
+        comparison_api.verify(value, payload, args.expected_root_sha256,
+                              args.expected_value_sha256, products, manifest_sha,
+                              historical_derivation_sha=derivation_sha,
+                              historical_statistics_sha=getattr(
+                                  args, '_companion_statistics_sha256', None))
     if binding is not None:
         expected_csv = comparison_api.csv_bytes(value)
         csv_path = args.output / binding['csv_path']
@@ -3937,9 +4010,11 @@ def baryon_meson_comparison_page(value, context, adapter, config):
         return species_latex_label(pdg, labels[str(pdg)])
     ordered_tunes = [item['id'] for item in config['style_identities']['tunes']
                      if item['id'] in value['tunes']]
-    if ordered_tunes != ['MONASH', 'JUNCTIONS', 'CLOSEPACKING']:
+    independent = getattr(context,'independent',False)
+    if (not ordered_tunes or set(ordered_tunes) != set(value['tunes']) or
+            not independent and ordered_tunes != ['MONASH', 'JUNCTIONS', 'CLOSEPACKING']):
         raise ValueError('baryon/meson comparison tune order differs')
-    offsets = {'MONASH': -.12, 'JUNCTIONS': 0., 'CLOSEPACKING': .12}
+    offsets = {tune:.12*(index-(len(ordered_tunes)-1)/2) for index,tune in enumerate(ordered_tunes)}
     series = []
     for tune in ordered_tunes:
         points = []
@@ -4094,7 +4169,7 @@ def resolve_cold_inputs(args, *, verify=False):
             raise ValueError("use --results or explicit numerical and companion pins")
         saved = saved_results(args)
         requested = getattr(args, "role", None)
-        if requested:
+        if requested and not getattr(saved,'definition',None):
             if len(requested) != len(set(requested)):
                 raise ValueError("duplicate figure role; select each role only once")
             unknown = set(requested) - set(saved.roles())
@@ -4110,16 +4185,31 @@ def resolve_cold_inputs(args, *, verify=False):
             "numerics_root", "expected_root_sha256", "expected_value_sha256")):
         raise ValueError("pass --results published or a numerical ROOT and its two pins")
     if args.plot_config is None:
-        args.plot_config = PLOT_CONFIG
+        if not getattr(args,'_sample_independent',False):
+            args.plot_config = PLOT_CONFIG
 
 
 def saved_results(args):
     sys.path.insert(0, str(ROOT))
     try:
-        from pipeline.results import SavedResults
+        from pipeline.results import open_results
     finally:
         sys.path.pop(0)
-    return SavedResults(args.results, args.result_manifest_sha256)
+    return open_results(args.results, args.result_manifest_sha256)
+
+
+def sample_plot_config(payload):
+    triggers = payload['request_echo']['scope']['ordered_triggers']
+    return ROOT/'config/plot-dplus.json' if triggers[0] == 411 else PLOT_CONFIG
+
+
+def sample_comparison_recipes(payload):
+    request = payload['request_echo']
+    if (request['scope']['ordered_triggers'] != [421,4122,521,5122] or
+            [item['id'] for item in request['profiles']] != ['inclusive']):
+        return {}
+    return {name.replace('-','_'):json_file(ROOT/'config'/f'{name}.json')
+            for name in ('trigger-comparison','baryon-meson-comparison')}
 
 
 def render_cold(args):
@@ -4130,18 +4220,21 @@ def render_cold(args):
     output = args.output.resolve(strict=False)
     if output.exists():
         raise ValueError("no-overwrite cold plot output collision")
+    payload = cold_numerics(args)
+    if args.plot_config is None:
+        args.plot_config = sample_plot_config(payload)
     config, config_sha = checked_plot_config(args.plot_config)
     pdf_export = pdf_export_runtime()
     png_export = png_export_runtime(pdf_export)
-    payload = cold_numerics(args)
     context, adapter = cold_drawing_inputs(payload, config)
-    plan = selected_drawing_plan(args, payload, context, adapter, config)
-    record_expected = drawing_payload(plan)
     output.parent.mkdir(parents=True, exist_ok=True)
     environment, binary, build = build_renderer(args.work_dir)
     stage = Path(tempfile.mkdtemp(prefix="." + output.name + ".cold-stage-",
                                   dir=str(output.parent)))
     try:
+        args._companion_workspace = stage
+        plan = selected_drawing_plan(args, payload, context, adapter, config)
+        record_expected = drawing_payload(plan)
         pages = stage / "pages"
         plan_path = stage / "drawing-plan.tsv"
         record_path = stage / "drawing-record.tsv"
@@ -4534,8 +4627,10 @@ def verify_render_cold(args):
         if manifest.get("schema") == SUBSET_FIGURE_SCHEMA and not args.role:
             args.role = manifest["roles"]
     resolve_cold_inputs(args, verify=True)
-    config, config_sha = checked_plot_config(args.plot_config)
     payload = cold_numerics(args)
+    if args.plot_config is None:
+        args.plot_config = sample_plot_config(payload)
+    config, config_sha = checked_plot_config(args.plot_config)
     context, adapter = cold_drawing_inputs(payload, config)
     plan = selected_drawing_plan(args, payload, context, adapter, config, verify=True)
     environment, binary, build = build_renderer(args.work_dir)

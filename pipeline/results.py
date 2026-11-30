@@ -8,12 +8,13 @@ from pathlib import Path
 import re
 import sys
 
-from pipeline.dataset import ROOT, artifact_path, read_json, sample_path, sha
+from pipeline.dataset import ROOT, artifact_path, read_definition, read_json, sample_path, sha, stage_status
 
 
 PUBLISHED = ROOT / "data/results"
 PUBLISHED_SHA256 = "7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e"
 PACKAGE_SCHEMA = "hadronization_portable_collaboration_package_v2"
+INDEPENDENT_PACKAGE_SCHEMA = "hadronization_independent_results_package_v1"
 TRIGGER_COMPARISON = "balancing.trigger_comparison"
 BARYON_MESON_COMPARISON = "balancing.baryon_meson.all_triggers"
 
@@ -126,6 +127,95 @@ class SavedResults:
         return args
 
 
+class SampleResults(SavedResults):
+    """Read independently admitted numerical products before plotting or packaging."""
+
+    def __init__(self, source, manifest_sha=None):
+        self.directory = sample_path(Path(source))
+        self.definition, pin = read_definition(self.directory)
+        locator = artifact_path(self.directory, 'receipts/reduce.json')
+        if stage_status(self.directory,pin,through='reduce')['reduce']['state'] != 'valid':
+            raise ValueError('sample needs its complete verified reduce stage')
+        self.manifest_sha = sha(locator)
+        if manifest_sha is not None and manifest_sha != self.manifest_sha:
+            raise ValueError('sample reduce receipt SHA-256 differs from the supplied pin')
+        self.artifacts = read_json(locator)['artifacts']
+
+    def file(self, name):
+        path = artifact_path(self.directory,name)
+        if name not in self.artifacts or sha(path) != self.artifacts[name]:
+            raise ValueError(f'sample numerical artifact differs from the reduce receipt: {name}')
+        return path
+
+    def numerical(self):
+        root = self.file('numerical/numerics.root')
+        report = read_json(self.file('numerical/numerical-report.json'))
+        return root,self.artifacts['numerical/numerics.root'],report['value_sha256']
+
+    def verify_bytes(self):
+        for name in self.artifacts:
+            self.file(name)
+        return len(self.artifacts)
+
+    def roles(self, value=None):
+        from pipeline.plot import run
+
+        payload = self.read() if value is None else value
+        config, _ = run.checked_plot_config(run.sample_plot_config(payload))
+        context, adapter = run.cold_drawing_inputs(payload,config)
+        roles = {}
+        for page in run.drawing_plan(context,adapter,config)['pages']:
+            roles.setdefault(page['role'],[]).append(page['filename'])
+        recipes = run.sample_comparison_recipes(payload)
+        if 'trigger_comparison' in recipes:
+            roles[TRIGGER_COMPARISON] = ['supplemental.balancing.trigger_comparison.pdf']
+        if 'baryon_meson_comparison' in recipes:
+            roles[BARYON_MESON_COMPARISON] = ['supplemental.balancing.baryon-meson.all-triggers.pdf']
+        return roles
+
+    def plot_inputs(self, roles, verification=False):
+        root,root_sha,value_sha=self.numerical()
+        args=dict(numerics_root=root,expected_root_sha256=root_sha,expected_value_sha256=value_sha,
+                  _sample_independent=True)
+        if not roles or BARYON_MESON_COMPARISON in roles:
+            name='numerical/family-products/manifest.json'
+            args.update(family_products=self.file(name).parent,family_manifest_sha256=self.artifacts[name])
+        return args
+
+
+class IndependentPackageResults(SavedResults):
+    def __init__(self, source, manifest_sha):
+        self.directory = sample_path(Path(source))
+        self.manifest_sha = manifest_sha
+        locator = artifact_path(self.directory,'manifest.json')
+        if not manifest_sha or sha(locator) != manifest_sha:
+            raise ValueError('portable independent results need their trusted manifest SHA-256')
+        self.manifest = read_json(locator)
+        if (self.manifest['schema'] != INDEPENDENT_PACKAGE_SCHEMA or
+                self.manifest['state'] != 'EXACT_PORTABLE_FILESET'):
+            raise ValueError('independent results package schema differs')
+
+    def numerical(self):
+        root = self.file('numerical/numerics.root')
+        report = read_json(self.file('numerical/numerical-report.json'))
+        root_sha = self.manifest['files']['numerical/numerics.root']['sha256']
+        if (report['numerics_root_sha256'] != root_sha or
+                report['definition_sha256'] != self.manifest['definition_sha256'] or
+                report['campaign_uuid'] != self.manifest['campaign_uuid']):
+            raise ValueError('independent package numerical binding differs')
+        return root,root_sha,report['value_sha256']
+
+
+def open_results(source='published', manifest_sha=None):
+    if source != 'published' and (Path(source)/'definition.json').is_file():
+        return SampleResults(source,manifest_sha)
+    if source != 'published' and manifest_sha:
+        locator = artifact_path(sample_path(Path(source)),'manifest.json')
+        if sha(locator) == manifest_sha and read_json(locator).get('schema') == INDEPENDENT_PACKAGE_SCHEMA:
+            return IndependentPackageResults(source,manifest_sha)
+    return SavedResults(source,manifest_sha)
+
+
 def export_selection(value, roles=(), tunes=(), quantities=(), triggers=(), associates=()):
     """Export saved point keys and their signed, jointly keyed covariance factors."""
     available = {point["key"]["curve"]["role_id"] for point in value["points"]}
@@ -167,6 +257,14 @@ def export_selection(value, roles=(), tunes=(), quantities=(), triggers=(), asso
 def export_family(family, slot, point_valid):
     usable = family["usable_mask"][slot]
     factors = [None] * len(family["block_ids"])
+    if 'signed_factors' in family:
+        return {
+            "tune": family["tune_id"], "source_family_sha256": family["source_family_digest"],
+            "usable": usable, "block_ids": family["block_ids"], "total_events": family["total_events"],
+            "group_events": family["group_events"],
+            "leaves": [row[slot] for row in family["complements"]],
+            "factors": [row[slot] for row in family["signed_factors"]],
+        }
     if point_valid and usable:
         mean = float.fromhex(family["leave_mean"][slot])
         scale = math.sqrt(float.fromhex(family["covariance_prefactor"]))
@@ -180,8 +278,8 @@ def export_family(family, slot, point_valid):
 
 
 def add_source(parser, default="published"):
-    parser.add_argument("--results", default=default, metavar="PACKAGE",
-                        help="published (default) or a portable results package")
+    parser.add_argument("--results", default=default, metavar="SOURCE",
+                        help="published (default), an independent sample, or a portable package")
     parser.add_argument("--result-manifest-sha256",
                         help="trusted manifest pin for a package outside the release checkout")
 
@@ -203,21 +301,28 @@ def add_parser(sub):
 
 def command(args):
     try:
-        saved = SavedResults(args.results, args.result_manifest_sha256)
+        saved = open_results(args.results, args.result_manifest_sha256)
         if args.results_command == "list":
-            points = saved.file("numerical/exports/points.csv")
             counts = {}
-            with points.open(newline="", encoding="utf-8") as stream:
-                for row in csv.DictReader(stream):
-                    key = row["role_id"]
-                    role = counts.setdefault(key, {"points": 0, "tunes": set(), "quantities": set()})
-                    role["points"] += 1
-                    role["tunes"].add(row["tune_id"])
-                    role["quantities"].add(row["quantity"])
+            def append(row):
+                role = counts.setdefault(row["role_id"], {"points": 0, "tunes": set(), "quantities": set()})
+                role["points"] += 1
+                role["tunes"].add(row["tune_id"])
+                role["quantities"].add(row["quantity"])
+            if isinstance(saved, (SampleResults,IndependentPackageResults)):
+                payload = saved.read()
+                for item in payload["points"]:
+                    append(item["key"]["curve"])
+                roles = saved.roles(payload) if isinstance(saved,SampleResults) else saved.roles()
+            else:
+                with saved.file("numerical/exports/points.csv").open(newline="",encoding="utf-8") as stream:
+                    for row in csv.DictReader(stream):
+                        append(row)
+                roles = saved.roles()
             value = {"numerical_roles": {
                 key: {field: sorted(item) if isinstance(item, set) else item
                       for field, item in role.items()} for key, role in counts.items()},
-                "figure_roles": saved.roles()}
+                "figure_roles": roles}
         elif args.results_command == "verify":
             value = {"manifest_sha256": saved.manifest_sha,
                      "verified_files": saved.verify_bytes()}

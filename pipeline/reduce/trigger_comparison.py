@@ -10,6 +10,7 @@ from . import archive_v4, projection as p
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 SCHEMA = 'hadronization_trigger_comparison_v1'
+INDEPENDENT_SCHEMA = 'hadronization_independent_trigger_comparison_v1'
 RECIPE = ROOT_DIR / 'config/trigger-comparison.json'
 OBJECT_NAME = 'trigger-comparison.root'
 AVAILABLE = {'AVAILABLE', 'AVAILABLE_ZERO_DISPERSION'}
@@ -65,7 +66,8 @@ DenominatorSeries Parent(const std::vector<std::vector<double>>& b,
   for (const auto& row:b) d.blocks.push_back(row[column]);
   return d;
 }
-JackknifeResult Estimate(const std::vector<std::vector<double>>& b) {
+JackknifeResult Estimate(const std::vector<std::vector<double>>& b,
+                         const std::vector<double>& exposure) {
   // Columns: meson net count, meson triggers, baryon net count, baryon triggers.
   return PooledDeleteOne(b,[](const auto& x)->FunctionValue {
     if (x[0]==0. || x[1]==0. || x[3]==0.)
@@ -73,7 +75,13 @@ JackknifeResult Estimate(const std::vector<std::vector<double>>& b) {
     return {true,{(x[2]/x[3])/(x[0]/x[1])},{}};
   }, {Parent(b,0,true,"denominator_net_count"),
       Parent(b,3,true,"numerator_trigger_count"),
-      Parent(b,1,false,"denominator_trigger_count")});
+      Parent(b,1,false,"denominator_trigger_count")}, {}, {}, true, exposure);
+}
+std::vector<double> Factors(const JackknifeResult& result, const std::vector<double>& exposure) {
+  if (result.standardError.empty()) return {};
+  std::vector<double> leaves;
+  for (const auto& row : result.complements) leaves.push_back(row.at(0));
+  return ExposureAwareFactors(result.center.at(0), leaves, exposure);
 }
 }
 '''):
@@ -81,7 +89,7 @@ JackknifeResult Estimate(const std::vector<std::vector<double>>& b) {
     return ROOT
 
 
-def estimate(blocks):
+def estimate(blocks, exposure=None):
     if len(blocks) != 10 or any(len(row) != 4 or any(
             not math.isfinite(x) or x != int(x) or abs(x) >= 2**53
             for x in row) for row in blocks):
@@ -93,16 +101,26 @@ def estimate(blocks):
         for value in row:
             values.push_back(value)
         matrix.push_back(values)
-    result = root.HadronizationTriggerComparison.Estimate(matrix)
+    groups = root.std.vector('double')()
+    for count in exposure or []:
+        groups.push_back(count)
+    result = root.HadronizationTriggerComparison.Estimate(matrix, groups)
     def scalar(values):
         return float(values[0]).hex() if len(values) else None
-    return dict(center=scalar(result.center), error=scalar(result.standardError),
+    value = dict(center=scalar(result.center), error=scalar(result.standardError),
                 variance=scalar(result.diagonalVariance),
                 value_status=str(result.valueStatus),
                 uncertainty_status=str(result.uncertaintyStatus),
                 reasons=list(map(str, result.reasons)),
                 leaves=[scalar(row) for row in result.complements],
                 leave_mean=scalar(result.leaveMean))
+    if exposure is not None:
+        factors = list(root.HadronizationTriggerComparison.Factors(result, groups))
+        if not value['leaves']:
+            value['leaves'] = [None]*10
+        value['group_events'] = exposure
+        value['signed_factors'] = [float(x).hex() for x in factors] if factors else [None]*10
+    return value
 
 
 def _parent_blocks(point, tune):
@@ -128,9 +146,10 @@ def _parent_blocks(point, tune):
 def derive(payload, recipe, root_sha, value_sha):
     """Use an already verified numerical payload; never read query rows."""
     checked_recipe(recipe)
-    if payload['schema'] != 'hadronization_projection_result_v4':
+    if payload['schema'] not in p.NATIVE_RESULT_SCHEMAS:
         raise ValueError('trigger comparison requires numerical v4 primitives')
     request = payload['request_echo']
+    independent = payload['schema'] == p.RESULT_SCHEMA_INDEPENDENT
     classes = [c for c in request['classes'] if c['id'] == recipe['class_id']]
     if len(classes) != 1 or classes[0]['kind'] != 'INTEGRATED':
         raise ValueError('trigger comparison class is not integrated')
@@ -170,7 +189,7 @@ def derive(payload, recipe, root_sha, value_sha):
                        (b['events'], b['event_moments_sha256']) for a, b in zip(nr, dr)):
                     raise ValueError('trigger comparison parent block populations differ')
                 blocks = [d+n for d, n in zip(db, nb)]
-                result = estimate(blocks)
+                result = estimate(blocks, [row['events'] for row in nr] if independent else None)
                 identity = dict(sector=sector['id'], tune=tune, slot=slot,
                     numerator_trigger=sector['numerator_trigger'],
                     denominator_trigger=sector['denominator_trigger'],
@@ -187,16 +206,19 @@ def derive(payload, recipe, root_sha, value_sha):
                 value = None
             elif a['tune'] != b['tune']:
                 value = 0.
+            elif independent:
+                value = math.fsum(float.fromhex(x)*float.fromhex(y)
+                    for x,y in zip(a['signed_factors'],b['signed_factors']))
             else:
                 am, bm = (float.fromhex(q['leave_mean']) for q in (a, b))
                 value = .9*math.fsum((float.fromhex(x)-am)*(float.fromhex(y)-bm)
                                      for x, y in zip(a['leaves'], b['leaves']))
             row.append(None if value is None else value.hex())
         covariance.append(row)
-    return dict(schema=SCHEMA, parent_root_sha256=root_sha,
+    return dict(schema=INDEPENDENT_SCHEMA if independent else SCHEMA, parent_root_sha256=root_sha,
         parent_value_sha256=value_sha, parent_request_sha256=payload['request_sha256'],
         recipe=recipe, recipe_sha256=p.digest(recipe), tunes=tunes,
-        estimator=p.ESTIMATOR, K=10, units='dimensionless',
+        estimator=p.INDEPENDENT_ESTIMATOR if independent else p.ESTIMATOR, K=10, units='dimensionless',
         statistics_header_sha256=p.file_digest(ROOT_DIR/'pipeline/reduce/statistics.hpp'),
         campaign_state=payload['campaign_state'], species_labels=labels,
         points=points, covariance=covariance)
@@ -217,7 +239,8 @@ def _rows(value):
             leaves.append(dict(point=q['index'], block=block, present=leaf is not None,
                 usable=usable, leaf=0. if leaf is None else float.fromhex(leaf),
                 mean_present=mean is not None, mean=0. if mean is None else float.fromhex(mean),
-                factor=(math.sqrt(.9)*(float.fromhex(leaf)-float.fromhex(mean))
+                factor=((float.fromhex(q['signed_factors'][block-1]) if 'signed_factors' in q
+                         else math.sqrt(.9)*(float.fromhex(leaf)-float.fromhex(mean)))
                         if usable else 0.)))
     return rows, leaves
 
@@ -279,7 +302,7 @@ def read(path, expected_sha):
                 'payload', 'value_sha256', 'points', 'deletions', 'covariance', 'covariance_valid'}:
             raise ValueError('trigger comparison ROOT object set differs')
         value = json.loads(str(root.Get('payload').GetString()))
-        if value.get('schema') != SCHEMA or p.digest(value) != str(root.Get('value_sha256').GetString()):
+        if value.get('schema') not in (SCHEMA, INDEPENDENT_SCHEMA) or p.digest(value) != str(root.Get('value_sha256').GetString()):
             raise ValueError('trigger comparison value identity differs')
         checked_recipe(value['recipe'])
         for name, fields, rows in zip(('points', 'deletions'), (FIELDS, LEAF_FIELDS), _rows(value)):

@@ -1,5 +1,6 @@
 """Portable fine-species and derived saved-state-family ROOT products."""
 from array import array
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -360,81 +361,54 @@ def _verify_all_heavy_stream(output, manifest):
 
     destination = {member:group['destination_pdg'] for group in manifest['groups']
                    for member in group['members']}
-    grouped = {}
-    fine, metadata = opened('paper-fine.root', independent)
-    try:
-        if (metadata.get('product') != 'PAPER_FINE_PAIR_PRIMITIVES' or
-                metadata.get('trigger_selection') != manifest['trigger_selection'] or
-                metadata.get('signed_species') != manifest['signed_fine_species']):
+    with ExitStack() as files:
+        fine, fine_metadata = opened('paper-fine.root', independent)
+        files.callback(fine.Close)
+        family, family_metadata = opened('families.root',
+                                         {key:manifest[key] for key in common_keys})
+        files.callback(family.Close)
+        shared, shared_metadata = opened('shared.root', independent)
+        files.callback(shared.Close)
+        if (fine_metadata.get('product') != 'PAPER_FINE_PAIR_PRIMITIVES' or
+                fine_metadata.get('trigger_selection') != manifest['trigger_selection'] or
+                fine_metadata.get('signed_species') != manifest['signed_fine_species']):
             raise ValueError('paper fine primitive product differs')
-        tree = fine.Get('pair_primitives')
-        if not tree or tree.GetEntries() != manifest['files']['paper-fine.root']['rows']:
-            raise ValueError('paper fine primitive row count differs')
-        previous = None
-        for row in tree:
-            key = (str(row.profile_id),str(row.tune_id),int(row.block),
-                int(row.activity_bin),int(row.trigger_pdg),
-                int(row.associate_pdg),int(row.sign),int(row.dphi_bin))
-            if previous is not None and key <= previous:
-                raise ValueError('duplicate or unordered fine primitive natural key')
-            previous = key
-            if key[5] not in manifest['signed_fine_species']:
-                raise ValueError('fine primitive species differs')
-            target = destination.get(key[5])
-            if target is not None:
-                family_key = key[:5] + (target,) + key[6:]
-                cell = grouped.setdefault(family_key,[0.0,0.0])
-                cell[0] += float(row.count); cell[1] += float(row.sumw2)
-    finally:
-        fine.Close()
-
-    family, metadata = opened('families.root',
-                              {key:manifest[key] for key in common_keys})
-    try:
-        if (metadata.get('product') != 'DERIVED_SAVED_STATE_FAMILIES' or
-                metadata.get('destinations') !=
+        if (family_metadata.get('product') != 'DERIVED_SAVED_STATE_FAMILIES' or
+                family_metadata.get('destinations') !=
                 [group['destination_pdg'] for group in manifest['groups']]):
             raise ValueError('derived family product identity differs')
-        tree = family.Get('pair_primitives')
-        if not tree or tree.GetEntries() != manifest['files']['families.root']['rows']:
-            raise ValueError('family primitive row count differs')
-        previous = None
-        for row in tree:
-            key = (str(row.profile_id),str(row.tune_id),int(row.block),
-                int(row.activity_bin),int(row.trigger_pdg),
-                int(row.associate_pdg),int(row.sign),int(row.dphi_bin))
-            if previous is not None and key <= previous:
-                raise ValueError('duplicate or unordered family primitive natural key')
-            previous = key
-            if grouped.pop(key,None) != [float(row.count),float(row.sumw2)]:
-                raise ValueError('family product additive conservation differs')
-        if grouped:
-            raise ValueError('family product additive conservation differs')
-    finally:
-        family.Close()
-
-    shared, metadata = opened('shared.root', independent)
-    try:
-        if metadata.get('product') != 'SHARED_ACTIVITY_AND_TRIGGER_PRIMITIVES':
+        if shared_metadata.get('product') != 'SHARED_ACTIVITY_AND_TRIGGER_PRIMITIVES':
             raise ValueError('shared denominator product differs')
-        for name, fields, expected in (
-            ('activity_primitives',('tune_id','block','activity_bin'),
-             manifest['files']['shared.root']['activity_rows']),
-            ('trigger_primitives',('profile_id','tune_id','block',
-                                   'activity_bin','trigger_pdg'),
-             manifest['files']['shared.root']['trigger_rows'])):
-            tree = shared.Get(name)
-            if not tree or tree.GetEntries() != expected:
-                raise ValueError('shared denominator product differs')
-            previous = None
-            for row in tree:
-                key = tuple(str(getattr(row,field)) if field.endswith('_id')
-                            else int(getattr(row,field)) for field in fields)
-                if previous is not None and key <= previous:
-                    raise ValueError('duplicate shared primitive natural key')
-                previous = key
-    finally:
-        shared.Close()
+
+        def tree(file, tree_name, fields, expected):
+            target = file.Get(tree_name)
+            if (not target or target.GetEntries() != expected or
+                    {branch.GetName() for branch in target.GetListOfBranches()} != set(fields)):
+                raise ValueError('family product typed branch or row domain differs: ' + tree_name)
+            return target
+
+        if not hasattr(ROOT, 'HadronizationFamilyProductStream'):
+            header = Path(__file__).with_name('family_product_stream.hpp')
+            if not ROOT.gInterpreter.Declare(header.read_text(encoding='ascii')):
+                raise RuntimeError('cannot compile the family product verifier')
+        verifier = ROOT.HadronizationFamilyProductStream
+        pair_fields = ('profile_id', 'tune_id') + PAIR_FIELDS
+        fine_tree = tree(fine, 'pair_primitives', pair_fields,
+                         manifest['files']['paper-fine.root']['rows'])
+        family_tree = tree(family, 'pair_primitives', pair_fields,
+                           manifest['files']['families.root']['rows'])
+        shared_facts = manifest['files']['shared.root']
+        activity = tree(shared, 'activity_primitives', ('tune_id',) + ACTIVITY_FIELDS,
+                        shared_facts['activity_rows'])
+        triggers = tree(shared, 'trigger_primitives', ('profile_id', 'tune_id') + TRIGGER_FIELDS,
+                        shared_facts['trigger_rows'])
+        try:
+            verifier.CheckPairs(fine_tree,family_tree,manifest['signed_fine_species'],
+                                list(destination),list(destination.values()))
+            verifier.CheckShared(activity,False)
+            verifier.CheckShared(triggers,True)
+        except Exception as error:
+            raise ValueError(str(error)) from error
     return manifest
 
 

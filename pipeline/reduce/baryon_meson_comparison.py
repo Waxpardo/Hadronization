@@ -15,6 +15,7 @@ from . import archive_v4, family_products, projection as p
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 SCHEMA = "hadronization_baryon_meson_comparison_v1"
+INDEPENDENT_SCHEMA = "hadronization_independent_baryon_meson_comparison_v1"
 RECIPE = ROOT_DIR / "config/baryon-meson-comparison.json"
 CLASSIFICATION = ROOT_DIR / "config/heavy-hadron-classification.json"
 OBJECT_NAME = "baryon-meson-comparison.root"
@@ -110,6 +111,10 @@ def read_parent_binding(path, expected_root_sha, expected_value_sha):
         if not metadata_object or not bindings or bindings.GetEntries() != 1:
             raise ValueError("baryon/meson parent binding objects differ")
         metadata = json.loads(str(metadata_object.GetString()))
+        if metadata.get('payload_schema') == p.RESULT_SCHEMA_INDEPENDENT:
+            from . import archive_v4
+
+            return archive_v4.read(path,expected_root_sha,expected_value_sha)
         if (metadata.get("schema") != "hadronization_self_contained_typed_root_v4" or
                 metadata.get("payload_schema") != "hadronization_projection_result_v4" or
                 metadata.get("value_sha256") != expected_value_sha):
@@ -257,17 +262,26 @@ DenominatorSeries Parent(const std::vector<std::vector<double>>& b,unsigned colu
   DenominatorSeries d; d.id=id; d.exact=true; d.algebraicallySurvives=true;
   for(const auto& row:b) d.blocks.push_back(row[column]); return d;
 }
-JackknifeResult Yields(const std::vector<std::vector<double>>& b) {
+JackknifeResult Yields(const std::vector<std::vector<double>>& b,
+                       const std::vector<double>& exposure) {
   return PooledDeleteOne(b,[](const auto& x)->FunctionValue {
     if(x[2]==0.) return {false,{},"POOLED_DENOMINATOR_ZERO"};
     return {true,{x[0]/x[2],x[1]/x[2],(x[1]-x[0])/x[2]}, {}};
-  },{Parent(b,2,"trigger_count")});
+  },{Parent(b,2,"trigger_count")}, {}, {}, true, exposure);
 }
-JackknifeResult Ratio(const std::vector<std::vector<double>>& b) {
+JackknifeResult Ratio(const std::vector<std::vector<double>>& b,
+                      const std::vector<double>& exposure) {
   return PooledDeleteOne(b,[](const auto& x)->FunctionValue {
     if(x[1]==0.) return {false,{},"POOLED_DENOMINATOR_ZERO"};
     return {true,{x[0]/x[1]}, {}};
-  },{Parent(b,1,"meson_net_count")});
+  },{Parent(b,1,"meson_net_count")}, {}, {}, true, exposure);
+}
+std::vector<double> Factors(const JackknifeResult& result, const std::vector<double>& exposure,
+                            std::size_t slot) {
+  if (result.standardError.empty()) return {};
+  std::vector<double> leaves;
+  for (const auto& row : result.complements) leaves.push_back(row.at(slot));
+  return ExposureAwareFactors(result.center.at(slot), leaves, exposure);
 }
 }
 '''):
@@ -294,7 +308,7 @@ def _result(result, slots):
             for i, name in enumerate(slots)}
 
 
-def estimate(blocks):
+def estimate(blocks, exposure=None):
     if (len(blocks) != 10 or any(len(row) != 3 or any(
             not math.isfinite(x) or x != int(x) or abs(x) >= 2**53
             for x in row) for row in blocks)):
@@ -306,13 +320,27 @@ def estimate(blocks):
         for value in row:
             values.push_back(value)
         matrix.push_back(values)
-    result = _result(root.HadronizationBaryonMeson.Yields(matrix),
-                     ("Y_B", "Y_M", "D"))
-    result.update(_result(root.HadronizationBaryonMeson.Ratio(matrix), ("R_BM",)))
+    groups = root.std.vector("double")()
+    for count in exposure or []:
+        groups.push_back(count)
+    native_api = root.HadronizationBaryonMeson
+    result = {}
+    for estimate_result, names in ((native_api.Yields(matrix,groups), ("Y_B","Y_M","D")),
+                                   (native_api.Ratio(matrix,groups), ("R_BM",))):
+        values = _result(estimate_result,names)
+        if exposure is not None:
+            for slot, name in enumerate(names):
+                point = values[name]
+                factors = list(native_api.Factors(estimate_result,groups,slot))
+                if not point["leaves"]:
+                    point["leaves"] = [None]*10
+                point["group_events"] = exposure
+                point["signed_factors"] = [float(x).hex() for x in factors] if factors else [None]*10
+        result.update(values)
     return result
 
 
-def _extract(products, manifest, recipe, catalog, domains):
+def _extract(products, manifest, recipe, catalog, domains, expected_tunes=None):
     root = _native()
     triggers = root.std.vector("int")()
     for trigger in recipe["ordered_trigger_pdgs"]:
@@ -333,8 +361,13 @@ def _extract(products, manifest, recipe, catalog, domains):
     tunes = sorted({key[0] for key in denominators}, key=lambda x:
                    ("MONASH", "JUNCTIONS", "CLOSEPACKING").index(x)
                    if x in ("MONASH", "JUNCTIONS", "CLOSEPACKING") else 99)
-    if tunes != ["MONASH", "JUNCTIONS", "CLOSEPACKING"]:
-        raise ValueError("baryon/meson comparison tune domain differs")
+    if expected_tunes is None:
+        if tunes != ["MONASH", "JUNCTIONS", "CLOSEPACKING"]:
+            raise ValueError("baryon/meson comparison tune domain differs")
+    else:
+        if set(tunes) - set(expected_tunes) or any(key[0] not in expected_tunes for key in pairs):
+            raise ValueError("baryon/meson primitive contains a foreign tune")
+        tunes = expected_tunes
     block_rows = []
     grouped = {}
     for tune in tunes:
@@ -359,11 +392,15 @@ def _extract(products, manifest, recipe, catalog, domains):
     return tunes, grouped, block_rows
 
 
-def derive(parent, root_sha, value_sha, products, manifest_sha, recipe):
+def derive(parent, root_sha, value_sha, products, manifest_sha, recipe, *, verified_products=None):
     """Derive the compact comparison from verified public numerical products."""
     checked_recipe(recipe)
     products = Path(products).absolute()
-    manifest = family_products.verify_products(products, manifest_sha)
+    manifest = (family_products.verify_products(products, manifest_sha)
+                if verified_products is None else verified_products)
+    independent = parent['schema'] == p.RESULT_SCHEMA_INDEPENDENT
+    request = parent['request_echo'] if independent else None
+    exposures = p.request_exposures(request) if independent else {}
     if (manifest["schema"] != family_products.ALL_HEAVY_SCHEMA or
             manifest["block_count"] != 10 or recipe["profile_id"] not in manifest["profiles"] or
             manifest["source_sha256"] != parent["artifact_binding"][
@@ -373,12 +410,13 @@ def derive(parent, root_sha, value_sha, products, manifest_sha, recipe):
         raise ValueError("family products do not bind to the numerical result")
     catalog_meta, catalog = _catalog(manifest)
     _, domains, members, classification, classification_sha = membership(manifest, recipe)
-    tunes, grouped, block_rows = _extract(products, manifest, recipe, catalog, domains)
+    tunes, grouped, block_rows = _extract(products, manifest, recipe, catalog, domains,
+        request['scope']['ordered_tunes'] if independent else None)
     points = []
     for tune in tunes:
         for trigger in recipe["ordered_trigger_pdgs"]:
             blocks, by_kind = grouped[tune, trigger]
-            estimates = estimate(blocks)
+            estimates = estimate(blocks,exposures.get(tune))
             totals = dict(trigger_count=math.fsum(row[2] for row in blocks),
                 baryon_os=math.fsum(by_kind["baryon"]["os"]),
                 baryon_ss=math.fsum(by_kind["baryon"]["ss"]),
@@ -400,13 +438,16 @@ def derive(parent, root_sha, value_sha, products, manifest_sha, recipe):
                 token = None
             elif a["tune"] != b["tune"]:
                 token = 0.0.hex()
+            elif independent:
+                token = math.fsum(float.fromhex(x)*float.fromhex(y)
+                    for x,y in zip(a["signed_factors"],b["signed_factors"])).hex()
             else:
                 am, bm = float.fromhex(a["leave_mean"]), float.fromhex(b["leave_mean"])
                 token = (.9 * math.fsum((float.fromhex(x)-am)*(float.fromhex(y)-bm)
                                         for x, y in zip(a["leaves"], b["leaves"]))).hex()
             row.append(token)
         covariance.append(row)
-    return dict(schema=SCHEMA, parent_root_sha256=root_sha,
+    return dict(schema=INDEPENDENT_SCHEMA if independent else SCHEMA, parent_root_sha256=root_sha,
         parent_value_sha256=value_sha, parent_science_content_sha256=parent["science_content_sha256"],
         family_manifest_sha256=manifest_sha, family_manifest_content_sha256=manifest["manifest_content_sha256"],
         family_product_sha256={name: fact["sha256"] for name, fact in manifest["files"].items()},
@@ -417,7 +458,7 @@ def derive(parent, root_sha, value_sha, products, manifest_sha, recipe):
         classification_source_audit_sha256=classification["source_audit_sha256"],
         recipe=recipe, recipe_sha256=p.digest(recipe), tunes=tunes,
         derivation_source_sha256=SOURCE_SHA256,
-        estimator=p.ESTIMATOR, K=10, units="dimensionless",
+        estimator=p.INDEPENDENT_ESTIMATOR if independent else p.ESTIMATOR, K=10, units="dimensionless",
         statistics_header_sha256=p.file_digest(ROOT_DIR / "pipeline/reduce/statistics.hpp"),
         campaign_state=parent["campaign_state"], membership=members,
         block_primitives=block_rows, points=points, covariance=covariance)
@@ -439,7 +480,8 @@ def _rows(value):
                 present=leaf is not None, usable=usable,
                 leaf=0. if leaf is None else float.fromhex(leaf),
                 mean_present=mean is not None, mean=0. if mean is None else float.fromhex(mean),
-                factor=(math.sqrt(.9)*(float.fromhex(leaf)-float.fromhex(mean))
+                factor=((float.fromhex(point["signed_factors"][block-1]) if "signed_factors" in point
+                         else math.sqrt(.9)*(float.fromhex(leaf)-float.fromhex(mean)))
                         if usable else 0.)))
     return point_rows, deletion_rows
 
@@ -529,7 +571,7 @@ def read(path, expected_sha, *, historical_derivation_sha=None):
         if any(key.GetCycle() != 1 for key in keys) or {key.GetName() for key in keys} != expected_objects:
             raise ValueError("baryon/meson comparison ROOT object set differs")
         value = json.loads(str(root.Get("payload").GetString()))
-        if (value.get("schema") != SCHEMA or
+        if (value.get("schema") not in (SCHEMA, INDEPENDENT_SCHEMA) or
                 value.get("derivation_source_sha256") != derivation_sha or
                 p.digest(value) != str(root.Get("value_sha256").GetString())):
             raise ValueError("baryon/meson comparison value identity differs")

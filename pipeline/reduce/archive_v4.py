@@ -93,6 +93,8 @@ def _fields(value):
     fields['support_diagnostics']['closure_population_scope']='s'
     fields['diagnostic_origin']['population_scope']='s'
     fields['diagnostic_closure']['population_scope']='s'
+    if value['schema'] == p.RESULT_SCHEMA_INDEPENDENT:
+        fields['covariance_factors'].update(total_events='u',group_events='u')
     return fields
 
 
@@ -236,14 +238,17 @@ def _rows(value,name):
                                 'usable_mask'][slot]
                             if value['schema']==p.RESULT_SCHEMA_INDEPENDENT:
                                 signed_factor=_num(family['signed_factors'][block-1][slot])
+                                exposure=dict(total_events=family['total_events'],
+                                              group_events=family['group_events'][block-1])
                             else:
                                 signed_factor=math.sqrt(.9)*(_num(leaf)-_num(mean)) if valid else 0.
+                                exposure={}
                             yield dict(group_id=group['id'],slot=slot,
                                 tune=family['tune_id'],source_family_sha256=
                                 family['source_family_digest'],block=block,
                                 finite=finite,valid=valid,leaf=_num(leaf),
                                 leave_mean=_num(mean),
-                                centered_factor=signed_factor)
+                                centered_factor=signed_factor,**exposure)
     elif name=='class_boundaries':
         for item in value['resolved']['class_boundaries']:
             yield dict(tune=item['tune_id'],activity=item['activity_id'],
