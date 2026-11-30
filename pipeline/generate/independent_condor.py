@@ -19,6 +19,21 @@ SCHEMA = "hadronization_independent_condor_plan_v1"
 SCHEMA_V2 = "hadronization_independent_condor_plan_v2"
 PLAN = "condor/plan"
 SUBMISSION = "condor/submission"
+NATIVE_LOG = "condor/logs/scheduler.log"
+HOLD_FIELDS = ("HoldReasonCode", "HoldReasonSubCode", "HoldReason")
+EFFECTIVE_FIELDS = ("Args", "Arguments", "JobUniverse", "ShouldTransferFiles", "UserLog",
+                    "JobMaxRetries", "OnExitHold", "OnExitRemove", "PeriodicHold", "PeriodicRelease",
+                    "Requirements", "SingularityImage")
+ON_EXIT_HOLD = "(ExitBySignal == True) || (ExitCode != 0)"
+PERIODIC_HOLD = (
+    "((JobStatus == 1) && (NumJobStarts > 0)) || "
+    "((JobStatus == 2) && (JobCurrentStartDate > 0) && "
+    "((time() - JobCurrentStartDate) >= MaxRuntime))"
+)
+EVENT_HEADER = re.compile(rb"^(\d{3}) \((\d+)\.(\d+)\.(\d+)\)", re.MULTILINE)
+EVENT_END = re.compile(rb"^\.\.\.\r?\n", re.MULTILINE)
+INFO_EVENTS = {8, 28}
+
 
 
 def condor_policy(definition):
@@ -28,45 +43,57 @@ def condor_policy(definition):
     return policy
 
 
+def _worker_arguments(directory, pin, pythia_prefix, v2):
+    entry = submit.condor_path(dataset.ROOT / "hadronization", "entry")
+    sample = submit.condor_path(directory, "sample")
+    arguments = (f"{entry} sample run --sample {sample} --stage generate"
+                 f" --definition-sha256 {pin} --backend condor --worker-source $(Process)")
+    if v2:
+        arguments += " --worker-cluster $(Cluster)"
+    if pythia_prefix is not None:
+        arguments += f" --pythia-prefix {submit.condor_path(pythia_prefix, 'PYTHIA prefix')}"
+    return arguments
+
+
+def v2_submit_policy(policy):
+    category = dataset.condor_job_category(policy["max_runtime_seconds"])
+    return (
+        "should_transfer_files = NO\n"
+        "request_cpus = 1\n"
+        f"request_memory = {policy['request_memory_mib']}\n"
+        f"request_disk = {policy['request_disk_kib']}\n"
+        f'+UseOS = "{policy["os_family"]}"\n'
+        f'+JobCategory = "{category}"\n'
+        "getenv = False\n"
+        f"+MaxRuntime = {policy['max_runtime_seconds']}\n"
+        f"+MaxWallTime = {policy['max_runtime_seconds']}\n"
+        "hold = True\n"
+        f"on_exit_hold = {ON_EXIT_HOLD}\n"
+        f"periodic_hold = {PERIODIC_HOLD}\n"
+        'periodic_hold_reason = "Independent generation evicted or over whole-job wall limit"\n'
+        "max_retries = 0\n"
+    )
+
+
 def _description(directory, definition, pin, python, pythia_prefix):
-    paths = {key:submit.condor_path(value,key) for key,value in {
-        "python":python, "entry":dataset.ROOT/"hadronization", "sample":directory,
-        "logs":directory/"condor/logs",
+    paths = {key: submit.condor_path(value, key) for key, value in {
+        "python": python, "sample": directory, "logs": directory / "condor/logs",
     }.items()}
-    extra = (f" --pythia-prefix {submit.condor_path(pythia_prefix,'PYTHIA prefix')}"
-             if pythia_prefix is not None else "")
     policy = condor_policy(definition)
-    limits = f"+MaxRuntime = {dataset.generation_policy(definition)['wall_seconds']}\n"
-    if policy is not None:
-        extra = " --worker-cluster $(Cluster)" + extra
-        category = dataset.condor_job_category(policy["max_runtime_seconds"])
-        limits = (
-            f"request_memory = {policy['request_memory_mib']}\n"
-            f"request_disk = {policy['request_disk_kib']}\n"
-            f"+UseOS = \"{policy['os_family']}\"\n"
-            f'+JobCategory = "{category}"\n'
-            "getenv = False\n"
-            f"+MaxRuntime = {policy['max_runtime_seconds']}\n"
-            f"+MaxWallTime = {policy['max_runtime_seconds']}\n"
-            "hold = True\n"
-            "on_exit_hold = (ExitBySignal == True) || (ExitCode != 0)\n"
-            "periodic_hold = "
-            "((JobStatus == 1) && (NumJobStarts > 0)) || "
-            "((JobStatus == 2) && (JobCurrentStartDate > 0) && "
-            "((time() - JobCurrentStartDate) >= MaxRuntime))\n"
-            'periodic_hold_reason = "Independent generation evicted or over whole-job wall limit"\n'
-        )
+    limits = v2_submit_policy(policy) if policy is not None else (
+        "should_transfer_files = NO\n"
+        "request_cpus = 1\n"
+        f"+MaxRuntime = {dataset.generation_policy(definition)['wall_seconds']}\n"
+        "max_retries = 0\n"
+    )
+    arguments = _worker_arguments(directory, pin, pythia_prefix, policy is not None)
     return (
         "universe = vanilla\n"
         f"executable = {paths['python']}\n"
-        f"arguments = {paths['entry']} sample run --sample {paths['sample']} --stage generate"
-        f" --definition-sha256 {pin} --backend condor --worker-source $(Process){extra}\n"
+        f"arguments = {arguments}\n"
         f"initialdir = {paths['sample']}\n"
-        "should_transfer_files = NO\n"
-        "request_cpus = 1\n"
         + limits
-        + "max_retries = 0\n"
-        f"log = {paths['logs']}/scheduler.log\n"
+        + f"log = {paths['logs']}/scheduler.log\n"
         f"output = {paths['logs']}/$(Cluster).$(Process).out\n"
         f"error = {paths['logs']}/$(Cluster).$(Process).err\n"
         f"queue {len(definition['sources'])}\n"
@@ -197,6 +224,11 @@ def worker(directory, definition, pin, source_id, pythia_prefix, cluster=None):
             raise ValueError("Condor worker cluster differs from the acknowledged submission")
         identity = release_identity(definition, pin, reservation["plan_sha256"], cluster, source_id)
         released = verified_release(directory, identity)
+        reservation = dataset.read_json(released / "reservation.json")
+        if reservation["native_boundary"]["log"] != NATIVE_LOG:
+            raise ValueError("release boundary has the wrong native log locator")
+        if native_progress(directory, reservation, waiting=True) is not None:
+            raise ValueError("the scheduler already recorded a terminal event for this worker")
         try:
             submit.atomic_json(released / "started.json", identity, exclusive=True)
         except FileExistsError as error:
@@ -257,6 +289,7 @@ def verified_release(directory, identity, *, completed=False):
     if completed:
         outcome = dataset.read_json(path / "outcome.json")
         if (outcome["identity"] != identity or outcome["state"] != "RELEASED"
+                or outcome.get("reservation_sha256") != dataset.sha(path / "reservation.json")
                 or dataset.read_json(path / "started.json") != identity
                 or set(outcome["logs"]) != {"stdout.log", "stderr.log"}
                 or any(digest != dataset.sha(path / name) for name, digest in outcome["logs"].items())):
@@ -264,28 +297,101 @@ def verified_release(directory, identity, *, completed=False):
     return path
 
 
-def native_success(directory, identity):
-    path = dataset.artifact_path(directory, "condor/logs/scheduler.log")
-    native_id = (identity["cluster_id"], identity["process_id"], 0)
-    events = []
-    for block in re.split(r"^\.\.\.\s*\n", path.read_text(), flags=re.MULTILINE)[:-1]:
-        event = re.match(r"(\d{3}) \((\d+)\.(\d+)\.(\d+)\)", block)
-        if event and tuple(map(int, event.groups()[1:])) == native_id:
-            events.append((int(event[1]), block))
-    starts = [index for index, (code, _) in enumerate(events) if code == 1]
-    ends = [index for index, (code, _) in enumerate(events) if code == 5]
-    if (len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]
-            or any(code in (2, 4, 7, 9) for code, _ in events)
-            or any(code == 12 for code, _ in events[starts[0]:])
-            or not re.search(r"^\s*\(1\) Normal termination \(return value 0\)\s*$",
-                             events[ends[0]][1], flags=re.MULTILINE)):
-        raise ValueError(f"no unambiguous single-start native success for {native_id[0]}.{native_id[1]}")
-    return events[ends[0]][1]
+def native_records(data):
+    events = {}
+    start = 0
+    for end in EVENT_END.finditer(data):
+        record = data[start:end.start()]
+        header = EVENT_HEADER.match(record)
+        if header is None or EVENT_HEADER.search(record, header.end()):
+            raise ValueError("malformed complete native Condor log record")
+        code, cluster, process, subproc = (int(value) for value in header.groups())
+        events.setdefault((cluster, process, subproc), []).append((code, record))
+        start = end.end()
+    return events, data[start:]
+
+
+def submitted_on_hold(ad):
+    subcode = ad.get("HoldReasonSubCode", 0)
+    reason = ad.get("HoldReason")
+    return (type(ad.get("HoldReasonCode")) is int and ad["HoldReasonCode"] == 15
+            and type(subcode) is int and subcode == 0
+            and isinstance(reason, str) and bool(reason.strip()))
+
+
+def initial_history(events, ad):
+    history = [(code, record) for code, record in events if code not in INFO_EVENTS]
+    codes = [code for code, _ in history]
+    if not submitted_on_hold(ad) or codes not in ([0], [0, 12]):
+        raise ValueError("native log does not show the original deliberate submit hold")
+    if len(codes) == 2:
+        reason = re.findall(rb"^[ \t]*Code (\d+) Subcode (\d+)[ \t]*\r?$",
+                            history[1][1], flags=re.MULTILINE)
+        if reason != [(b"15", b"0")]:
+            raise ValueError("native log hold conflicts with SubmittedOnHold")
+
+
+def capture_boundary(directory, log_name, cluster, process, unreleased_ads):
+    data = dataset.artifact_path(directory, log_name).read_bytes()
+    events, pending = native_records(data)
+    if pending:
+        raise ValueError("native log ends with an incomplete record before release")
+    for ad in unreleased_ads:
+        job = (cluster, ad["ProcId"], 0)
+        initial_history(events.get(job, []), ad)
+    return {"log": log_name, "bytes": len(data), "sha256": submit.digest_bytes(data),
+            "job": [cluster, process, 0]}
+
+
+def native_progress(directory, reservation, *, waiting=False):
+    boundary = reservation["native_boundary"]
+    identity = reservation["identity"]
+    job = (identity["cluster_id"], identity["process_id"], 0)
+    if boundary.get("job") != list(job):
+        raise ValueError("native release boundary has a different job identity")
+    size = dataset.checked_int(boundary.get("bytes"), 1, (1 << 63) - 1, "native prefix size")
+    data = dataset.artifact_path(directory, boundary["log"]).read_bytes()
+    prefix = data[:size]
+    if len(prefix) != size or submit.digest_bytes(prefix) != boundary.get("sha256"):
+        raise ValueError("native release prefix was truncated or changed")
+    initial, incomplete_prefix = native_records(prefix)
+    if incomplete_prefix:
+        raise ValueError("native release prefix does not end at a complete record")
+    ads = [ad for ad in reservation["held_ads"] if
+           (ad.get("ClusterId"), ad.get("ProcId")) == job[:2]]
+    if len(ads) != 1 or ads[0].get("JobStatus") != 5 or ads[0].get("NumJobStarts") != 0:
+        raise ValueError("release boundary lacks an exact held and unstarted ad")
+    initial_history(initial.get(job, []), ads[0])
+    following, pending = native_records(data[size:])
+    events = [(code, record) for code, record in following.get(job, [])
+              if code not in INFO_EVENTS | {3, 6, 10, 11, 22, 23}]
+    codes = [code for code, _ in events]
+    if codes not in ([], [13], [1], [13, 1], [1, 5], [13, 1, 5]):
+        raise ValueError(f"unacceptable native lifecycle after release: {codes}")
+    if pending:
+        header = EVENT_HEADER.match(pending)
+        if header is None or tuple(int(value) for value in header.groups()[1:]) == job:
+            if waiting:
+                return None
+            raise ValueError("native log ends with an incomplete target record")
+    if codes and codes[-1] == 5:
+        terminal = events[-1][1]
+        exits = re.findall(rb"^[ \t]*\(1\) Normal termination \(return value (-?\d+)\)[ \t]*\r?$",
+                           terminal, flags=re.MULTILINE)
+        if exits != [b"0"] or re.search(rb"Abnormal termination|[Ss]ignal \d+", terminal):
+            raise ValueError("native job failed or has ambiguous termination")
+        return terminal.decode("utf-8")
+    if waiting:
+        return None
+    raise ValueError("no unambiguous single-start native success")
 
 
 def verify_completed_source(directory, definition, identity):
-    verified_release(directory, identity, completed=True)
-    terminal_event = native_success(directory, identity)
+    path = verified_release(directory, identity, completed=True)
+    reservation = dataset.read_json(path / "reservation.json")
+    if reservation["native_boundary"]["log"] != NATIVE_LOG:
+        raise ValueError("release boundary has the wrong native log locator")
+    terminal_event = native_progress(directory, reservation)
     source = identity["source"]
     tune = next(tune for tune in definition["tunes"] if tune["name"] == source["tune"])
     claim = independent.verify_source_claim(directory, definition, identity["definition_sha256"], source, tune)
@@ -299,9 +405,9 @@ def scheduler_command(name):
     return str(Path(command).resolve(strict=True))
 
 
-def held_jobs(directory, plan, policy, cluster, process):
+def held_jobs(directory, plan, policy, cluster, process, pin):
     fields = ("ClusterId", "ProcId", "JobStatus", "NumJobStarts", "RequestCpus",
-              "RequestMemory", "RequestDisk", "UseOS", "JobCategory", "MaxRuntime", "MaxWallTime", "Iwd", "Cmd")
+              "RequestMemory", "RequestDisk", "UseOS", "JobCategory", "MaxRuntime", "MaxWallTime", "Iwd", "Cmd") + HOLD_FIELDS + EFFECTIVE_FIELDS
     argv = [scheduler_command("condor_q"), "-constraint", f"ClusterId == {cluster}",
             "-json", "-attributes", ",".join(fields)]
     output = subprocess.run(argv, cwd=directory, capture_output=True, text=True, timeout=30, check=True)
@@ -316,15 +422,27 @@ def held_jobs(directory, plan, policy, cluster, process):
                 "UseOS": policy["os_family"], "MaxRuntime": policy["max_runtime_seconds"],
                 "JobCategory": dataset.condor_job_category(policy["max_runtime_seconds"]),
                 "MaxWallTime": policy["max_runtime_seconds"],
-                "Iwd": str(directory), "Cmd": plan["python"]}
+                "Iwd": str(directory), "Cmd": plan["python"], "JobUniverse": 5,
+                "ShouldTransferFiles": "NO", "UserLog": str(directory / NATIVE_LOG),
+                "JobMaxRetries": 0}
+    arguments = _worker_arguments(directory, pin, plan["pythia_prefix"], True)
+
     for index in range(plan["source_count"]):
         ad = ads.get(index)
         if index < process:
             if ad is not None and ad["JobStatus"] != 4:
                 raise ValueError("an earlier Condor process is still active")
-        elif ad is None or any(type(ad.get(key)) is not type(value) or ad[key] != value
-                               for key, value in expected.items()):
-            raise ValueError("remaining Condor processes must be held, unstarted, and match the admitted ads")
+        else:
+            if ad is None or any(type(ad.get(key)) is not type(value) or ad[key] != value
+                                 for key, value in expected.items()):
+                raise ValueError("remaining Condor processes must match the admitted ads")
+            tokens = arguments.replace("$(Cluster)", str(cluster)).replace("$(Process)", str(index)).split()
+            observed = [ad[key] for key in ("Args", "Arguments") if key in ad]
+            if not observed or any(not isinstance(value, str) or value.split() != tokens
+                                   for value in observed):
+                raise ValueError("remaining Condor process arguments differ from the pinned plan")
+            if not submitted_on_hold(ad):
+                raise ValueError("remaining Condor processes require original SubmittedOnHold evidence")
     return [ads[index] for index in sorted(ads)]
 
 
@@ -345,14 +463,18 @@ def release_next(directory, definition, pin, plan_sha):
         if process:
             previous = release_identity(definition, pin, plan_sha, cluster, process - 1)
             predecessor = verify_completed_source(directory, definition, previous)
-        ads = held_jobs(directory, plan, policy, cluster, process)
+        ads = held_jobs(directory, plan, policy, cluster, process, pin)
+        boundary = capture_boundary(directory, NATIVE_LOG, cluster, process,
+                                    [ad for ad in ads if ad["ProcId"] >= process])
         identity = release_identity(definition, pin, plan_sha, cluster, process)
         path = release_path(directory, process)
         argv = [scheduler_command("condor_release"), f"{cluster}.{process}"]
         path.mkdir(parents=True)
         submit.atomic_json(path / "reservation.json",
-                           {"identity": identity, "argv": argv, "held_ads": ads, "predecessor": predecessor},
+                           {"identity": identity, "argv": argv, "held_ads": ads, "predecessor": predecessor,
+                            "native_boundary": boundary},
                            exclusive=True)
+        reservation_sha = dataset.sha(path / "reservation.json")
         state, detail = "UNKNOWN_RELEASE", None
         try:
             with (path / "stdout.log").open("xb") as stdout, (path / "stderr.log").open("xb") as stderr:
@@ -364,6 +486,7 @@ def release_next(directory, definition, pin, plan_sha):
         except (OSError, subprocess.SubprocessError) as error:
             detail = str(error)
         outcome = {"identity": identity, "state": state, "detail": detail,
+                   "reservation_sha256": reservation_sha,
                    "logs": {name: dataset.sha(path / name) for name in ("stdout.log", "stderr.log")
                             if (path / name).is_file()}}
         submit.atomic_json(path / "outcome.json", outcome, exclusive=True)

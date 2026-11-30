@@ -178,10 +178,12 @@ The [CLI reference](cli-reference.md#hadronization-sample) lists policy fields.
 ```
 
 Preparation is inert. Submission places every v2 process on hold.
-Invoke `--release-next` once per source. After each release, observe the
-specific scheduler process and wait for its successful exit before invoking
-the command again. Collection requires success and validated outputs from
-every source. Inspect the retained records after a failure, unexpected hold
+Invoke `--release-next` once per source. It checks the original
+`SubmittedOnHold` ads and records the complete native log prefix before
+dispatch. Observe the specific job after release. Advancing or collecting
+requires a continuous log with one successful execution, the matching
+release and start records, and a validated output claim. A new hold
+after release blocks progression, including before execution begins. Inspect the retained records after a failure, unexpected hold
 or ambiguous scheduler acknowledgement. A started worker reserves its
 identity durably, so eviction or rematch cannot start a second producer.
 

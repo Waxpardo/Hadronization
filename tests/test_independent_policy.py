@@ -239,19 +239,48 @@ class GenerationPolicy(unittest.TestCase):
             submit_result = condor.submit_once(*argv, fake_submit)
             self.assertEqual(submit_result["cluster_id"], 826)
             log = self.sample / "condor/logs/scheduler.log"
+            def event(code, process=0, subproc=0, detail=""):
+                return f"{code:03d} (826.{process:03d}.{subproc:03d}) fixture\n{detail}...\n"
+
+            initial = "".join(event(0, proc) + (
+                event(12, proc, detail="    Code 15 Subcode 0\n") if proc != 1 else "")
+                for proc in range(3))
+            log.write_text(initial)
             rows = [
                 {"ClusterId": 826, "ProcId": proc, "JobStatus": 5, "NumJobStarts": 0,
+                 "HoldReasonCode": 15, "HoldReasonSubCode": 0,
+                 "HoldReason": "submitted on hold at user's request",
                  "RequestCpus": 1, "RequestMemory": 1024, "RequestDisk": 262144,
-                 "UseOS": "el9", "JobCategory": "express", "MaxRuntime": 200, "MaxWallTime": 200, "Iwd": str(self.sample), "Cmd": manifest["python"]}
+                 "UseOS": "el9", "JobCategory": "express", "MaxRuntime": 200, "MaxWallTime": 200,
+                 "Iwd": str(self.sample), "Cmd": manifest["python"], "JobUniverse": 5,
+                 "ShouldTransferFiles": "NO", "UserLog": str(log), "JobMaxRetries": 0,
+                 "Args": condor._worker_arguments(self.sample, pin, None, True).replace(
+                     "$(Process)", str(proc)).replace("$(Cluster)", "826")}
                 for proc in range(3)
             ]
-            rows[1]["RequestDisk"] = 256
+            del rows[1]["HoldReasonSubCode"]  # SubmittedOnHold need not have a subcode.
+            for field, value in (("RequestDisk", 256), ("JobMaxRetries", 1), ("Args", "changed"),
+                                 ("HoldReasonCode", 1), ("HoldReasonCode", 3), ("HoldReasonCode", 16),
+                                 ("HoldReasonCode", None), ("HoldReasonSubCode", 1), ("HoldReason", None)):
+                with self.subTest(field=field, value=value):
+                    edited = [rows[0], dict(rows[1], **{field: value}), rows[2]]
+                    if value is None:
+                        del edited[1][field]
+                    queue.write_bytes(dataset.canonical(edited))
+                    with self.assertRaises(ValueError):
+                        condor.release_next(*argv)
+                    self.assertFalse(calls.exists())
+                    self.assertFalse(condor.release_path(self.sample, 0).exists())
             queue.write_bytes(dataset.canonical(rows))
-            with self.assertRaisesRegex(ValueError, "match the admitted ads"):
-                condor.release_next(*argv)
-            self.assertFalse(calls.exists())
-            rows[1]["RequestDisk"] = 262144
-            queue.write_bytes(dataset.canonical(rows))
+            for invalid in ("", initial + event(13, 2), initial + event(
+                    12, 1, detail="    Code 3 Subcode 0\n"), initial + "001 (826.002.000) partial"):
+                with self.subTest(pre_release=invalid[-55:]):
+                    log.write_text(invalid)
+                    with self.assertRaises(ValueError):
+                        condor.release_next(*argv)
+                    self.assertFalse(calls.exists())
+                    self.assertFalse(condor.release_path(self.sample, 0).exists())
+            log.write_text(initial)
             with self.assertRaises(FileNotFoundError):
                 condor.worker(self.sample, definition, pin, 0, None, 826)
             compile.assert_not_called()
@@ -259,6 +288,14 @@ class GenerationPolicy(unittest.TestCase):
             for process in range(3):
                 outcome = condor.release_next(*argv)
                 self.assertEqual(outcome["identity"]["process_id"], process)
+                if process == 0:
+                    prefix = log.read_text()
+                    with log.open("a") as stream:
+                        stream.write(event(13) + event(12))
+                    with self.assertRaisesRegex(ValueError, "lifecycle"):
+                        condor.worker(self.sample, definition, pin, process, None, 826)
+                    compile.assert_not_called()
+                    log.write_text(prefix)
                 claim = condor.worker(self.sample, definition, pin, process, None, 826)
                 self.assertEqual(claim["identity"]["seed"], definition["sources"][process]["seed"])
                 with self.assertRaisesRegex(ValueError, "already started"):
@@ -268,22 +305,42 @@ class GenerationPolicy(unittest.TestCase):
                 attempt = independent.attempt_directory(self.sample, source, tune)
                 self.assertEqual((attempt / "producer.log").read_text().strip(), "19")
                 self.assertEqual((attempt / "validator.log").read_text().strip(), "19")
-                event = f"826.{process:03d}.000"
-                with log.open("a") as stream:
-                    stream.write(f"012 ({event}) initial hold\n...\n001 ({event}) execute\n...\n")
-                with self.assertRaisesRegex(ValueError, "native success"):
-                    condor.collect(*argv)
-                if process < 2:
-                    with self.assertRaisesRegex(ValueError, "native success"):
-                        condor.release_next(*argv)
-                    content = log.read_text()
-                    with log.open("a") as stream:
-                        stream.write(f"004 ({event}) evicted\n...\n")
-                    with self.assertRaisesRegex(ValueError, "native success"):
-                        condor.release_next(*argv)
-                    log.write_text(content)
-                with log.open("a") as stream:
-                    stream.write(f"005 ({event}) done\n    (1) Normal termination (return value 0)\n...\n")
+                prefix = log.read_text()
+                normal = event(5, process, detail="    (1) Normal termination (return value 0)\n")
+                release = event(13, process)
+                execute = event(1, process)
+                if process == 0:
+                    failure_histories = {
+                        "hold after release before start": prefix + release + event(12, process)
+                        + release + execute + normal,
+                        "bare execute/terminate": execute + normal,
+                        "wrong subprocess": prefix + release + event(1, process, 1)
+                        + event(5, process, 1, detail="    (1) Normal termination (return value 0)\n"),
+                        "rewritten prefix": prefix.replace("fixture", "changed", 1) + release + execute + normal,
+                        "truncated prefix": prefix[:-6],
+                        "incomplete target": prefix + release + execute + normal + f"012 (826.{process:03d}.000) partial",
+                        "eviction": prefix + release + execute + event(4, process) + normal,
+                        "nonzero": prefix + release + execute + normal.replace("value 0", "value 1"),
+                        "signal": prefix + release + execute + event(5, process, detail="    (0) Abnormal termination (signal 9)\n"),
+                        "duplicate start": prefix + release + execute + execute + normal,
+                        "duplicate release": prefix + release + release + execute + normal,
+                        "duplicate exit": prefix + release + execute + normal + normal,
+                        "execute error": prefix + release + event(2, process),
+                        "removed": prefix + release + event(9, process),
+                        "shadow failure": prefix + release + event(7, process),
+                    }
+                    for label, rejected in failure_histories.items():
+                        with self.subTest(history=label):
+                            log.write_text(rejected)
+                            with self.assertRaises(ValueError):
+                                condor.collect(*argv)
+                            with self.assertRaises(ValueError):
+                                condor.release_next(*argv)
+                            self.assertEqual(calls.read_text().splitlines(), ["826.0"])
+                            self.assertFalse(condor.release_path(self.sample, 1).exists())
+                            self.assertFalse((self.sample / "receipts/generate.json").exists())
+                log.write_text(prefix + (release if process != 1 else "") + execute + event(3, process)
+                               + event(6, process, 1) + normal)
                 rows.pop(0)
                 queue.write_bytes(dataset.canonical(rows))
             with self.assertRaisesRegex(ValueError, "pinned plan"):
