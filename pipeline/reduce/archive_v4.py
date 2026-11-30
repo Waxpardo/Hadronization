@@ -93,7 +93,7 @@ def _fields(value):
     fields['support_diagnostics']['closure_population_scope']='s'
     fields['diagnostic_origin']['population_scope']='s'
     fields['diagnostic_closure']['population_scope']='s'
-    if value['schema'] == p.RESULT_SCHEMA_INDEPENDENT:
+    if value.get('schema') == p.RESULT_SCHEMA_INDEPENDENT:
         fields['covariance_factors'].update(total_events='u',group_events='u')
     return fields
 

@@ -742,12 +742,15 @@ def correlation_display_scale(role, identity, config):
         identity['trigger_pdg'], 1.))
 
 
-def add_correlation_scale_labels(pages):
+def add_correlation_scale_labels(pages, *, require_drawn=False):
     """Label each scaled panel before annotation clearance is resolved."""
     for page in pages:
         if not page['role'].startswith('correlations.'):
             continue
         for panel in page['panels']:
+            if require_drawn and not any(point['state'] == 'DRAW' for series in panel['series']
+                                         for point in series['points']):
+                continue
             factors = {s.get('display_y_scale', 1.) for s in panel['series']}
             if not factors or factors == {1.}:
                 continue
@@ -1509,7 +1512,9 @@ def sample_caption(payload):
                     payload['request_echo']['sources']['expected_events_by_tune']}
         entries = [f'{tune_display_name(tune)} {exposure[tune]:,}' for tune in
                    payload['request_echo']['scope']['ordered_tunes']]
-        return ['Accepted events: '+', '.join(entries)]
+        incomplete = [tune_display_name(tune) for tune,count in exposure.items() if count < 10]
+        suffix = ' (SE withheld for '+', '.join(incomplete)+')' if incomplete else ''
+        return ['Accepted events: '+', '.join(entries)+suffix]
     if campaign_id != 'HF_RUN3_V1' and not synthetic_provenance(payload):
         return ['Generator-level sample; selection in numerical provenance']
     if sha_file(TARGET_CAMPAIGN) != TARGET_CAMPAIGN_SHA256:
@@ -2650,7 +2655,13 @@ def drawing_plan(projection, manifest, config):
             if has_tune_ratios:
                 add('lower.ratio',[0.,0.,1.,.26],title='',x_title='Multiplicity #it{N}_{ch}',y_title='TUNE/'+tune_display_name(reference_tune),ratio=True)
             # Nested-pad placement, retaining its physical aspect.
-            if reference_tune is not None:
+            reference_classes = [item for activity in presentation['activity_boundaries']
+                                 if activity['tune'] == reference_tune and activity['activity_id'] == context.activity_id
+                                 for item in activity['classes'] if not item['empty'] and item['id'] in order]
+            occupied = getattr(context,'p1_occupied_support',None)
+            inset_available = (reference_tune is not None and (not independent or (
+                len(reference_classes) == 11 and occupied and occupied['high'] > occupied['positive_low'])))
+            if inset_available:
                 add('inset.monash_boundaries',
                     nested_inset_geometry(config['layout']['p1_inset_geometry'],
                         [0.,.26 if has_tune_ratios else 0.,1.,.98],width,height),
@@ -2850,7 +2861,7 @@ def drawing_plan(projection, manifest, config):
                     raise ValueError("S numerical ROOT lacks authenticated P1 occupied support")
                 if (occupied is not None and
                         occupied['high'] <= occupied['positive_low'] and
-                        not partial_numerics(context)):
+                        not partial_numerics(context) and not independent):
                     raise ValueError('complete numerical P1 positive support absent')
                 xr=(checked_p1_occupied_support(occupied, series)[0]
                     if occupied is not None else [0.,1.])
@@ -2866,8 +2877,14 @@ def drawing_plan(projection, manifest, config):
                     # Extend farther for a future sample with rarer occupied
                     # bins instead of clipping its authenticated support.
                     # Leave the 10^-8 tick/label clear of the ratio-pad seam.
-                    yr[0]=min(yr[0],3e-9)
+                    if not independent:
+                        yr[0]=min(yr[0],3e-9)
                     yr[1]=max(yr[1],1.)
+                    if independent:
+                        peak=max(q['y']+(q['error'] or 0.) for q in visible)
+                        # Keep the scientific caption and tune key clear in
+                        # samples whose occupied support has tall single bins.
+                        yr[1]=max(yr[1],yr[0]*math.exp(math.log(peak/yr[0])/.53))
                     # The exact errors also remain in ROOT/drawing record.
             if (family=='correlations' and options.get('x_title')) or (family=='kinematics' and role.endswith('.phi')):
                 ticks=[{'x':value,'label':label} for value,label in
@@ -2928,7 +2945,7 @@ def drawing_plan(projection, manifest, config):
                 if pair_sign_view and name.endswith('.subtraction'):
                     legend=[.20,.63,.70,.76]
             if name=='upper.distribution':
-                margins=[.16,.045,.0,.12]
+                margins=[.16,.045,.14 if independent and not has_tune_ratios else .0,.12]
                 legend=[.76,.750,.95,.870]
             if name=='lower.ratio': margins=[.16,.045,.34,.0]
             if valid:
@@ -2979,7 +2996,12 @@ def drawing_plan(projection, manifest, config):
         occupied = context.p1_occupied_support
         if occupied:
             mult['upper.distribution']['x_range'][1] = max(1., occupied['high'])
-    if mult and reference_tune is not None:
+    if mult and 'inset.monash_boundaries' not in mult:
+        lower=mult.get('lower.ratio')
+        if lower:
+            lower['x_range']=mult['upper.distribution']['x_range'][:]
+            lower['guides'][0].update(x_low=lower['x_range'][0],x_high=lower['x_range'][1])
+    if mult and 'inset.monash_boundaries' in mult:
         top=mult['upper.distribution']; inset=mult['inset.monash_boundaries']
         # Use the complete populated reference-tune range for the shared
         # linear paper axis. Other tunes retain their complete 4096-bin
@@ -3042,7 +3064,7 @@ def drawing_plan(projection, manifest, config):
                     'y_high':inset['y_range'][1],
                     'color':'#666666','line_style':2,
                     'label':class_definition})
-    if mult and reference_tune is not None:
+    if mult and 'inset.monash_boundaries' in mult:
         inset['note']=''
         inset['ticks']=[]
         inset_values=[point['y'] for series in monash_series for point in series['points']
@@ -3097,7 +3119,7 @@ def drawing_plan(projection, manifest, config):
     if getattr(context, 'cold', False):
         apply_cold_page_style(pages,context)
         add_publication_captions(pages,context)
-    add_correlation_scale_labels(pages)
+    add_correlation_scale_labels(pages,require_drawn=independent)
     apply_tune_ratio_scale(pages, config)
     reserve_spectrum_tune_key(pages)
     move_annotation_blocks_from_panel_labels(pages)

@@ -123,6 +123,7 @@ class LeanTreeContract(unittest.TestCase):
              "pipeline/reduce/native_engine.cpp", "pipeline/reduce/native_runner.py",
              "pipeline/reduce/native_v4.py", "pipeline/reduce/native_v4_result.py",
              "pipeline/reduce/family.py", "pipeline/reduce/family_products.py",
+             "pipeline/reduce/family_product_stream.hpp",
              "pipeline/reduce/projection.py", "pipeline/reduce/public_v4.py",
              "pipeline/reduce/statistics.hpp", "pipeline/reduce/typed_nodes.py",
              "pipeline/reduce/trigger_comparison.py",
