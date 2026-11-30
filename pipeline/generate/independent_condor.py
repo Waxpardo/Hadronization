@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from time import monotonic, sleep
 
 from pipeline import dataset
 from pipeline.generate import independent, submit
@@ -20,10 +21,17 @@ SCHEMA_V2 = "hadronization_independent_condor_plan_v2"
 PLAN = "condor/plan"
 SUBMISSION = "condor/submission"
 NATIVE_LOG = "condor/logs/scheduler.log"
-HOLD_FIELDS = ("HoldReasonCode", "HoldReasonSubCode", "HoldReason")
-EFFECTIVE_FIELDS = ("Args", "Arguments", "JobUniverse", "ShouldTransferFiles", "UserLog",
-                    "JobMaxRetries", "OnExitHold", "OnExitRemove", "PeriodicHold", "PeriodicRelease",
-                    "Requirements", "SingularityImage")
+AD_APPROVAL = "condor/effective-ad-approval.json"
+AD_APPROVAL_SCHEMA = "hadronization_condor_effective_ad_approval_v1"
+EFFECTIVE_AD_FIELDS = frozenset({
+    "ClusterId", "ProcId", "JobStatus", "NumJobStarts", "HoldReasonCode", "HoldReasonSubCode",
+    "HoldReason", "Cmd", "Args", "Arguments", "Iwd", "Out", "Err", "UserLog",
+    "RequestCpus", "RequestMemory", "RequestDisk", "UseOS", "SingularityImage", "Requirements",
+    "JobCategory", "MaxRuntime", "MaxWallTime", "JobUniverse", "ShouldTransferFiles",
+    "TransferExecutable", "Env", "Environment", "JobMaxRetries", "OnExitHold", "OnExitRemove",
+    "PeriodicHold", "PeriodicHoldReason", "PeriodicHoldSubCode", "PeriodicRelease", "PeriodicRemove",
+})
+START_LOG_WAIT_SECONDS = 5
 ON_EXIT_HOLD = "(ExitBySignal == True) || (ExitCode != 0)"
 PERIODIC_HOLD = (
     "((JobStatus == 1) && (NumJobStarts > 0)) || "
@@ -33,6 +41,8 @@ PERIODIC_HOLD = (
 EVENT_HEADER = re.compile(rb"^(\d{3}) \((\d+)\.(\d+)\.(\d+)\)", re.MULTILINE)
 EVENT_END = re.compile(rb"^\.\.\.\r?\n", re.MULTILINE)
 INFO_EVENTS = {8, 28}
+POST_RELEASE_INFO = INFO_EVENTS | {3, 6, 10, 11, 22, 23}
+LIFECYCLES = {(), (13,), (1,), (13, 1), (1, 5), (13, 1, 5)}
 
 
 
@@ -223,14 +233,10 @@ def worker(directory, definition, pin, source_id, pythia_prefix, cluster=None):
         if cluster != submitted["cluster_id"]:
             raise ValueError("Condor worker cluster differs from the acknowledged submission")
         identity = release_identity(definition, pin, reservation["plan_sha256"], cluster, source_id)
-        released = verified_release(directory, identity)
-        reservation = dataset.read_json(released / "reservation.json")
-        if reservation["native_boundary"]["log"] != NATIVE_LOG:
-            raise ValueError("release boundary has the wrong native log locator")
-        if native_progress(directory, reservation, waiting=True) is not None:
-            raise ValueError("the scheduler already recorded a terminal event for this worker")
+        reservation = verified_release(directory, identity, plan["source_count"])
+        wait_for_worker_start(directory, reservation)
         try:
-            submit.atomic_json(released / "started.json", identity, exclusive=True)
+            submit.atomic_json(release_path(directory, source_id) / "started.json", identity, exclusive=True)
         except FileExistsError as error:
             raise ValueError("Condor worker was already started; inspect preserved evidence") from error
     elif cluster is not None:
@@ -281,20 +287,81 @@ def release_path(directory, process):
     return dataset.artifact_path(directory, f"condor/releases/{process:05d}")
 
 
-def verified_release(directory, identity, *, completed=False):
-    path = release_path(directory, identity["process_id"])
-    reserved = dataset.read_json(path / "reservation.json")
+def compare_effective_ad(expected, ad):
+    if not isinstance(expected, dict) or set(expected) != EFFECTIVE_AD_FIELDS:
+        raise ValueError("effective native ad projection has missing or extra fields")
+    changed = sorted(name for name in EFFECTIVE_AD_FIELDS
+                     if dataset.canonical(ad.get(name)) != dataset.canonical(expected[name]))
+    if changed:
+        raise ValueError(f"unapproved effective native ad fields: {changed}")
+
+
+def checked_ad_approval(directory, pin, plan_sha, cluster, source_count, expected_sha):
+    dataset.check_digest(expected_sha, "effective ad approval pin")
+    path = dataset.artifact_path(directory, AD_APPROVAL)
+    content = path.read_bytes()
+    if submit.digest_bytes(content) != expected_sha:
+        raise ValueError("effective ad approval bytes differ from the supplied pin")
+    value = json.loads(content, object_pairs_hook=dataset.unique_mapping)
+    if (not isinstance(value, dict) or set(value) != {
+            "schema", "definition_sha256", "plan_sha256", "cluster_id", "site_review", "processes"}
+            or value["schema"] != AD_APPROVAL_SCHEMA or value["definition_sha256"] != pin
+            or value["plan_sha256"] != plan_sha or type(value["cluster_id"]) is not int
+            or value["cluster_id"] != cluster or not isinstance(value["site_review"], str)
+            or not value["site_review"].strip() or not isinstance(value["processes"], list)):
+        raise ValueError("effective ad approval does not bind this submitted sample and plan")
+    approved = {}
+    for row in value["processes"]:
+        if not isinstance(row, dict) or set(row) != {"process_id", "effective"}:
+            raise ValueError("malformed effective ad approval process row")
+        process = dataset.checked_int(row["process_id"], 0, source_count - 1, "approved ProcId")
+        ad = row["effective"]
+        if (not isinstance(ad, dict) or set(ad) != EFFECTIVE_AD_FIELDS or process in approved
+                or type(ad["ClusterId"]) is not int or ad["ClusterId"] != cluster
+                or type(ad["ProcId"]) is not int or ad["ProcId"] != process):
+            raise ValueError("effective ad approval process identity or projection differs")
+        approved[process] = ad
+    if len(approved) != source_count:
+        raise ValueError("effective ad approval must cover every planned process exactly once")
+    return approved
+
+
+def compare_unreleased_ads(approved, ads, process):
+    unreleased = [ad for ad in ads if ad["ProcId"] >= process]
+    if [ad["ProcId"] for ad in unreleased] != list(range(process, len(approved))):
+        raise ValueError("effective native ads do not cover the exact unreleased processes")
+    for ad in unreleased:
+        compare_effective_ad(approved[ad["ProcId"]], ad)
+
+
+def verified_release(directory, identity, source_count, *, approval_sha=None, completed=False):
+    process = identity["process_id"]
+    path = release_path(directory, process)
+    content = dataset.artifact_path(directory, f"condor/releases/{process:05d}/reservation.json").read_bytes()
+    reserved = json.loads(content, object_pairs_hook=dataset.unique_mapping)
     if reserved["identity"] != identity:
         raise ValueError("Condor release reservation differs from the frozen source")
+    digest = reserved.get("effective_ad_approval_sha256")
+    if approval_sha is not None and digest != approval_sha:
+        raise ValueError("Condor releases must use the same effective ad approval")
+    if process:
+        first = dataset.read_json(dataset.artifact_path(directory, "condor/releases/00000/reservation.json"))
+        if digest != first.get("effective_ad_approval_sha256"):
+            raise ValueError("Condor releases must use the first effective ad approval")
+    approved = checked_ad_approval(directory, identity["definition_sha256"], identity["plan_sha256"],
+                                   identity["cluster_id"], source_count, digest)
+    compare_unreleased_ads(approved, reserved["held_ads"], process)
+    if reserved["native_boundary"]["log"] != NATIVE_LOG:
+        raise ValueError("release boundary has the wrong native log locator")
     if completed:
         outcome = dataset.read_json(path / "outcome.json")
         if (outcome["identity"] != identity or outcome["state"] != "RELEASED"
-                or outcome.get("reservation_sha256") != dataset.sha(path / "reservation.json")
+                or outcome.get("reservation_sha256") != submit.digest_bytes(content)
                 or dataset.read_json(path / "started.json") != identity
                 or set(outcome["logs"]) != {"stdout.log", "stderr.log"}
                 or any(digest != dataset.sha(path / name) for name, digest in outcome["logs"].items())):
             raise ValueError("Condor release lacks successful native command and worker evidence")
-    return path
+    return reserved
 
 
 def native_records(data):
@@ -343,7 +410,7 @@ def capture_boundary(directory, log_name, cluster, process, unreleased_ads):
             "job": [cluster, process, 0]}
 
 
-def native_progress(directory, reservation, *, waiting=False):
+def native_state(directory, reservation):
     boundary = reservation["native_boundary"]
     identity = reservation["identity"]
     job = (identity["cluster_id"], identity["process_id"], 0)
@@ -363,34 +430,57 @@ def native_progress(directory, reservation, *, waiting=False):
         raise ValueError("release boundary lacks an exact held and unstarted ad")
     initial_history(initial.get(job, []), ads[0])
     following, pending = native_records(data[size:])
-    events = [(code, record) for code, record in following.get(job, [])
-              if code not in INFO_EVENTS | {3, 6, 10, 11, 22, 23}]
-    codes = [code for code, _ in events]
-    if codes not in ([], [13], [1], [13, 1], [1, 5], [13, 1, 5]):
-        raise ValueError(f"unacceptable native lifecycle after release: {codes}")
-    if pending:
-        header = EVENT_HEADER.match(pending)
-        if header is None or tuple(int(value) for value in header.groups()[1:]) == job:
-            if waiting:
-                return None
-            raise ValueError("native log ends with an incomplete target record")
+    events = [(code, record) for code, record in following.get(job, []) if code not in POST_RELEASE_INFO]
+    codes = tuple(code for code, _ in events)
+    if codes not in LIFECYCLES:
+        raise ValueError(f"unacceptable native lifecycle after release: {list(codes)}")
+    terminal = None
     if codes and codes[-1] == 5:
         terminal = events[-1][1]
         exits = re.findall(rb"^[ \t]*\(1\) Normal termination \(return value (-?\d+)\)[ \t]*\r?$",
                            terminal, flags=re.MULTILINE)
         if exits != [b"0"] or re.search(rb"Abnormal termination|[Ss]ignal \d+", terminal):
             raise ValueError("native job failed or has ambiguous termination")
-        return terminal.decode("utf-8")
-    if waiting:
-        return None
+    if pending:
+        header = EVENT_HEADER.match(pending)
+        if header is None:
+            return "pending", None
+        code, *event_job = (int(value) for value in header.groups())
+        if tuple(event_job) == job:
+            if code not in POST_RELEASE_INFO and codes + (code,) not in LIFECYCLES:
+                raise ValueError(f"unacceptable partial native lifecycle header: {code:03d}")
+            return "pending", None
+    if terminal is not None:
+        return "terminal", terminal.decode("utf-8")
+    return "safe_start", None
+
+
+def wait_for_worker_start(directory, reservation):
+    deadline = monotonic() + START_LOG_WAIT_SECONDS
+    while True:
+        state, _ = native_state(directory, reservation)
+        if state == "safe_start":
+            return
+        if state == "terminal":
+            raise ValueError("the scheduler already recorded a terminal event for this worker")
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise ValueError("incomplete native log timed out before worker startup")
+        sleep(min(0.1, remaining))
+
+
+def native_progress(directory, reservation, *, waiting=False):
+    state, event = native_state(directory, reservation)
+    if state == "terminal" or waiting:
+        return event
+    if state == "pending":
+        raise ValueError("native log ends with an incomplete target record")
     raise ValueError("no unambiguous single-start native success")
 
 
-def verify_completed_source(directory, definition, identity):
-    path = verified_release(directory, identity, completed=True)
-    reservation = dataset.read_json(path / "reservation.json")
-    if reservation["native_boundary"]["log"] != NATIVE_LOG:
-        raise ValueError("release boundary has the wrong native log locator")
+def verify_completed_source(directory, definition, identity, approval_sha=None):
+    reservation = verified_release(directory, identity, len(definition["sources"]),
+                                   approval_sha=approval_sha, completed=True)
     terminal_event = native_progress(directory, reservation)
     source = identity["source"]
     tune = next(tune for tune in definition["tunes"] if tune["name"] == source["tune"])
@@ -406,10 +496,8 @@ def scheduler_command(name):
 
 
 def held_jobs(directory, plan, policy, cluster, process, pin):
-    fields = ("ClusterId", "ProcId", "JobStatus", "NumJobStarts", "RequestCpus",
-              "RequestMemory", "RequestDisk", "UseOS", "JobCategory", "MaxRuntime", "MaxWallTime", "Iwd", "Cmd") + HOLD_FIELDS + EFFECTIVE_FIELDS
     argv = [scheduler_command("condor_q"), "-constraint", f"ClusterId == {cluster}",
-            "-json", "-attributes", ",".join(fields)]
+            "-json", "-attributes", ",".join(sorted(EFFECTIVE_AD_FIELDS))]
     output = subprocess.run(argv, cwd=directory, capture_output=True, text=True, timeout=30, check=True)
     ads = {}
     for ad in json.loads(output.stdout, object_pairs_hook=dataset.unique_mapping):
@@ -446,11 +534,12 @@ def held_jobs(directory, plan, policy, cluster, process, pin):
     return [ads[index] for index in sorted(ads)]
 
 
-def release_next(directory, definition, pin, plan_sha):
+def release_next(directory, definition, pin, plan_sha, approval_sha=None):
     independent.frozen_inputs(definition)
     policy = condor_policy(definition)
     if policy is None:
         raise ValueError("held serial release requires a v2 Condor policy")
+    dataset.check_digest(approval_sha, "effective ad approval pin")
     plan, _ = checked_plan(directory, definition, pin, plan_sha)
     with dataset.artifact_path(directory, ".generate.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -459,11 +548,13 @@ def release_next(directory, definition, pin, plan_sha):
                         if not release_path(directory, index).exists()), plan["source_count"])
         if process == plan["source_count"]:
             raise ValueError("all processes have a release reservation; inspect or collect")
+        approved = checked_ad_approval(directory, pin, plan_sha, cluster, plan["source_count"], approval_sha)
         predecessor = None
         if process:
             previous = release_identity(definition, pin, plan_sha, cluster, process - 1)
-            predecessor = verify_completed_source(directory, definition, previous)
+            predecessor = verify_completed_source(directory, definition, previous, approval_sha)
         ads = held_jobs(directory, plan, policy, cluster, process, pin)
+        compare_unreleased_ads(approved, ads, process)
         boundary = capture_boundary(directory, NATIVE_LOG, cluster, process,
                                     [ad for ad in ads if ad["ProcId"] >= process])
         identity = release_identity(definition, pin, plan_sha, cluster, process)
@@ -472,7 +563,7 @@ def release_next(directory, definition, pin, plan_sha):
         path.mkdir(parents=True)
         submit.atomic_json(path / "reservation.json",
                            {"identity": identity, "argv": argv, "held_ads": ads, "predecessor": predecessor,
-                            "native_boundary": boundary},
+                            "native_boundary": boundary, "effective_ad_approval_sha256": approval_sha},
                            exclusive=True)
         reservation_sha = dataset.sha(path / "reservation.json")
         state, detail = "UNKNOWN_RELEASE", None

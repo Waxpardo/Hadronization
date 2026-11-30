@@ -172,15 +172,19 @@ The [CLI reference](cli-reference.md#hadronization-sample) lists policy fields.
 ./hadronization sample run --sample /path/to/sample --stage generate --backend condor \
   --definition-sha256 DEFINITION_SHA256 --submit --plan-sha256 PLAN_SHA256
 ./hadronization sample run --sample /path/to/sample --stage generate --backend condor \
-  --definition-sha256 DEFINITION_SHA256 --release-next --plan-sha256 PLAN_SHA256
+  --definition-sha256 DEFINITION_SHA256 --release-next --plan-sha256 PLAN_SHA256 \
+  --effective-ad-approval-sha256 APPROVAL_SHA256
 ./hadronization sample run --sample /path/to/sample --stage generate --backend condor \
   --definition-sha256 DEFINITION_SHA256 --collect --plan-sha256 PLAN_SHA256
 ```
 
 Preparation is inert. Submission places every v2 process on hold.
-Invoke `--release-next` once per source. It checks the original
-`SubmittedOnHold` ads and records the complete native log prefix before
-dispatch. Observe the specific job after release. Advancing or collecting
+Before the first release, review the effective scheduler ads for all
+planned processes. Save the [approval record](cli-reference.md#effective-condor-ad-approval)
+as `condor/effective-ad-approval.json` in the sample and retain its SHA-256
+independently. Pass the same pin to every release. Each invocation checks
+the final scheduler snapshot against that approval and binds the matching
+`SubmittedOnHold` ads and complete native log prefix before dispatch. Observe the specific job after release. Advancing or collecting
 requires a continuous log with one successful execution, the matching
 release and start records, and a validated output claim. A new hold
 after release blocks progression, including before execution begins. Inspect the retained records after a failure, unexpected hold

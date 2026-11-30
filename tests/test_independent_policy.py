@@ -1,9 +1,13 @@
 """Contract checks for independent generation policies and held Condor dispatch."""
 
 import copy
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
 import os
 from pathlib import Path
 import platform
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -227,7 +231,8 @@ class GenerationPolicy(unittest.TestCase):
         env = {"PATH": str(self.root) + os.pathsep + os.environ["PATH"]}
         with patch.dict(os.environ, env), patch.object(independent, "frozen_inputs"), \
                 patch.object(independent, "checked_runtime", return_value=site) as preflight, \
-                patch.object(independent, "generation_build", return_value=build) as compile:
+                patch.object(independent, "generation_build", return_value=build) as compile, \
+                patch.object(independent, "raw_attempt", wraps=independent.raw_attempt) as generate:
             plan = condor.prepare(self.sample, definition, pin)
             argv = (self.sample, definition, pin, plan["plan_sha256"])
             manifest, descriptor = condor.checked_plan(*argv)
@@ -254,12 +259,77 @@ class GenerationPolicy(unittest.TestCase):
                  "UseOS": "el9", "JobCategory": "express", "MaxRuntime": 200, "MaxWallTime": 200,
                  "Iwd": str(self.sample), "Cmd": manifest["python"], "JobUniverse": 5,
                  "ShouldTransferFiles": "NO", "UserLog": str(log), "JobMaxRetries": 0,
+                 "PeriodicHold": condor.PERIODIC_HOLD, "OnExitHold": condor.ON_EXIT_HOLD,
+                 "OnExitRemove": "fixture exit removal", "SingularityImage": "/fixture/el9",
+                 "PeriodicRelease": False,
                  "Args": condor._worker_arguments(self.sample, pin, None, True).replace(
                      "$(Process)", str(proc)).replace("$(Cluster)", "826")}
                 for proc in range(3)
             ]
             del rows[1]["HoldReasonSubCode"]  # SubmittedOnHold need not have a subcode.
+            approval_path = self.sample / condor.AD_APPROVAL
+            approval = {
+                "schema": condor.AD_APPROVAL_SCHEMA, "definition_sha256": pin,
+                "plan_sha256": plan["plan_sha256"], "cluster_id": 826, "site_review": "held fixture",
+                "processes": [{"process_id": ad["ProcId"], "effective": {
+                    field: ad.get(field) for field in condor.EFFECTIVE_AD_FIELDS}} for ad in rows],
+            }
+            approved_bytes = dataset.canonical(approval)
+            approval_pin = submit.digest_bytes(approved_bytes)
+            release_argv = (*argv, approval_pin)
+            queue.write_bytes(dataset.canonical(rows))
+
+            def cli(action, ad_pin=None):
+                command = [str(dataset.ROOT / "hadronization"), "sample", "run", "--sample", str(self.sample),
+                           "--backend", "condor", "--stage", "generate", action, "--definition-sha256", pin,
+                           "--plan-sha256", plan["plan_sha256"]]
+                if ad_pin is not None:
+                    command += ["--effective-ad-approval-sha256", ad_pin]
+                out, err = io.StringIO(), io.StringIO()
+                with patch.object(sys, "argv", command), redirect_stdout(out), redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as result:
+                        runpy.run_path(command[0], run_name="__main__")
+                return result.exception.code, out.getvalue(), err.getvalue()
+
+            with self.assertRaises(FileNotFoundError):
+                condor.release_next(*release_argv)
+            approval_path.write_bytes(approved_bytes)
+            self.assertNotEqual(cli("--release-next")[0], 0)
+            self.assertIn("requires v2 Condor --release-next", cli("--collect", approval_pin)[2])
+            self.assertNotEqual(cli("--release-next", "e" * 64)[0], 0)
+            self.assertFalse(calls.exists())
+            self.assertFalse(condor.release_path(self.sample, 0).exists())
+            for key, wrong in (("definition_sha256", "9" * 64), ("plan_sha256", "8" * 64),
+                               ("cluster_id", 827), ("site_review", " "),
+                               ("processes", approval["processes"][:-1]),
+                               ("processes", approval["processes"] + [approval["processes"][0]]),
+                               ("processes", [dict(approval["processes"][0], process_id=3)]
+                                + approval["processes"][1:]),
+                               ("processes", [dict(approval["processes"][0], effective=dict(
+                                   approval["processes"][0]["effective"], ProcId=1))]
+                                + approval["processes"][1:])):
+                altered = dataset.canonical(dict(approval, **{key: wrong}))
+                approval_path.write_bytes(altered)
+                with self.subTest(approval=key), self.assertRaises(ValueError):
+                    condor.release_next(*argv, submit.digest_bytes(altered))
+                self.assertFalse(condor.release_path(self.sample, 0).exists())
+                self.assertFalse(calls.exists())
+            duplicate_key = approved_bytes.replace(b'"cluster_id": 826,', b'"cluster_id": 826, "cluster_id": 826,', 1)
+            approval_path.write_bytes(duplicate_key)
+            with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                condor.release_next(*argv, dataset.sha(approval_path))
+            self.assertFalse(condor.release_path(self.sample, 0).exists())
+            self.assertFalse(calls.exists())
+            approval_path.write_bytes(approved_bytes + b"\n")
+            with self.assertRaisesRegex(ValueError, "approval bytes"):
+                condor.release_next(*release_argv)
+            self.assertFalse(condor.release_path(self.sample, 0).exists())
+            self.assertFalse(calls.exists())
+            approval_path.write_bytes(approved_bytes)
             for field, value in (("RequestDisk", 256), ("JobMaxRetries", 1), ("Args", "changed"),
+                                 ("PeriodicHold", False), ("OnExitHold", False),
+                                 ("SingularityImage", "/fixture/changed"), ("OnExitRemove", True),
+                                 ("PeriodicRelease", True),
                                  ("HoldReasonCode", 1), ("HoldReasonCode", 3), ("HoldReasonCode", 16),
                                  ("HoldReasonCode", None), ("HoldReasonSubCode", 1), ("HoldReason", None)):
                 with self.subTest(field=field, value=value):
@@ -268,7 +338,7 @@ class GenerationPolicy(unittest.TestCase):
                         del edited[1][field]
                     queue.write_bytes(dataset.canonical(edited))
                     with self.assertRaises(ValueError):
-                        condor.release_next(*argv)
+                        condor.release_next(*release_argv)
                     self.assertFalse(calls.exists())
                     self.assertFalse(condor.release_path(self.sample, 0).exists())
             queue.write_bytes(dataset.canonical(rows))
@@ -277,7 +347,7 @@ class GenerationPolicy(unittest.TestCase):
                 with self.subTest(pre_release=invalid[-55:]):
                     log.write_text(invalid)
                     with self.assertRaises(ValueError):
-                        condor.release_next(*argv)
+                        condor.release_next(*release_argv)
                     self.assertFalse(calls.exists())
                     self.assertFalse(condor.release_path(self.sample, 0).exists())
             log.write_text(initial)
@@ -286,17 +356,71 @@ class GenerationPolicy(unittest.TestCase):
             compile.assert_not_called()
 
             for process in range(3):
-                outcome = condor.release_next(*argv)
-                self.assertEqual(outcome["identity"]["process_id"], process)
                 if process == 0:
-                    prefix = log.read_text()
-                    with log.open("a") as stream:
-                        stream.write(event(13) + event(12))
-                    with self.assertRaisesRegex(ValueError, "lifecycle"):
-                        condor.worker(self.sample, definition, pin, process, None, 826)
+                    edited = [dict(rows[0], PeriodicHold=False), *rows[1:]]
+                    queue.write_bytes(dataset.canonical(edited))
+                    code, _, error = cli("--release-next", approval_pin)
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("PeriodicHold", error)
+                    self.assertFalse(condor.release_path(self.sample, 0).exists())
+                    self.assertFalse(calls.exists())
+                    queue.write_bytes(dataset.canonical(rows))
+                    code, result, error = cli("--release-next", approval_pin)
+                    self.assertEqual(code, 0, error)
+                    outcome = json.loads(result)
+                else:
+                    if process == 1:
+                        replacement = dataset.canonical(dict(approval, site_review="different approved identity"))
+                        approval_path.write_bytes(replacement)
+                        with self.assertRaisesRegex(ValueError, "same effective ad approval"):
+                            condor.release_next(*argv, dataset.sha(approval_path))
+                        self.assertFalse(condor.release_path(self.sample, 1).exists())
+                        self.assertEqual(calls.read_text().splitlines(), ["826.0"])
+                        approval_path.write_bytes(approved_bytes)
+                    outcome = condor.release_next(*release_argv)
+                self.assertEqual(outcome["identity"]["process_id"], process)
+                reservation = condor.release_path(self.sample, process) / "reservation.json"
+                self.assertEqual(dataset.read_json(reservation)["effective_ad_approval_sha256"], approval_pin)
+
+                def start_worker():
+                    return condor.worker(self.sample, definition, pin, process, None, 826)
+
+                prefix = log.read_text()
+                if process == 0:
+                    approval_path.write_bytes(approved_bytes + b"\n")
+                    with self.assertRaisesRegex(ValueError, "approval bytes"):
+                        start_worker()
+                    approval_path.write_bytes(approved_bytes)
+                    for tail in (event(12), event(12)[:-4], event(2)[:-4], event(4)[:-4],
+                                 event(7)[:-4], event(9)[:-4]):
+                        with self.subTest(failure_header=tail):
+                            log.write_text(prefix + event(13) + tail)
+                            with patch.object(condor, "sleep") as pause:
+                                with self.assertRaisesRegex(ValueError, "lifecycle"):
+                                    start_worker()
+                                pause.assert_not_called()
+                    for tail in ("001 (826.000.", event(1)[:-4], event(6)[:-4]):
+                        with self.subTest(pending=tail), patch.object(condor, "START_LOG_WAIT_SECONDS", 0):
+                            log.write_text(prefix + event(13) + tail)
+                            with self.assertRaisesRegex(ValueError, "timed out"):
+                                start_worker()
+                    log.write_text(prefix + event(1) + event(5, detail="    (1) Normal termination (return value 0)\n"))
+                    with self.assertRaisesRegex(ValueError, "terminal"):
+                        start_worker()
+                    self.assertFalse(reservation.with_name("started.json").exists())
                     compile.assert_not_called()
-                    log.write_text(prefix)
-                claim = condor.worker(self.sample, definition, pin, process, None, 826)
+                    generate.assert_not_called()
+                    partial = prefix + event(1)[:-4]
+                    log.write_text(partial)
+                    with patch.object(condor, "sleep", side_effect=lambda _: log.write_text(partial + "...\n")) as pause:
+                        claim = start_worker()
+                        pause.assert_called_once()
+                elif process == 1:
+                    log.write_text(prefix + event(12, subproc=1)[:-4])
+                    claim = start_worker()
+                else:
+                    claim = start_worker()
+                log.write_text(prefix)  # Restore the simulated prefix before exercising collection histories.
                 self.assertEqual(claim["identity"]["seed"], definition["sources"][process]["seed"])
                 with self.assertRaisesRegex(ValueError, "already started"):
                     condor.worker(self.sample, definition, pin, process, None, 826)
@@ -335,7 +459,7 @@ class GenerationPolicy(unittest.TestCase):
                             with self.assertRaises(ValueError):
                                 condor.collect(*argv)
                             with self.assertRaises(ValueError):
-                                condor.release_next(*argv)
+                                condor.release_next(*release_argv)
                             self.assertEqual(calls.read_text().splitlines(), ["826.0"])
                             self.assertFalse(condor.release_path(self.sample, 1).exists())
                             self.assertFalse((self.sample / "receipts/generate.json").exists())
@@ -348,6 +472,11 @@ class GenerationPolicy(unittest.TestCase):
             self.assertEqual(compile.call_count, 3)
             self.assertEqual(preflight.call_count, 3)
             self.assertEqual(calls.read_text().splitlines(), ["826.0", "826.1", "826.2"])
+            approval_path.write_bytes(approved_bytes + b"\n")
+            with self.assertRaisesRegex(ValueError, "approval bytes"):
+                condor.collect(*argv)
+            self.assertFalse((self.sample / "receipts/generate.json").exists())
+            approval_path.write_bytes(approved_bytes)
             receipt = condor.collect(*argv)
             self.assertEqual(receipt["accepted_successes"], dict.fromkeys(
                 ("MONASH", "JUNCTIONS", "CLOSEPACKING"), 1))

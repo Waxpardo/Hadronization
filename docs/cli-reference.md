@@ -99,13 +99,34 @@ check when the definition contains a `condor` policy.
 With `--stage generate --backend condor`, choose one scheduler action.
 `--prepare` writes an inert plan. `--submit --plan-sha256 SHA256` contacts
 the configured scheduler for that pinned plan. V2 submits all sources held.
-Use `--release-next --plan-sha256 SHA256` once for each source and observe
-its scheduler outcome. The next release requires a successful native exit
+Use `--release-next --plan-sha256 PLAN_SHA256 --effective-ad-approval-sha256 APPROVAL_SHA256`
+once for each source and observe its scheduler outcome. The next release requires a successful native exit
 and an accepted claim from the previous source. `--collect` checks complete
 claims and writes the generation receipt. For v2 collection also pass
 `--plan-sha256 SHA256`. Target runtime, effective scheduler ads and the
 250,000-event job envelope require native qualification. See
 [scheduler preparation](quickstart.md#prepare-htcondor-generation).
+
+#### Effective Condor ad approval
+
+For v2 serial release, put the reviewed JSON record at
+`condor/effective-ad-approval.json` in the sample. Retain its SHA-256
+independently and supply it with every `--release-next` invocation.
+Use schema `hadronization_condor_effective_ad_approval_v1` with
+`definition_sha256`, `plan_sha256`, integer `cluster_id`, a nonempty
+`site_review` explanation and a `processes` array. The array contains one
+row per planned process with integer `process_id` and an `effective`
+object. In the object, retain the native JSON values of all the
+[effective ad fields](../pipeline/generate/independent_condor.py),
+using explicit null for absent scheduler attributes. Preserve expression
+strings exactly as emitted by the scheduler.
+
+Review each effective command, execution image, resource and lifecycle
+policy before approving the record. The release action checks its own
+final scheduler snapshot, requires the original held and unstarted
+processes, and records the approval digest in the release reservation.
+Workers and collection verify that same approval. Keep the approved
+record available alongside the sample until collection finishes.
 
 ### `./hadronization results`
 

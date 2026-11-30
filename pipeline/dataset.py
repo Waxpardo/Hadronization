@@ -1227,6 +1227,8 @@ def add_parser(sub):
     scheduler.add_argument("--worker-source",type=int,help=argparse.SUPPRESS)
     run.add_argument("--worker-cluster",type=int,help=argparse.SUPPRESS)
     run.add_argument("--plan-sha256",help="independently retained Condor plan manifest pin")
+    run.add_argument("--effective-ad-approval-sha256",
+                     help="independently retained effective ad approval pin for --release-next")
     run.add_argument("--condor-submit-executable",type=Path)
     run.add_argument("--pythia-prefix", type=Path,
                      help="existing PYTHIA 8.317 installation for this local run")
@@ -1267,6 +1269,10 @@ def command(args):
                     raise ValueError("v2 sample run requires an independently retained definition pin")
                 if args.worker_cluster is not None and (args.backend != "condor" or args.worker_source is None):
                     raise ValueError("a worker cluster is only valid for a Condor worker")
+                if args.effective_ad_approval_sha256 is not None and (
+                        args.backend != "condor" or args.stage != "generate" or not args.release_next
+                        or definition["schema"] != SCHEMA_V2):
+                    raise ValueError("--effective-ad-approval-sha256 requires v2 Condor --release-next")
                 drawing = None
                 if args.analysis_target_bytes is not None:
                     if args.stage != "analyze":
@@ -1300,7 +1306,8 @@ def command(args):
                         value = independent_condor.worker(directory, definition, pin, args.worker_source,
                                                           args.pythia_prefix, args.worker_cluster)
                     elif args.release_next:
-                        value = independent_condor.release_next(directory, definition, pin, args.plan_sha256)
+                        value = independent_condor.release_next(directory, definition, pin, args.plan_sha256,
+                                                               args.effective_ad_approval_sha256)
                     else:
                         value = independent_condor.collect(directory, definition, pin, args.plan_sha256)
                     print(json.dumps(value,indent=2,sort_keys=True,allow_nan=False))
