@@ -24,10 +24,13 @@ NUMERICS = "numerical/numerics.root"
 NUMERICAL_REPORT = "numerical/numerical-report.json"
 FAMILY_MANIFEST = "numerical/family-products/manifest.json"
 FAMILY_MEMBERS = {"families.root", "grouping-recipe.json", "paper-fine.root", "shared.root"}
+RESULT_PIN_HELP = "trusted SHA-256 of a package manifest or a sample reduce receipt"
 
 
 class SavedResults:
     """A results directory and its independently supplied package manifest pin."""
+
+    package_backed = True
 
     def __init__(self, source="published", manifest_sha=None):
         if source == "published":
@@ -98,6 +101,19 @@ class SavedResults:
         for name in sorted(names):
             self.file(name)
         return len(names)
+
+    def guard_write_destinations(self, *destinations):
+        """Protect an authenticated portable input from command output and scratch."""
+        if not self.package_backed:
+            return
+        for destination in destinations:
+            resolved = destination.resolve()
+            # On a case-insensitive filesystem an ancestor may spell the same
+            # directory differently. Compare the existing directories as well.
+            if any(parent == self.directory or parent.is_dir() and parent.samefile(self.directory)
+                   for parent in (resolved, *resolved.parents)):
+                raise ValueError(f"write destination {destination} is inside protected results package "
+                                 f"{self.directory}; use an external output or work directory")
 
     def plot_inputs(self, roles, verification=False):
         root, root_sha, value_sha = self.numerical()
@@ -219,6 +235,8 @@ class IndependentResults(SavedResults):
 
 class SampleResults(IndependentResults):
     """Authenticate the saved reduction without traversing raw storage."""
+
+    package_backed = False
 
     def __init__(self, source, manifest_sha=None):
         self.directory = sample_path(Path(source))
@@ -418,7 +436,7 @@ def add_source(parser, default="published"):
     parser.add_argument("--results", default=default, metavar="SOURCE",
                         help="published (default), an independent sample, or a portable package")
     parser.add_argument("--result-manifest-sha256",
-                        help="trusted manifest pin for a package outside the release checkout")
+                        help=RESULT_PIN_HELP)
 
 
 def add_parser(sub):
@@ -471,6 +489,7 @@ def command(args):
                                                 else "portable_file_set_and_saved_numerical_products")
                 value["trust"] = getattr(saved, "trust", "supplied_package_manifest_pin")
         else:
+            saved.guard_write_destinations(args.output)
             if args.output.exists() or args.output.is_symlink():
                 raise ValueError(f"export output already exists: {args.output}")
             value = export_selection(saved.read(), args.role, [item.upper() for item in args.tune],

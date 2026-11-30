@@ -840,6 +840,44 @@ def run_reduce(directory, definition, revision):
     return run_independent(directory, definition, revision)
 
 
+def plot_revision_blobs(commit, names):
+    """Read the plot revision from local immutable objects, including on recovery."""
+    check_digest(commit, "plot revision source commit", 40)
+    environment = dict(os.environ, GIT_NO_LAZY_FETCH="1")
+    git = ["git", "--no-replace-objects", "-C", str(ROOT), "cat-file"]
+    kind = subprocess.run([*git, "-t", commit], capture_output=True, env=environment)
+    if kind.returncode or kind.stdout != b"commit\n":
+        raise ValueError(f"plot revision source commit is unavailable locally: {commit}")
+    blobs = {}
+    for name in names:
+        result = subprocess.run([*git, "blob", f"{commit}:{name}"],
+                                capture_output=True, env=environment)
+        if result.returncode:
+            raise ValueError(f"plot revision source blob is unavailable locally: {commit}:{name}")
+        blobs[name] = result.stdout
+    return blobs
+
+
+def verify_figure_sources(manifest, payload_schema, roles, revision):
+    from pipeline.plot import run
+
+    companions = {run.COMPANION_ROLES[role] for role in roles if role in run.COMPANION_ROLES}
+    names = run.drawing_source_files(payload_schema, companions)
+    pins = manifest.get("source_sha256")
+    if not isinstance(pins, dict) or set(pins) != set(names):
+        raise ValueError("figure drawing source inventory differs from the accepted scope")
+    recipes = {f"config/{field.replace('_', '-')}.json" for field in companions}
+    blobs = plot_revision_blobs(revision["source_commit"], [*names, *sorted(recipes)])
+    for name in names:
+        if hashlib.sha256(blobs[name]).hexdigest() != pins[name]:
+            raise ValueError(f"figure drawing source SHA-256 differs from the authorized plot revision: {name}")
+    run.verify_renderer_build(manifest.get("renderer_build"), pins[run.RENDERER_SOURCE])
+    for name in sorted(recipes):
+        if hashlib.sha256(blobs[name]).hexdigest() != revision["config_sha256"][name]:
+            raise ValueError(f"figure companion recipe differs from the authorized plot revision: {name}")
+    return {name: json.loads(blobs[name], object_pairs_hook=unique_mapping) for name in recipes}
+
+
 def figure_artifacts(directory, prefix, revision, roles, style_sha, *, payload=None):
     import gzip
     from pipeline.plot import run
@@ -885,6 +923,7 @@ def figure_artifacts(directory, prefix, revision, roles, style_sha, *, payload=N
     if (not names or len(set(names)) != len(names) or
             any(Path(name).name != name or not name.endswith(".pdf") for name in names)):
         raise ValueError("figure page inventory differs")
+    recipes = verify_figure_sources(manifest, payload["schema"], expected_roles, revision)
     expected = {run.CANVAS_NAME, run.RECORD_NAME}
     for name in names:
         expected.update((f"pdfs/{name}",f"pngs/{Path(name).stem}.png"))
@@ -896,8 +935,7 @@ def figure_artifacts(directory, prefix, revision, roles, style_sha, *, payload=N
             binding = manifest[field]
             recipe = f"config/{stem}.json"
             if (binding["path"] != name or binding["sha256"] != facts[name]["sha256"]
-                    or sha(ROOT / recipe) != revision["config_sha256"][recipe]
-                    or binding["recipe_sha256"] != digest(read_json(ROOT / recipe))):
+                    or binding["recipe_sha256"] != digest(recipes[recipe])):
                 raise ValueError("figure companion output differs")
             expected.add(name)
             if field == "baryon_meson_comparison":

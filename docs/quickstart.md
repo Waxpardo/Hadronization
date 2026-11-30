@@ -71,7 +71,9 @@ The independent `plot list` output distinguishes `available_figure_roles`
 from `shipped_figure_roles`. Draw an available role into a new directory,
 including roles absent from the shipped pages. `--plot-config` selects a
 different independent style for listing and drawing. The comparison pages
-use existing numerical or family products. See the
+use existing numerical or family products. Keep render output, plot work
+and exports outside the input package. Verification can read shipped
+figures in place and writes its attestation to external work. See the
 [plot command reference](cli-reference.md#hadronization-plot-list).
 
 ## Plan an independent sample

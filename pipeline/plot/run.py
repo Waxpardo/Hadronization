@@ -44,6 +44,10 @@ COMPANION_PAGES = {
     "balancing.baryon_meson.all_triggers": "supplemental.balancing.baryon-meson.all-triggers.pdf",
 }
 IMAGE_LAYOUT = {"pdf": "pdfs", "png": "pngs"}
+RENDERER_SOURCE = "pipeline/plot/render.cpp"
+RENDERER_WORK = "bin"
+VERIFIER_ATTESTATIONS = "verifier-attestations"
+RESULT_PIN_HELP = "trusted SHA-256 of a package manifest or a sample reduce receipt"
 PNG_POLICY = {"policy": "final_pdf_full_page_rgb_opaque_white_v1", "dpi": 300,
               "device": "png16m", "text_antialias_bits": 4,
               "graphics_antialias_bits": 4, "background": "#FFFFFF"}
@@ -140,7 +144,7 @@ def fsync_directory(path):
 @contextmanager
 def build_lock(path):
     """Serialize one reproducible cache key across cooperating processes."""
-    descriptor = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
+    descriptor = os.open(str(path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield
@@ -328,7 +332,7 @@ def build_renderer(work_root):
     environment = os.environ.copy()
     environment.update(runtime["environment"])
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
-    source = ROOT / "pipeline/plot/render.cpp"
+    source = ROOT / RENDERER_SOURCE
     identity = {
         "schema": "hadronization_plot_renderer_build_v1",
         "source_sha256": sha_file(source), "compiler": runtime["environment"]["CXX"],
@@ -337,7 +341,7 @@ def build_renderer(work_root):
         "flags": ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror"],
     }
     build_id = sha_bytes(canonical(identity).encode("ascii"))
-    binary_root = work_root.resolve(strict=False) / "bin"
+    binary_root = work_root.resolve(strict=False) / RENDERER_WORK
     reject_symlink_components(binary_root, "plot renderer work root")
     binary_root.mkdir(parents=True, exist_ok=True)
     binary = binary_root / ("render-" + build_id[:20])
@@ -3885,6 +3889,44 @@ def drawing_presentation_scope(config, plan):
     }
 
 
+def drawing_source_files(payload_schema, companions):
+    """The source pins recorded by the supported cold figure manifests."""
+    names = {"pipeline/plot/run.py", RENDERER_SOURCE, "pipeline/reduce/archive.py",
+             "pipeline/reduce/typed_nodes.py", "pipeline/reduce/projection.py"}
+    if payload_schema in NATIVE_NUMERICS:
+        names.add("pipeline/reduce/archive_v4.py")
+    if "trigger_comparison" in companions:
+        names.update(("pipeline/reduce/trigger_comparison.py", "pipeline/reduce/statistics.hpp"))
+    if "baryon_meson_comparison" in companions:
+        names.update(("pipeline/reduce/baryon_meson_comparison.py", "pipeline/reduce/family_products.py",
+                      "pipeline/reduce/statistics.hpp", "config/heavy-hadron-classification.json"))
+        if payload_schema == INDEPENDENT_NUMERICS:
+            names.add("pipeline/reduce/family_product_stream.hpp")
+    return sorted(names)
+
+
+def verify_renderer_build(receipt, expected_source_sha):
+    if (not isinstance(receipt, dict)
+            or set(receipt) != {"schema", "build_id", "build_identity", "binary_sha256"}
+            or receipt["schema"] != "hadronization_plot_renderer_build_receipt_v1"
+            or any(not isinstance(receipt[name], str) or not re.fullmatch(r"[0-9a-f]{64}", receipt[name])
+                   for name in ("build_id", "binary_sha256"))):
+        raise ValueError("original renderer execution receipt differs")
+    identity = receipt["build_identity"]
+    if (not isinstance(identity, dict)
+            or set(identity) != {"schema", "source_sha256", "compiler", "root", "flags"}
+            or identity["schema"] != "hadronization_plot_renderer_build_v1"
+            or any(not isinstance(identity[name], str) or not identity[name]
+                   for name in ("compiler", "root"))
+            or not isinstance(identity["flags"], list) or not identity["flags"]
+            or any(not isinstance(flag, str) or not flag for flag in identity["flags"])):
+        raise ValueError("original renderer build identity differs")
+    if identity["source_sha256"] != expected_source_sha:
+        raise ValueError("renderer build source SHA-256 differs from its accepted source pin")
+    if receipt["build_id"] != sha_bytes(canonical(identity).encode("ascii")):
+        raise ValueError("renderer build ID differs from its canonical build identity")
+
+
 def cold_render_manifest(args, payload, config, config_sha, build, plan,
                          pages, record, pdf_export, png_export):
     files = []
@@ -3917,12 +3959,6 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
                             if synthetic_provenance(payload) or
                             payload['request_echo']['sources']['campaign_id']==
                             'HF_RUN3_V1' else None),
-        "source_sha256": {
-            name:sha_file(ROOT / name) for name in ((
-                "pipeline/plot/run.py", "pipeline/plot/render.cpp",
-                "pipeline/reduce/archive.py", "pipeline/reduce/typed_nodes.py",
-                "pipeline/reduce/projection.py") +
-                (("pipeline/reduce/archive_v4.py",) if payload["schema"] in NATIVE_NUMERICS else ()))},
         "renderer_build": build,
         "pdf_export": pdf_export,
         "png_export": png_export,
@@ -3952,8 +3988,6 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
             'sha256': sha_file(pages / 'trigger-comparison.root'),
             'value_sha256': sha_bytes(canonical(comparison).encode('ascii')),
             'recipe_sha256': comparison['recipe_sha256']}
-        for name in ('pipeline/reduce/trigger_comparison.py', 'pipeline/reduce/statistics.hpp'):
-            result['source_sha256'][name] = sha_file(ROOT / name)
     baryon_meson = getattr(args, '_baryon_meson', None)
     if baryon_meson is not None:
         result['baryon_meson_comparison'] = {
@@ -3964,14 +3998,8 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
             'csv_sha256': sha_file(pages / 'baryon-meson-comparison.csv'),
             'recipe_sha256': baryon_meson['recipe_sha256'],
             'family_manifest_sha256': baryon_meson['family_manifest_sha256']}
-        for name in ('pipeline/reduce/baryon_meson_comparison.py',
-                     'pipeline/reduce/family_products.py',
-                     'pipeline/reduce/statistics.hpp',
-                     'config/heavy-hadron-classification.json'):
-            result['source_sha256'][name] = sha_file(ROOT / name)
-        if payload["schema"] == INDEPENDENT_NUMERICS:
-            name = 'pipeline/reduce/family_product_stream.hpp'
-            result['source_sha256'][name] = sha_file(ROOT / name)
+    result["source_sha256"] = {name: sha_file(ROOT / name)
+                               for name in drawing_source_files(payload["schema"], result)}
     return result
 
 
@@ -4217,11 +4245,11 @@ def trigger_comparison_page(value, context, adapter, config):
 def independent_drawing_scope(payload, context, adapter, config, roles=None, *, has_family):
     """Resolve the page domain without rendering or reading any drawing output."""
     plan = drawing_plan(context, adapter, config)
-    recipes = sample_comparison_recipes(payload)
     pages = [(page["filename"], page["role"]) for page in plan["pages"]]
-    for role, recipe in COMPANION_ROLES.items():
-        if recipe in recipes and (recipe != "baryon_meson_comparison" or has_family):
-            pages.append((COMPANION_PAGES[role], role))
+    if supports_sample_comparisons(payload):
+        for role, recipe in COMPANION_ROLES.items():
+            if recipe != "baryon_meson_comparison" or has_family:
+                pages.append((COMPANION_PAGES[role], role))
     if roles:
         if len(roles) != len(set(roles)):
             raise ValueError("duplicate figure role; select each role only once")
@@ -4276,6 +4304,9 @@ def selected_drawing_plan(args, payload, context, adapter, config, *, verify=Fal
 
 
 def resolve_cold_inputs(args, *, verify=False):
+    work_destinations = [args.work_dir, args.work_dir / RENDERER_WORK]
+    if verify:
+        work_destinations.append(args.work_dir / VERIFIER_ATTESTATIONS)
     if getattr(args, "results", None):
         fields = ("numerics_root", "expected_root_sha256", "expected_value_sha256",
                   "trigger_comparison_root", "expected_trigger_comparison_sha256",
@@ -4284,6 +4315,8 @@ def resolve_cold_inputs(args, *, verify=False):
         if any(getattr(args, field, None) is not None for field in fields):
             raise ValueError("use --results or explicit numerical and companion pins")
         saved = saved_results(args)
+        destinations = work_destinations if verify else [*work_destinations, args.output, args.output.parent]
+        saved.guard_write_destinations(*destinations)
         requested = getattr(args, "role", None)
         if requested and not hasattr(saved, "available_roles"):
             if len(requested) != len(set(requested)):
@@ -4292,11 +4325,21 @@ def resolve_cold_inputs(args, *, verify=False):
             if unknown:
                 raise ValueError("unknown saved figure role(s): " + ", ".join(sorted(unknown))
                                  + "; use plot list")
-        for name, value in saved.plot_inputs(requested, verify).items():
+        inputs = saved.plot_inputs(requested, verify)
+        if verify and saved.package_backed and args.output.resolve() == saved.directory / "figures":
+            pin = sha_file(saved.file("figures/manifest.json"))
+            if args.expected_manifest_sha256 not in (None, pin):
+                raise ValueError("trusted cold render manifest SHA256 differs")
+            args.expected_manifest_sha256 = pin
+            if inputs.get("_sample_independent"):
+                inputs["_result_source_sha256"] = saved.manifest["upstream_receipts"]["reduce"]
+        for name, value in inputs.items():
             if name != "plot_config" or args.plot_config is None:
                 setattr(args, name, value)
     elif getattr(args, "result_manifest_sha256", None):
         raise ValueError("--result-manifest-sha256 requires --results")
+    for destination in work_destinations:
+        reject_symlink_components(destination, "plot work directory")
     if not all(getattr(args, field, None) for field in (
             "numerics_root", "expected_root_sha256", "expected_value_sha256")):
         raise ValueError("pass --results published or a numerical ROOT and its two pins")
@@ -4319,10 +4362,14 @@ def sample_plot_config(payload):
     return ROOT/'config/plot-dplus.json' if triggers[0] == 411 else PLOT_CONFIG
 
 
-def sample_comparison_recipes(payload):
+def supports_sample_comparisons(payload):
     request = payload['request_echo']
-    if (request['scope']['ordered_triggers'] != [421,4122,521,5122] or
-            [item['id'] for item in request['profiles']] != ['inclusive']):
+    return (request['scope']['ordered_triggers'] == [421, 4122, 521, 5122]
+            and [item['id'] for item in request['profiles']] == ['inclusive'])
+
+
+def sample_comparison_recipes(payload):
+    if not supports_sample_comparisons(payload):
         return {}
     return {name.replace('-','_'):json_file(ROOT/'config'/f'{name}.json')
             for name in ('trigger-comparison','baryon-meson-comparison')}
@@ -4415,18 +4462,8 @@ def verify_cold_files(args, payload, config_sha, build, plan, output,
             normalized_drawing_record(record) != drawing_payload(plan)):
         raise ValueError("cold drawing record/science binding differs")
     original_build = manifest.get("renderer_build")
-    if (not isinstance(original_build, dict) or
-            set(original_build) != {"schema", "build_id",
-                                    "build_identity", "binary_sha256"} or
-            original_build.get("schema") !=
-                "hadronization_plot_renderer_build_receipt_v1" or
-            original_build.get("build_identity") != build["build_identity"] or
-            original_build.get("build_id") != build["build_id"] or
-            original_build.get("build_id") != sha_bytes(canonical(
-                original_build["build_identity"]).encode("ascii")) or
-            not isinstance(original_build.get("binary_sha256"), str) or
-            re.fullmatch(r"[0-9a-f]{64}",
-                         original_build["binary_sha256"]) is None):
+    verify_renderer_build(original_build, manifest["source_sha256"][RENDERER_SOURCE])
+    if original_build["build_identity"] != build["build_identity"] or original_build["build_id"] != build["build_id"]:
         raise ValueError("original renderer execution receipt differs")
     config, _ = checked_plot_config(args.plot_config)
     pdf_export=manifest.get("pdf_export")
@@ -4454,7 +4491,7 @@ def record_verifier_attestation(args, manifest, build, output):
         "verifier_binary_sha256":build["binary_sha256"],
         "verified_fileset":manifest["filesystem_set"],
     }
-    attestation_dir = args.work_dir / "verifier-attestations"
+    attestation_dir = args.work_dir / VERIFIER_ATTESTATIONS
     reject_symlink_components(attestation_dir, "plot verifier attestations")
     attestation_dir.mkdir(parents=True, exist_ok=True)
     path = attestation_dir / (receipt["render_manifest_sha256"][:20] + "-" +
@@ -4764,9 +4801,9 @@ def cold_inputs(parser, *, comparison=True):
     parser.add_argument("--expected-root-sha256", required=not comparison)
     parser.add_argument("--expected-value-sha256", required=not comparison)
     if comparison:
-        parser.add_argument("--results", metavar="PACKAGE",
-                            help="published or a pinned portable results package")
-        parser.add_argument("--result-manifest-sha256")
+        parser.add_argument("--results", metavar="SOURCE",
+                            help="published, an independent sample, or a pinned portable package")
+        parser.add_argument("--result-manifest-sha256", help=RESULT_PIN_HELP)
         parser.add_argument("--role", "--figure", action="append",
                             help="select a figure role (repeat to add more); see plot list")
         parser.add_argument('--trigger-comparison-root', type=Path,
@@ -4797,7 +4834,7 @@ def parser():
     sub = top.add_subparsers(dest="command", required=True)
     listing = sub.add_parser("list", help="list available saved figure roles and files")
     listing.add_argument("--results", default="published")
-    listing.add_argument("--result-manifest-sha256")
+    listing.add_argument("--result-manifest-sha256", help=RESULT_PIN_HELP)
     listing.add_argument("--plot-config", type=Path,
                          help="figure style for independent numerical role discovery")
     cold_render_parser = sub.add_parser(

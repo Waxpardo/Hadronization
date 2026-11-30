@@ -76,8 +76,8 @@ This inventory identifies every tracked file. The release includes generated sci
 | [pipeline/generate/study_contract.py](../pipeline/generate/study_contract.py) | Header generation and check command | Validates study definitions and generates the exact C++ contract. |
 | [pipeline/generate/submit.py](../pipeline/generate/submit.py) | Generation CLI | Plans, builds, reserves, submits and runs generation attempts. |
 | [pipeline/generate/independent.py](../pipeline/generate/independent.py) | Independent generation | Runs the ordinary producer and validator against the local sample and records accepted attempts. |
-| [pipeline/dataset.py](../pipeline/dataset.py) | Independent sample CLI | Creates pinned sample definitions and plans exact source and group populations. |
-| [pipeline/results.py](../pipeline/results.py) | Saved results | Resolves a pinned portable package and exports saved points with covariance keys. |
+| [pipeline/dataset.py](../pipeline/dataset.py) | Independent sample CLI | Plans exact source and group populations, runs the seven sample stages and validates receipts. |
+| [pipeline/results.py](../pipeline/results.py) | Saved results | Reads accepted sample reductions and pinned portable packages, lists roles and exports points with covariance keys. |
 | [pipeline/generate/validate_raw.cpp](../pipeline/generate/validate_raw.cpp) | Generation worker and analyzer | Checks raw schema, source authority, kinematics, ancestry and metadata. |
 
 ## Analysis

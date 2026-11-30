@@ -183,7 +183,7 @@ def reduce(arguments):
 
 def plot(arguments):
     command = [sys.executable, str(ROOT / "pipeline/plot/run.py")] + arguments
-    return subprocess.run(command, cwd=str(ROOT)).returncode
+    return subprocess.run(command).returncode
 
 
 def package(arguments):

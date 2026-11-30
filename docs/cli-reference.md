@@ -60,7 +60,9 @@ Pass `run --stage` with one stage at a time.
 before reuse. For a downstream correction, supply `--stage-revision` with
 the full Git commit and stage configuration pins, and `--revision-output`
 to retain accepted ancestors in a separate destination. Set a changed
-drawing scope or style in a distinct output. See the
+drawing scope or style in a distinct output. Plot recovery verifies the
+recorded drawing sources against the authorized revision's local Git objects.
+Keep those objects available when auditing an earlier plot receipt. See the
 [sample quickstart](quickstart.md#plan-an-independent-sample).
 
 With `--stage generate --backend condor`, choose one scheduler action.
@@ -81,6 +83,8 @@ receipt. For a copied package, supply its independently recorded
 and, for portable packages, the exact shipped files. Use `sample status` to
 audit raw and intermediate lineage. See the
 [saved-result quickstart](quickstart.md#read-or-visualize-saved-numbers).
+
+Write package-backed exports outside the source package.
 
 ### `./hadronization generate`
 
@@ -808,6 +812,9 @@ Use `--results published`, a saved sample, a pinned portable package, or the
 explicit numerical ROOT and both numerical pins. Select repeatable `--role`
 values from `plot list`. Independent packages can render supported roles
 for the first time into a fresh `--output` directory.
+When reading a portable package, put new output and all work directories
+outside the package. Plot commands resolve explicit relative paths from
+the invoking directory.
 
 **Side effects:** Local-mutating.
 
@@ -836,6 +843,8 @@ Inspect its syntax before use:
 ### `./hadronization plot verify-render-cold`
 
 Reopen every canvas and write verifier attestation in scratch.
+Shipped figures may serve as read-only verification input. Put the work
+directory and its renderer cache and attestations outside the package.
 
 **Side effects:** Local-mutating cache.
 

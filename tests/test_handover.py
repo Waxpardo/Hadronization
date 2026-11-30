@@ -1,6 +1,8 @@
 """Independent sample planning, immutable pins and saved figure selection."""
 
 from concurrent.futures import ThreadPoolExecutor
+import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -251,6 +253,41 @@ class IndependentSample(unittest.TestCase):
 
 
 class SavedResultSelection(unittest.TestCase):
+    def test_plot_and_results_guard_canonical_package_destinations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            work = base / "work"
+            package = work / "bin"
+            package.mkdir(parents=True)
+            manifest = package / "manifest.json"
+            manifest.write_bytes(dataset.canonical({
+                "schema": results.PACKAGE_SCHEMA, "state": "EXACT_PORTABLE_FILESET", "files": {}}))
+            pin = dataset.sha(manifest)
+            alias = base / "alias"
+            alias.symlink_to(package, target_is_directory=True)
+            saved = results.SavedResults(package, pin)
+            for destination in (package, package / "../bin/nested/output", alias / "new"):
+                with self.subTest(destination=destination):
+                    with self.assertRaisesRegex(ValueError, "inside protected results package"):
+                        saved.guard_write_destinations(destination)
+            saved.guard_write_destinations(base / "work/bin-preview/figure")
+
+            cli = [str(dataset.ROOT / "hadronization")]
+            source = ["--results", str(package), "--result-manifest-sha256", pin]
+            for arguments in [
+                ["plot", "render-cold", *source, "--output", str(base / "preview"),
+                 "--work-dir", str(work)],
+                ["plot", "render-cold", "--results", ".", "--result-manifest-sha256", pin,
+                 "--output", "preview", "--work-dir", str(base / "external")],
+                ["results", "export", *source, "--output", str(alias / "export.json")],
+            ]:
+                with self.subTest(arguments=arguments):
+                    result = subprocess.run([*cli, *arguments], cwd=package, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("inside protected results package", result.stderr)
+                    self.assertEqual(saved.verify_bytes(), 0)
+                    self.assertEqual(set(base.iterdir()), {work, alias})
+
     def test_independent_plot_roles_exclude_an_absent_reference(self):
         rows = [{"tune": "JUNCTIONS", "reference_tune": ""}]
         self.assertFalse(plot.checked_tune_ratio_layout(
@@ -291,6 +328,61 @@ class SavedResultSelection(unittest.TestCase):
         self.assertNotIn("trigger_comparison_root", resolved)
         self.assertNotIn("baryon_meson_comparison_root", resolved)
         self.assertTrue(resolved["numerics_root"].is_file())
+
+
+class FigureRevisionSources(unittest.TestCase):
+    def test_source_and_recipe_pins_follow_git_revision_after_checkout_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*arguments):
+                return subprocess.check_output([
+                    "git", "-C", str(root), "-c", "user.name=Figure fixture",
+                    "-c", "user.email=fixture@example.invalid", *arguments],
+                    text=True, stderr=subprocess.PIPE).strip()
+
+            git("init", "-q")
+            roles = [results.TRIGGER_COMPARISON, results.BARYON_MESON_COMPARISON]
+            names = plot.drawing_source_files(plot.INDEPENDENT_NUMERICS, plot.COMPANION_ROLES.values())
+            recipes = {"config/trigger-comparison.json", "config/baryon-meson-comparison.json"}
+            for name in [*names, *sorted(recipes)]:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}\n", encoding="ascii")
+            git("add", ".")
+            git("commit", "-qm", "First figure revision")
+            first = git("rev-parse", "HEAD")
+            pins = {name: dataset.sha(root / name) for name in names}
+            identity = dict(schema="hadronization_plot_renderer_build_v1", source_sha256=pins[plot.RENDERER_SOURCE],
+                            compiler="fixture", root="fixture", flags=["-O2"])
+            receipt = dict(schema="hadronization_plot_renderer_build_receipt_v1",
+                           build_id=hashlib.sha256(plot.canonical(identity).encode("ascii")).hexdigest(),
+                           build_identity=identity, binary_sha256="1" * 64)
+            manifest = dict(source_sha256=pins, renderer_build=receipt)
+            revision = dict(source_commit=first, config_sha256={n: dataset.sha(root / n) for n in recipes})
+
+            (root / "README.md").write_text("Documentation only\n", encoding="ascii")
+            git("add", "README.md")
+            git("commit", "-qm", "Documentation only")
+            docs_only = git("rev-parse", "HEAD")
+            for name in (plot.RENDERER_SOURCE, *sorted(recipes)):
+                (root / name).write_text('{"different": true}\n', encoding="ascii")
+            git("commit", "-qam", "Change renderer and companion recipes")
+            changed = git("rev-parse", "HEAD")
+
+            with patch.object(dataset, "ROOT", root), patch.object(plot, "build_renderer") as build:
+                for commit in (first, docs_only):
+                    self.assertEqual(dataset.verify_figure_sources(
+                        manifest, plot.INDEPENDENT_NUMERICS, roles, dict(revision, source_commit=commit)),
+                        {name: {} for name in recipes})
+                for commit, error in ((changed, "render.cpp"), ("0" * 40, "unavailable locally")):
+                    with self.assertRaisesRegex(ValueError, error):
+                        dataset.verify_figure_sources(
+                            manifest, plot.INDEPENDENT_NUMERICS, roles, dict(revision, source_commit=commit))
+                mutant = copy.deepcopy(manifest)
+                mutant["renderer_build"]["build_id"] = "0" * 64
+                with self.assertRaisesRegex(ValueError, "canonical build identity"):
+                    dataset.verify_figure_sources(mutant, plot.INDEPENDENT_NUMERICS, roles, revision)
+                build.assert_not_called()
 
 
 class ExposureKernel(unittest.TestCase):
