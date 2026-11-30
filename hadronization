@@ -196,9 +196,8 @@ def build_parser():
         prog="hadronization",
         description="Generate, analyze, reduce and render heavy-flavour ROOT data.")
     sub = parser.add_subparsers(dest="command", required=True)
-    from pipeline import dataset, results
-    dataset.add_parser(sub)
-    results.add_parser(sub)
+    sub.add_parser("sample", help="define and run independent samples", add_help=False)
+    sub.add_parser("results", help="inspect and export saved results", add_help=False)
     sub.add_parser("doctor", help="report required and optional capabilities")
     generate_parser = sub.add_parser("generate", help="build/describe nominal generation work")
     generate_parser.add_argument("--submit", action="store_true",
@@ -239,6 +238,14 @@ def build_parser():
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("sample", "results"):
+        if sys.argv[1] == "sample":
+            from pipeline import dataset as interface
+        else:
+            from pipeline import results as interface
+        parser = argparse.ArgumentParser(prog="hadronization")
+        interface.add_parser(parser.add_subparsers(dest="command", required=True))
+        return interface.command(parser.parse_args())
     if len(sys.argv) > 1 and sys.argv[1] == "analyze":
         return analyze(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "query":
@@ -258,12 +265,6 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "package":
         return package(sys.argv[2:])
     args = build_parser().parse_args()
-    if args.command == "sample":
-        from pipeline import dataset
-        return dataset.command(args)
-    if args.command == "results":
-        from pipeline import results
-        return results.command(args)
     if args.command == "doctor":
         return doctor()
     if args.command == "generate":
