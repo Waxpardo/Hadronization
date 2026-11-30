@@ -1,12 +1,24 @@
-# Quickstart for the published 300M sample
+# Researcher handover guide for the published 300M sample
 
 [Documentation index](../README.md#documentation)
 
-The Git checkout includes the numerical results and all 71 shipped PDF/PNG
-pairs for 300 million accepted events. Start with the [PDFs](../data/results/figures/pdfs)
-or [PNGs](../data/results/figures/pngs) in any viewer. Use the commands below
-from the repository root. See [installation](installation.md) for the runtime
-each task needs.
+The Git checkout includes the numerical results and 71 PDF/PNG pairs for
+300 million accepted events. Pick the earliest stage that has the
+information you need.
+
+| What you want to do | Minimum inputs | Where to start |
+| --- | --- | --- |
+| Open an existing figure | Included [PDFs](../data/results/figures/pdfs) or [PNGs](../data/results/figures/pngs) and a viewer | Open the file directly. This runs no computation. |
+| List roles or verify the included package bytes | Git checkout and standard-library Python | [Verify and browse](#verify-and-browse-the-package) |
+| Export existing values, errors and statuses | Saved numerical ROOT and PyROOT | [Export saved numbers](#read-or-visualize-saved-numbers). Reads the reduced archive without accessing events. |
+| Select figures, edit presentation or draw a new view of saved quantities | Saved numerical ROOT and relevant companions for the renderer, or a JSON export for the example | [Render](#reproduce-a-figure), [change the style](#try-a-presentation-variant) or [draw saved errors](#read-or-visualize-saved-numbers). The numerical inputs stay unchanged. |
+| Recalculate a comparison companion | Saved numerical ROOT with parent yields, plus fine and shared primitives for summed baryon/meson ratios | Use the [trigger comparison](workflow.md#compare-trigger-samples) or [summed baryon/meson reducer](workflow.md#compare-summed-baryon-and-meson-yields). These dedicated reducers use retained covariance inputs and bypass event analysis, query building and full reduction. |
+| Change supported profiles, grouping or activity percentile classes | Compatible analysis request, merged collection, exact query support rows and their pinned receipts | [Reduce](workflow.md#numerical-reduction), then render the roles you need. The [grouping example](workflow.md#reduce-grouped-families) starts from the same retained query. |
+| Explore a new sparse projection | Public merged ROOT files and PyROOT | [Project within retained axes](../data/README.md#explore-sparse-projections). Histogram Sumw2 and the final block jackknife covariance describe different uncertainties. |
+| Expand pair acceptance or redefine a quantity missing from the retained data | Upstream inputs that retain the required information | Check [supported limits](#unfinished-capabilities) and the [data map](../data/README.md). A downstream setting cannot recover discarded information. |
+
+Use the commands below from the repository root. See [installation](installation.md)
+for the runtime each task needs.
 
 Set `WORK` to a new absolute directory in your own writable scratch space.
 Keep work, exports and new figure directories outside the input package.
@@ -32,7 +44,11 @@ A Git checkout with Python 3.9 or later is enough for these commands.
 
 Verification checks the exact file set and 170 file digests against the
 repository's independent manifest pin, including all 71 PDF/PNG pairs.
-It does a byte check. Figure listing reads the saved drawing index, and
+It refuses undeclared files, including OS metadata such as `.DS_Store`.
+Use a pristine package directory or preserve the extra files elsewhere.
+Keep the original manifest and its pin.
+
+Figure listing reads the saved drawing index, and
 results listing also reads the saved point index by role, tune and
 quantity. Opening saved ROOT values requires PyROOT. Use the deeper
 [package verifier](cli-reference.md#hadronization-package-verify) to verify
@@ -58,11 +74,16 @@ PNG under `pngs/`. Verification reads the selected roles from the output
 manifest, reopens the saved figure products and writes its attestation
 in the external work directory.
 
-Repeat `--role` to select more views. Examples include `correlations.charm`
-and `correlations.beauty`, `balancing.integrated.charm` and
-`balancing.integrated.beauty`, `balancing.activity.charm`, and the saved
-companions `balancing.trigger_comparison` and `balancing.baryon_meson.all_triggers`.
-A role can produce several pages.
+Repeat `--role` to select more views. A role can produce several pages.
+
+| View | Role |
+| --- | --- |
+| Charged-primary multiplicity | `multiplicity.composite` |
+| Charm and beauty pair correlations | `correlations.charm`, `correlations.beauty` |
+| Integrated balancing yields | `balancing.integrated.charm`, `balancing.integrated.beauty` |
+| Balancing by activity class | `balancing.activity.charm`, `balancing.activity.beauty` |
+| Baryon-trigger divided by meson-trigger balancing yields | `balancing.trigger_comparison` |
+| Summed baryon yield divided by summed meson yield | `balancing.baryon_meson.all_triggers` |
 
 ## Read or visualize saved numbers
 
@@ -84,6 +105,16 @@ in that bin, a dimensionless quantity. Available uncertainties, including
 available zeros, appear as points. The example skips flow bins and
 unavailable uncertainties. Each exported row retains its bin edges,
 units, center status and uncertainty status even if no point can be drawn.
+
+For the saved MONASH integrated charm balancing yields with a
+Λc⁺ trigger (PDG 4122), export the opposite-sign minus same-sign yield per
+trigger. The output keeps the signed associate identities.
+
+```sh
+./hadronization results export --results published \
+  --role balancing.integrated.charm --tune MONASH --trigger 4122 \
+  --quantity os_minus_ss_per_trigger --output "$WORK/monash-lambdac-balancing.json"
+```
 
 The JSON preserves exact binary64 hexadecimal numbers or null, full point
 keys, signed PDG IDs where applicable and jointly keyed covariance factors.
@@ -120,8 +151,26 @@ PYCODE
   --output "$WORK/multiplicity-variant"
 ```
 
-See [plot settings](configuration.md#presentation-settings) for supported
-fonts, geometry and display options.
+For all-tune correlations, use the supplied presentation file. Both
+correlation roles use the same published numerical archive.
+
+```sh
+./hadronization plot render-cold --results published \
+  --role correlations.charm --role correlations.beauty \
+  --plot-config config/plot-all-tune.json --work-dir "$WORK/all-tune-work" \
+  --output "$WORK/all-tune-correlations"
+./hadronization plot verify-render-cold --results published \
+  --plot-config config/plot-all-tune.json --work-dir "$WORK/all-tune-work" \
+  --output "$WORK/all-tune-correlations"
+```
+
+The [plot settings reference](configuration.md#presentation-settings)
+identifies editable fields such as text size, axis padding and correlation
+display factors. Schema and fixed style metadata must satisfy the
+renderer contract. Typography or panel behavior outside the supported
+settings requires a change to the renderer. The D+ preset
+`config/plot-dplus.json` requires the matching numerical recipe from
+[`reduce run --charm-trigger 411`](workflow.md#numerical-reduction).
 
 ## Use a relocated package
 
@@ -143,3 +192,13 @@ For rendering, replace `--results published` with the same package path
 and pin. Put all output and scratch in separate directories. To explore
 beyond the saved results, see the [merged ROOT downloads and retained
 input guide](../data/README.md#download-merged-root).
+
+## Unfinished capabilities
+
+The supported handover uses the existing 300M package. The
+[independent-sample interface](independent-samples.md) is experimental.
+Arbitrary event counts and 250,000-event jobs remain unqualified for new
+production, and a JUNCTIONS execution issue is unresolved. Full-η analysis
+and independently configurable multiplicity windows are outside the
+accepted release. Exact recomputation within the supported selections
+requires [custodian-access query support and receipts](../data/README.md#external-data-and-retention).

@@ -4,11 +4,26 @@
 
 The `HF_RUN3_V1` result contains 300 million successful events from 3,000 accepted sources. MONASH, JUNCTIONS and CLOSEPACKING each contribute 100 million events in ten original blocks.
 
-Use the [published-sample quickstart](../docs/quickstart.md) to work from the
-files included in the Git checkout. Sparse projections use the public
-[merged ROOT downloads](#download-merged-root). Exact recomputation also
-needs the query support shards and collection records from the
-[data custodian](#external-data-and-retention).
+Start with the [researcher handover guide](../docs/quickstart.md) for tasks
+that use the files included in the Git checkout.
+
+## Data locations
+
+| Layer | Where to get it | What it supports |
+| --- | --- | --- |
+| Included results | [Numerical ROOT](results/numerical/numerics.root), [family products](results/numerical/family-products/), [exports](results/numerical/exports/), [PDFs](results/figures/pdfs/), [PNGs](results/figures/pngs/) and the [trigger](results/figures/trigger-comparison.root) and [baryon/meson](results/figures/baryon-meson-comparison.root) ROOT companions | Saved values, covariance and figures. The family products retain primitives for recalculating the supported comparisons. |
+| Public merged ROOT | [GitHub release](https://github.com/Waxpardo/Hadronization/releases/tag/hf-run3-all-origin-20261007), [downloader](fetch-merged.py) and [download manifest](merged-download.json). Three files, 11,024,344,504 bytes in total. Allow 24 GB of local working space. | New sparse projections within the stored axes and original blocks. |
+| Raw events | Nikhef `/data/alice/ipardoza/hf/project/deploys/hadronization-clean-20260822/data/raw`. The [bulk storage record](bulk-storage.json) and [raw manifest](raw_manifest.jsonl) cover 3,000 accepted files and 284,750,292,184 bytes. | Repeating event analysis when the raw records contain the needed information. |
+| Analyzed records | Nikhef `/data/alice/ipardoza/hf/project/deploys/hadronization-clean-20260822/data/analyzed/HF_RUN3_V1`. The [analyzed inventory](analyzed-inventory.json) covers 323 files and 158,720,142,481 bytes. | Rebuilding the supported query inputs. |
+| Query support | Nikhef `/data/alice/ipardoza/hf/project/phasea-all-origin-production-20261003/bulk/shard-*/attempt-00/workspace/`. The [collection index](merged/index.json) identifies the exact 323 ROOT files and attempts, totaling 69,805,257,918 bytes. | Exact retained rows for numerical reduction and source closure. Use the index for membership. |
+| Site merged ROOT | Nikhef `/data/alice/ipardoza/hf/project/phasea-all-origin-production-20261003/bulk/merged-v1/`. The [partition locators](merged/index.json) and [merge verification](merged/merge-verification.json) record the same file hashes as the public copies. | The merged sparse inputs used with query support for exact reduction. |
+
+The Nikhef paths are recorded locators. Current availability requires a
+separate check. Use your own Nikhef account and arrange authorized access
+with the [data custodian](#external-data-and-retention). Keep provenance
+records, checksums and closure receipts alongside their inputs. Exact
+production reduction needs the query support and its closure as well as
+the merged ROOT files.
 
 ## Included results
 
@@ -39,7 +54,7 @@ The raw inventory records 284,750,292,184 ROOT bytes. The attempt ledger does no
 
 ## Verify or change figures
 
-Use the [published-sample quickstart](../docs/quickstart.md) for a byte check,
+Use the [researcher handover guide](../docs/quickstart.md) for a byte check,
 figure and numerical role lists, a selected PDF/PNG render, a filtered
 numerical export, a visualization example and an editable style example.
 
@@ -52,9 +67,8 @@ render with the [renderer dependencies](../docs/installation.md) uses the
 same saved numerical inputs and writes its own PDF/PNG pairs, ROOT canvas
 archive, drawing records and manifest.
 
-The [all-tune correlation presentation](../config/plot-all-tune.json)
-uses saved values with a different display. Select a correlation role and pass
-this path as `--plot-config` with a fresh output directory. To change the
+The [all-tune correlation example](../docs/quickstart.md#try-a-presentation-variant)
+renders a different view of saved values into a fresh output directory. To change the
 signed recipe for the trigger comparison, use
 [the comparison workflow](../docs/workflow.md#compare-trigger-samples).
 The full default figure set includes 69 base pairs and one pair for each

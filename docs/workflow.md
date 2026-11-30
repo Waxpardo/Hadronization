@@ -4,8 +4,8 @@
 
 ## Choose an entry point
 
-Use the [published 300M results](quickstart.md) to verify or browse the
-package, export saved estimates and render figures from the checkout.
+Use the [researcher handover guide](quickstart.md) to verify or browse the
+published 300M package, export saved estimates and render figures from the checkout.
 For projections within the stored axes, download the
 [merged sparse ROOT files](../data/README.md#download-merged-root).
 Exact reduction also needs the query support shards and collection
@@ -370,6 +370,11 @@ Use `config/plot-dplus.json` with D+ numerical results. Keep the selected config
 
 This optional step needs a verified numerical archive with the integrated parent yields. It computes supplementary ratios without repeating query construction or event analysis. Set `NUMERICS_ROOT_SHA256` and `NUMERICS_VALUE_SHA256` to independently preserved parent hashes. Set `TRIGGER_RECIPE_SHA256` to the reviewed recipe file hash.
 
+For the published sample, point `--numerics-root` to
+`data/results/numerical/numerics.root` and use the matching hashes from
+the [published numerical report](../data/results/numerical/report.json).
+Keep the output and work directory under the separate `RUN_ROOT`.
+
 ```sh
 ./hadronization reduce compare-triggers \
   --numerics-root "$RUN_ROOT/numerical/numerics.root" \
@@ -393,6 +398,14 @@ The figure directory includes the companion and `supplemental.balancing.trigger_
 ## Compare summed baryon and meson yields
 
 This optional derivation reuses the verified retained fine-species and shared-trigger primitives. It does not repeat event generation, query construction or the full numerical reduction. Set the hashes from the verified numerical report and family-product manifest.
+
+For the published sample, point `--numerics-root` to
+`data/results/numerical/numerics.root` and use
+`data/results/numerical/family-products` for `--family-products` in the
+reducer and renderer. Use the published [numerical report](../data/results/numerical/report.json)
+and [family manifest](../data/results/numerical/family-products/manifest.json)
+with their independently verified package pin. Keep `RUN_ROOT` separate
+from the package.
 
 ```sh
 ./hadronization reduce compare-baryon-meson \

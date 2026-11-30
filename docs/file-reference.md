@@ -2,7 +2,7 @@
 
 [Documentation index](../README.md#documentation)
 
-This inventory identifies every tracked file. The release includes generated scientific products described by the [data model](data-model.md). Paths below link to their exact repository contents.
+This inventory identifies every tracked file. Start with `hadronization` for user-facing stages and `setup.sh` for environment setup. The caller column identifies the internal helpers used by each stage. The [command reference](cli-reference.md) lists supported entry points and the [data model](data-model.md) explains the generated scientific products.
 
 ## Entry points and metadata
 
@@ -80,6 +80,7 @@ This inventory identifies every tracked file. The release includes generated sci
 | [pipeline/generate/study_contract.py](../pipeline/generate/study_contract.py) | Header generation and check command | Validates study definitions and generates the exact C++ contract. |
 | [pipeline/generate/submit.py](../pipeline/generate/submit.py) | Generation CLI | Plans, builds, reserves, submits and runs generation attempts. |
 | [pipeline/generate/independent.py](../pipeline/generate/independent.py) | Independent generation | Runs the ordinary producer and validator against the local sample and records accepted attempts. |
+| [pipeline/generate/independent_condor.py](../pipeline/generate/independent_condor.py) | Independent generation on Condor | Pins plans and scheduler approvals, releases held jobs one at a time and collects validated outputs. |
 | [pipeline/dataset.py](../pipeline/dataset.py) | Independent sample CLI | Plans exact source and group populations, runs the seven sample stages and validates receipts. |
 | [pipeline/results.py](../pipeline/results.py) | Saved results | Reads accepted sample reductions and pinned portable packages, lists roles and exports points with covariance keys. |
 | [pipeline/generate/validate_raw.cpp](../pipeline/generate/validate_raw.cpp) | Generation worker and analyzer | Checks raw schema, source authority, kinematics, ancestry and metadata. |
@@ -120,6 +121,7 @@ This inventory identifies every tracked file. The release includes generated sci
 | [pipeline/reduce/accounting.py](../pipeline/reduce/accounting.py) | Reducer | Joins campaign, raw manifest and attempts into source and trial accounting. |
 | [pipeline/reduce/archive.py](../pipeline/reduce/archive.py) | Cold renderer and package reader | Public import facade for the numerical ROOT reader. |
 | [pipeline/reduce/archive_v4.py](../pipeline/reduce/archive_v4.py) | Numerical writer and reader | Writes and checks direct ROOT tables, typed graph and CSV/TeX exports. |
+| [pipeline/reduce/family_product_stream.hpp](../pipeline/reduce/family_product_stream.hpp) | Native reduction and readback | Reads ordered ROOT rows for family yields and checks the keys, values and variances used in comparisons. |
 | [pipeline/reduce/native.py](../pipeline/reduce/native.py) | Native runner | Reads sparse additive primitives and exact support through checked collection APIs. |
 | [pipeline/reduce/native_engine.cpp](../pipeline/reduce/native_engine.cpp) | Native runner | Evaluates requested observables and emits values, deletion factors and primitive receipts. |
 | [pipeline/reduce/native_runner.py](../pipeline/reduce/native_runner.py) | Public reducer | Builds the estimator, maps exact inputs and checks native output streams. |
@@ -150,7 +152,10 @@ This inventory identifies every tracked file. The release includes generated sci
 | [tests/test_cli.py](../tests/test_cli.py) | Development suite | Public dispatch, environment setup, cleanup confinement and cold imports. |
 | [tests/test_family_groups.py](../tests/test_family_groups.py) | Development suite | Signed saved-state membership, additive block grouping, shared denominators and ROOT products. |
 | [tests/test_generator.py](../tests/test_generator.py) | Development suite | Native particle rules, seed/card materialization and optional producer linkage. |
+| [tests/test_handover.py](../tests/test_handover.py) | Development suite | Checks sample plans, seed reservations, result roles and protection of saved packages during plotting. |
 | [tests/test_hygiene.py](../tests/test_hygiene.py) | Development suite | Tracked topology, permitted file families, include resolution and output exclusions. |
+| [tests/test_independent_companion_oracle.py](../tests/test_independent_companion_oracle.py) | Development suite | Derives trigger and baryon/meson comparison results from fixture event rows and checks the saved ROOT companions against them. |
+| [tests/test_independent_policy.py](../tests/test_independent_policy.py) | Development suite | Checks sample resource limits, runtime identity and serial release of approved Condor jobs. |
 | [tests/test_nonzero_chain_fixture.py](../tests/test_nonzero_chain_fixture.py) | Development suite | Explicit fresh destinations for synthetic builder and oracle. |
 | [tests/test_individual_species.py](../tests/test_individual_species.py) | Development suite | Catalog partition, identity-map mutants, signed pair domain and separate block primitives. |
 | [tests/test_plot_cold.py](../tests/test_plot_cold.py) | Development suite | Numerical-only drawing, signed labels, statuses, axes, inset, layouts, error-band gaps, PDF font embedding and repeatable export. |

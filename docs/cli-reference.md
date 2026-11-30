@@ -14,6 +14,76 @@ historical `generate` command requires `--submit` and a nonempty
 eligible plan for scheduler contact. The experimental `sample run`
 interface documents its separate Condor actions below.
 
+## Command index
+
+Prefix each indexed command with `./hadronization`. Follow its link for
+options and input requirements. For the common published-sample tasks,
+start with the [researcher handover guide](quickstart.md).
+
+### Saved results
+
+| Commands | Inputs, outputs and side effects |
+| --- | --- |
+| [results list](#hadronization-results), [results verify](#hadronization-results), [plot list](#hadronization-plot-list) | Read the saved package or sample and print roles or verification status. |
+| [results export](#hadronization-results) | Reads saved numerical ROOT and writes selected values, uncertainties and statuses as JSON. |
+| [plot render-cold](#hadronization-plot-render-cold) | Reads numerical inputs and presentation settings and writes a new PDF/PNG figure package. |
+| [plot verify-render-cold](#hadronization-plot-verify-render-cold), [plot verify-review-packet](#hadronization-plot-verify-review-packet) | Check saved or synthetic figure products against the numerical inputs and write verification scratch or cache. |
+| [package build](#hadronization-package-build), [package verify](#hadronization-package-verify) | Build copies bound inputs into a new package. Verify reads a package and writes verification scratch or cache. |
+
+### Deeper analysis
+
+| Commands | Inputs, outputs and side effects |
+| --- | --- |
+| [analyze plan](#hadronization-analyze-plan), [analyze run](#hadronization-analyze-run) | Plan reads source records and writes the packing plan. Run reads raw ROOT and writes analyzed shards and receipts. |
+| [analyze verify](#hadronization-analyze-verify), [analyze explain](#hadronization-analyze-explain) | Check or explain plans and analyzed products. Native receipt checks may write a compiler cache. |
+| [query prepare-pack](#hadronization-query-prepare-pack), [query census](#hadronization-query-census), [query build](#hadronization-query-build) | Prepare the binary pack, make a dictionary from analyzed inputs, or write a query workspace. |
+| [query verify](#hadronization-query-verify), [query scan](#hadronization-query-scan) | Check or scan retained query data while writing verifier cache or scratch. |
+| [collection create](#hadronization-collection-create), [collection verify](#hadronization-collection-verify), [collection admit](#hadronization-collection-admit) | Create writes an index from accepted workspaces. Verify and admit read indexes and the required closure records. |
+| [merge build](#hadronization-merge-build), [merge verify](#hadronization-merge-verify) | Build writes merged ROOT and receipts. Verify compares them against their parents and can write an optional verification receipt. |
+| [fine](#hadronization-fine) | Reads a merged collection with exact support and writes a signed-species inventory with optional occupied cells. |
+| [reduce run](#hadronization-reduce-run) | Reads admitted merged and exact query inputs and writes the numerical package. |
+| [reduce verify](#hadronization-reduce-verify), [reduce explain](#hadronization-reduce-explain) | Verify numerical results and optionally print provenance. Both write temporary export-check files. |
+| [reduce compare-triggers](#hadronization-reduce-compare-triggers), [reduce compare-baryon-meson](#hadronization-reduce-compare-baryon-meson) | Read saved numerical inputs and family primitives as required, then write new comparison products. |
+
+### Environment and maintenance
+
+| Commands | Inputs, outputs and side effects |
+| --- | --- |
+| [doctor](#hadronization-doctor) | Reads the configured runtime and prints diagnostics. |
+| [verify](#hadronization-verify) | Runs the development suite and writes temporary build and test outputs. |
+| [clean](#hadronization-clean) | Lists cache and build residue by default. `--apply` deletes eligible files. |
+
+### Experimental production and advanced scheduler tools
+
+| Commands | Inputs, outputs and side effects |
+| --- | --- |
+| [sample init](#hadronization-sample) | Reads a definition and writes the independent sample and source reservations. |
+| [sample runtime](#hadronization-sample), [sample plan](#hadronization-sample), [sample status](#hadronization-sample) | Read runtime or sample records and print runtime identity, a stage plan or current status. |
+| [sample run](#hadronization-sample) | Reads a sample and writes stage outputs or prepares an inert plan. Explicit Condor actions can submit jobs, release the next approved held v2 job or collect receipts. Worker flags are internal. |
+| [generate](#hadronization-generate) | Reads campaign/source records and lists generation work by default. Explicit `--submit` can submit eligible sources. |
+| [condor prepare](#hadronization-condor-prepare), [condor bind-site](#hadronization-condor-bind-site), [condor preflight](#hadronization-condor-preflight), [condor screen-plan](#hadronization-condor-screen-plan) | Read source, runtime or site bindings and write bundles, check scratch or a screening plan. |
+| [condor worker](#hadronization-condor-worker), [condor collect](#hadronization-condor-collect), [condor collect-screen](#hadronization-condor-collect-screen) | The internal worker writes one attempt. Collectors read accepted attempts and write production or test-only closure. |
+| [condor render-collector](#hadronization-condor-render-collector), [condor stage-dag](#hadronization-condor-stage-dag), [condor stage-screen-dag](#hadronization-condor-stage-screen-dag) | Read sealed bundles and write local launch directories. The native Condor submit commands are separate. |
+
+## Scripts and ROOT macros
+
+| Helper | Use and dependencies |
+| --- | --- |
+| `source ./setup.sh` | Loads the configured environment in Bash or zsh using Python and the installed runtime. Follow the [installation setup](installation.md#configure-one-machine). |
+| [`python3 data/fetch-merged.py --output DIRECTORY`](#python3-datafetch-mergedpy) | Fetches and restores merged ROOT files using Python, GitHub access and local storage. Add `--verify-only` for a local, read-only checksum check. |
+| `python3 docs/examples/plot_uncertainty.py POINTS.json NEW.pdf --tune MONASH` | Reads an exported JSON point selection and writes a new PDF with PyROOT. Follow the [uncertainty example](quickstart.md#read-or-visualize-saved-numbers). |
+| [`python3 pipeline/generate/runtime.py`](#python3-pipelinegenerateruntimepy) with `shell`, `json` or `check` | Resolves installed dependencies and prints shell exports, a runtime description or status. |
+| `python3 pipeline/generate/submit.py` with [`plan`](#python3-pipelinegeneratesubmitpy-plan) or [`build`](#python3-pipelinegeneratesubmitpy-build) | Planning reports inventory and can write a plan, build or submit with explicit flags. Build compiles the producer or raw validator using the configured runtime. |
+| `python3 pipeline/generate/submit.py` with [`worker`](#python3-pipelinegeneratesubmitpy-worker) or [`record-outcome`](#python3-pipelinegeneratesubmitpy-record-outcome) | Internal worker and outcome-recording entry points. They can write attempt, validation or outcome records. |
+| [`python3 pipeline/generate/study_contract.py`](#python3-pipelinegeneratestudy_contractpy) with `check` or `generate` | Validates the study and compares or writes the generated C++ header. |
+| [`python3 pipeline/query/site_probe.py`](#python3-pipelinequerysite_probepy) | Tests the approved execution, compiler and storage environment. Requires allocated endpoints and writes probe records. |
+
+The checkout ships no standalone interactive ROOT `.C` macros. The stage
+wrappers build and invoke the C++ producer, raw validator, analyzer, query
+tool, support scanner, numerical engine and renderer. The [file inventory](file-reference.md)
+identifies each program and its caller. The fixture programs are development
+tools for synthetic tests.
+
 ## Main command
 
 ### `./hadronization doctor`
@@ -1210,8 +1280,6 @@ Source: [pipeline/query/site_probe.py](../pipeline/query/site_probe.py).
 - Package construction must receive the exact configuration used for its figure directory.
 
 Successful commands return zero. Argument-parser errors normally return 2. Scientific and file-contract failures normally return 2 outside the Condor boundary. Query transient operating-system failures can return 75. Condor uses 42 for deterministic failure and 75 for classified transient failure.
-
-Compiled C++ executables are implementation interfaces invoked by these Python commands. They do not share an argparse help interface. Their usage and transport formats reside in their source files. Run the public stage commands to preserve provenance and path checks.
 
 ## Merged ROOT downloads
 
