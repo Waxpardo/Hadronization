@@ -67,7 +67,7 @@ Version 2.5 retains each catalogued final heavy species in separate signed-PDG b
 
 The published recipe maps each of 202 open-heavy states to itself after query construction. The result package includes selected-state primitives, identity-mapped primitives and shared trigger denominators. The [workflow](docs/workflow.md#build-a-reusable-query) explains construction and the [fine-species export](docs/workflow.md#collection-and-physical-merge).
 
-The native estimator computes pooled results and delete-one-source-block jackknife covariance. `numerics.root` stores values, uncertainties, covariance factors, statuses and provenance. The renderer reads these numerical results without recomputing observables.
+The published campaign uses pooled results and delete-one-original-source-block jackknife covariance. Independent samples pool the observed counts and use ten tune-local event groups with their actual exposures. A tune with fewer than ten successful events retains defined centers and withholds the affected standard errors. `numerics.root` stores values, uncertainties, covariance factors, statuses and provenance. The renderer uses saved numerical and family products, so an independent portable package can support figures beyond the pages it ships. See [saved-result access](docs/quickstart.md#read-or-visualize-saved-numbers).
 
 ## Main choices
 

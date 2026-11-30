@@ -61,7 +61,18 @@ sum or selection that changes the estimator belongs in the
 deletion factors or the existing comparison commands.
 
 For a copied portable package, pass `--results /path/to/package` with the
-independently recorded `--result-manifest-sha256`.
+independently recorded `--result-manifest-sha256` for its `manifest.json`.
+For a saved sample, pass the digest of `receipts/reduce.json` with the same
+option. Omitting that pin trusts the local sample receipt. `results verify`
+checks saved numerical products and, for a package, the exact shipped files.
+Run `sample status` for a full audit of the original sample and its ancestry.
+
+The independent `plot list` output distinguishes `available_figure_roles`
+from `shipped_figure_roles`. Draw an available role into a new directory,
+including roles absent from the shipped pages. `--plot-config` selects a
+different independent style for listing and drawing. The comparison pages
+use existing numerical or family products. See the
+[plot command reference](cli-reference.md#hadronization-plot-list).
 
 ## Plan an independent sample
 
@@ -125,6 +136,7 @@ archive records the ten actual group populations per tune and signed covariance
 factors where defined. Samples with fewer than ten successful events in a tune
 retain defined centers and explicitly withhold its affected standard errors.
 Samples without MONASH retain absolute figures and omit MONASH-reference panels.
+See the [sample command reference](cli-reference.md#hadronization-sample).
 
 After a downstream interruption, inspect `sample status` and run the same
 stage with `--resume`. It verifies the accepted parent receipts, stage

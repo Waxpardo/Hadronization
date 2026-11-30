@@ -426,6 +426,43 @@ def source_members(definition):
     } for index, row in enumerate(definition["sources"])]
 
 
+def accepted_receipt(directory, pin, stage, digest):
+    check_digest(digest, f"{stage} receipt")
+    path = artifact_path(directory, f"receipts/{stage}.json")
+    if sha(path) != digest:
+        raise ValueError(f"{stage} receipt SHA-256 differs from its pin")
+    receipt = read_json(path)
+    if (receipt["stage"] != stage or receipt["state"] != "valid"
+            or receipt["definition_sha256"] != pin
+            or set(receipt["parents"]) != set(PARENTS[stage])):
+        raise ValueError(f"{stage} receipt differs from the accepted stage or sample")
+    for parent, parent_digest in receipt["parents"].items():
+        check_digest(parent_digest, f"{parent} parent receipt")
+    return receipt
+
+
+def accepted_revision(directory, pin, stage, receipt):
+    artifacts = receipt["artifacts"]
+    identity_name = receipt.get("revision_artifact", f"stage-attempts/{stage}/revision.json")
+    if not identity_name.startswith(f"stage-attempts/{stage}/") or not identity_name.endswith("/revision.json"):
+        raise ValueError("stage revision artifact is outside its attempt area")
+    path = artifact_path(directory, identity_name)
+    digest = artifacts.get(identity_name)
+    check_digest(digest, f"{stage} revision")
+    if receipt.get("revision_sha256") != digest or sha(path) != digest:
+        raise ValueError(f"{stage} stage revision differs from its receipt pin")
+    identity = read_json(path)
+    if (identity["schema"] != "hadronization_sample_stage_revision_v1"
+            or identity["stage"] != stage
+            or identity["definition_sha256"] != pin or identity["parents"] != receipt["parents"]
+            or set(identity["config_sha256"]) != set(STAGE_CONFIGS[stage])):
+        raise ValueError(f"{stage} stage revision differs from its recorded parents")
+    check_digest(identity["source_commit"], "stage source commit", 40)
+    for name, digest in identity["config_sha256"].items():
+        check_digest(digest, name)
+    return identity_name, identity
+
+
 def validate_stage(directory, definition, pin, stage, receipt):
     artifacts = receipt["artifacts"]
     for name, expected in artifacts.items():
@@ -438,18 +475,7 @@ def validate_stage(directory, definition, pin, stage, receipt):
 
         validate_generation(directory, definition, pin, receipt)
         return
-    identity_name = receipt.get("revision_artifact", f"stage-attempts/{stage}/revision.json")
-    if not identity_name.startswith(f"stage-attempts/{stage}/") or not identity_name.endswith("/revision.json"):
-        raise ValueError("stage revision artifact is outside its attempt area")
-    identity = read_json(artifact_path(directory, identity_name))
-    if (receipt.get("revision_sha256") != artifacts[identity_name]
-            or identity["schema"] != "hadronization_sample_stage_revision_v1" or identity["stage"] != stage
-            or identity["definition_sha256"] != pin or identity["parents"] != receipt["parents"]
-            or set(identity["config_sha256"]) != set(STAGE_CONFIGS[stage])):
-        raise ValueError(f"{stage} stage revision differs from its recorded parents")
-    check_digest(identity["source_commit"], "stage source commit", 40)
-    for name, digest in identity["config_sha256"].items():
-        check_digest(digest, name)
+    identity_name, identity = accepted_revision(directory, pin, stage, receipt)
     expected = {identity_name}
     if stage == "analyze":
         from pipeline.analyze import run
@@ -542,19 +568,12 @@ def validate_stage(directory, definition, pin, stage, receipt):
         if artifacts[style_name] != drawing["style_sha256"]:
             raise ValueError("accepted plot style bytes differ from the drawing revision")
         expected.add(style_name)
-        expected.update(figure_artifacts(directory, "figures",
-            read_json(directory/"receipts/reduce.json")["artifacts"], identity,
-            drawing["roles"],drawing["style_sha256"]))
+        expected.update(figure_artifacts(directory, "figures", identity,
+                                        drawing["roles"], drawing["style_sha256"]))
     elif stage == "package":
-        from pipeline.results import IndependentPackageResults
-
-        manifest = "package/manifest.json"
-        packaged = IndependentPackageResults(directory/"package",artifacts[manifest])
-        if packaged.manifest["upstream_receipts"] != receipt["parents"]:
-            raise ValueError("portable package differs from the accepted result receipts")
-        packaged.verify_bytes()
-        expected.add(manifest)
-        expected.update("package/"+name for name in packaged.manifest["files"])
+        manifest = package_expectation(directory, definition, identity)
+        expected.update(verify_sample_package(directory / "package", manifest,
+                                              artifacts["package/manifest.json"]))
     else:
         raise ValueError(f"{stage} has no complete-stage validator")
     require_inventory(receipt, expected)
@@ -821,36 +840,74 @@ def run_reduce(directory, definition, revision):
     return run_independent(directory, definition, revision)
 
 
-def figure_artifacts(directory, prefix, numerical, revision, roles=None, style_sha=None):
+def figure_artifacts(directory, prefix, revision, roles, style_sha, *, payload=None):
+    import gzip
     from pipeline.plot import run
+    from pipeline.reduce.projection import digest
+    from pipeline.results import FAMILY_MANIFEST, SampleResults
 
-    manifest_path = artifact_path(directory,f"{prefix}/manifest.json")
+    numerical = SampleResults(directory, revision["parents"]["reduce"])
+    style = artifact_path(directory, "plot-style.json")
+    config, config_sha = run.checked_plot_config(style)
+    if config_sha != style_sha:
+        raise ValueError("accepted plot style bytes differ from the drawing revision")
+    if payload is None:
+        payload = numerical.read()
+    context, adapter = run.cold_drawing_inputs(payload, config)
+    plan, pages = run.independent_drawing_scope(
+        payload, context, adapter, config, roles, has_family=numerical.has_family())
+    names = [name for name, _ in pages]
+    expected_roles = roles or list(dict.fromkeys(role for _, role in pages))
+    if "balancing.baryon_meson.all_triggers" in expected_roles:
+        numerical.family_inputs()
+    manifest_path = artifact_path(directory, f"{prefix}/manifest.json")
     manifest = read_json(manifest_path)
     expected_schema = run.SUBSET_FIGURE_SCHEMA if roles else run.FIGURE_SCHEMA
     expected_state = "VERIFIED_SELECTED_FIGURES" if roles else "COMPLETE"
-    if (manifest["schema"] != expected_schema or manifest["state"] != expected_state or
+    if (manifest["schema"] != expected_schema or manifest["state"] != expected_state
+            or manifest["version"] != ("1.0.0" if roles else "2.0.0") or
             manifest["campaign_state"] != "INDEPENDENT_SAMPLE_COMPLETE"
-            or manifest["plot_config_sha256"] != (style_sha or revision["config_sha256"]["config/plot.json"])
-            or manifest["numerics_root"]["sha256"] != numerical["numerical/numerics.root"]
-            or roles is not None and manifest["roles"] != roles):
+            or manifest["presentation_state"] != "INDEPENDENT_SAMPLE_COMPLETE"
+            or manifest["plot_config_sha256"] != style_sha
+            or manifest["image_layout"] != run.IMAGE_LAYOUT
+            or manifest["numerics_root"] != {
+                "logical_name": "numerics.root", "payload_schema": payload["schema"],
+                "sha256": numerical.artifacts["numerical/numerics.root"],
+                "bytes": artifact_path(directory, "numerical/numerics.root").stat().st_size,
+                "value_sha256": numerical.numerical_report()["value_sha256"],
+                "science_content_sha256": payload["science_content_sha256"]}
+            or manifest.get("result_source_sha256", numerical.manifest_sha) != numerical.manifest_sha
+            or manifest["roles"] != expected_roles or manifest["resolved_pages"] != names
+            or manifest["unavailable_views"] != plan["unavailable_views"]
+            or manifest["comparison_exclusions"] != payload["comparison_exclusions"]
+            or manifest["presentation_scope"] != run.drawing_presentation_scope(config, plan)):
         raise ValueError("figure manifest differs from the accepted numerical parent or drawing scope")
-    names = manifest["resolved_pages"]
     if (not names or len(set(names)) != len(names) or
             any(Path(name).name != name or not name.endswith(".pdf") for name in names)):
         raise ValueError("figure page inventory differs")
     expected = {run.CANVAS_NAME, run.RECORD_NAME}
     for name in names:
         expected.update((f"pdfs/{name}",f"pngs/{Path(name).stem}.png"))
-    for role, field, name in (
-            ("balancing.trigger_comparison","trigger_comparison","trigger-comparison.root"),
-            ("balancing.baryon_meson.all_triggers","baryon_meson_comparison","baryon-meson-comparison.root")):
-        if role in manifest['roles']:
-            if manifest[field]["path"] != name:
+    facts = {row["name"]: row for row in manifest["files"]}
+    for role, field in run.COMPANION_ROLES.items():
+        stem = field.replace("_", "-")
+        name = stem + ".root"
+        if role in expected_roles:
+            binding = manifest[field]
+            recipe = f"config/{stem}.json"
+            if (binding["path"] != name or binding["sha256"] != facts[name]["sha256"]
+                    or sha(ROOT / recipe) != revision["config_sha256"][recipe]
+                    or binding["recipe_sha256"] != digest(read_json(ROOT / recipe))):
                 raise ValueError("figure companion output differs")
             expected.add(name)
             if field == "baryon_meson_comparison":
-                expected.add("baryon-meson-comparison.csv")
-    facts = {row["name"]:row for row in manifest["files"]}
+                csv = "baryon-meson-comparison.csv"
+                if (binding["csv_path"] != csv or binding["csv_sha256"] != facts[csv]["sha256"]
+                        or binding["family_manifest_sha256"] != numerical.artifacts[FAMILY_MANIFEST]):
+                    raise ValueError("figure baryon/meson companion inputs or export differ")
+                expected.add(csv)
+        elif field in manifest:
+            raise ValueError("unexpected figure companion binding")
     if (set(facts) != expected or len(facts) != len(manifest["files"])
             or set(manifest["filesystem_set"]) != expected | {"manifest.json"}):
         raise ValueError("figure package does not have the exact drawing inventory")
@@ -859,6 +916,21 @@ def figure_artifacts(directory, prefix, numerical, revision, roles=None, style_s
         path = artifact_path(directory,f"{prefix}/{name}")
         if sha(path) != fact['sha256'] or path.stat().st_size != fact['bytes']:
             raise ValueError(f"sample figure bytes differ: {name}")
+    image_pairs = [(item["pdf"], item["png"], item["pdf_sha256"]) for item in manifest["image_pairs"]]
+    if image_pairs != [(f"pdfs/{name}", f"pngs/{Path(name).stem}.png",
+                        facts[f"pdfs/{name}"]["sha256"]) for name in sorted(names)]:
+        raise ValueError("figure PDF and PNG pairs differ from the expected pages")
+    record = gzip.decompress(artifact_path(directory, f"{prefix}/{run.RECORD_NAME}").read_bytes())
+    records = [line.split("\t") for line in record.decode("ascii").splitlines()
+               if line.startswith("PAGE\t")]
+    identities = [(row[1], row[2], int(row[3]), int(row[4])) for row in records]
+    counts = {(page["filename"], page["role"]): (page["page_index"], page["page_count"])
+              for page in plan["pages"]}
+    if (run.sha_bytes(record) != manifest["drawing_record_sha256"]
+            or identities != [(name, role, *counts.get((name, role), (1, 1))) for name, role in pages]):
+        raise ValueError("drawing-record pages differ from the resolved page domain")
+    run.verify_canvas_page_inventory(artifact_path(directory, f"{prefix}/{run.CANVAS_NAME}"),
+                                     pages, record)
     return {f"{prefix}/{name}" for name in expected | {"manifest.json"}}
 
 
@@ -867,14 +939,18 @@ def render_sample(directory, revision, prefix, config, roles=None):
 
     output = artifact_path(directory,prefix)
     work = artifact_path(directory,"plot-work")
-    numerical = read_json(directory/"receipts/reduce.json")
+    drawing = revision.get("drawing", {"roles": None,
+        "style_sha256": revision["config_sha256"]["config/plot.json"]})
+    if roles != drawing["roles"] or sha(config) != drawing["style_sha256"]:
+        raise ValueError("render arguments differ from the accepted drawing revision")
+    payload = None
     if not output.exists():
         args = SimpleNamespace(results=str(directory),
-            result_manifest_sha256=sha(directory/"receipts/reduce.json"),
+            result_manifest_sha256=revision["parents"]["reduce"],
             output=output,work_dir=work,role=roles,plot_config=config,
             expected_manifest_sha256=None)
-        run.render_cold(args)
-    names = figure_artifacts(directory,prefix,numerical["artifacts"],revision,roles,sha(config))
+        payload = run.render_cold(args)
+    names = figure_artifacts(directory, prefix, revision, roles, drawing["style_sha256"], payload=payload)
     return {name:sha(artifact_path(directory,name)) for name in names}
 
 
@@ -895,45 +971,72 @@ def run_plot_with_style(directory, revision, config):
     return artifacts
 
 
+def package_expectation(directory, definition, revision):
+    from pipeline.results import INDEPENDENT_PACKAGE_SCHEMA
+
+    pin = revision["definition_sha256"]
+    parents = revision["parents"]
+    if set(parents) != set(PARENTS["package"]):
+        raise ValueError("package revision needs the exact reduce and plot parents")
+    files = {}
+    for parent in PARENTS["package"]:
+        receipt = accepted_receipt(directory, pin, parent, parents[parent])
+        if parent == "plot" and receipt["parents"] != {"reduce": parents["reduce"]}:
+            raise ValueError("package plot does not bind the accepted reduction")
+        for name, digest in receipt["artifacts"].items():
+            source = artifact_path(directory, name)
+            check_digest(digest, name)
+            if not source.is_file() or sha(source) != digest:
+                raise ValueError(f"package source differs from accepted {parent} bytes: {name}")
+            fact = {"sha256": digest, "bytes": source.stat().st_size}
+            if name in files and files[name] != fact:
+                raise ValueError(f"conflicting package parent artifact: {name}")
+            files[name] = fact
+    style = files["plot-style.json"]
+    figure = read_json(artifact_path(directory, "figures/manifest.json"))
+    config_name = "presentation/plot.json"
+    if (config_name in files or "manifest.json" in files
+            or style["sha256"] != figure["plot_config_sha256"]):
+        raise ValueError("accepted figure style or package locator differs")
+    files[config_name] = style
+    return dict(schema=INDEPENDENT_PACKAGE_SCHEMA, state="EXACT_PORTABLE_FILESET",
+                campaign_uuid=definition["campaign_uuid"], definition_sha256=pin,
+                upstream_receipts=parents, files=files, plot_config={"path": config_name})
+
+
+def verify_sample_package(output, expected, manifest_sha=None):
+    from pipeline.results import IndependentPackageResults
+
+    digest = manifest_sha or sha(artifact_path(output, "manifest.json"))
+    packaged = IndependentPackageResults(output, digest)
+    if packaged.manifest != expected:
+        raise ValueError("portable package differs from the accepted parent inventory or identity")
+    packaged.verify_bytes()
+    return {"package/manifest.json": digest, **{
+        "package/" + name: fact["sha256"] for name, fact in expected["files"].items()}}
+
+
 def run_package(directory, definition, revision):
     import shutil
     import tempfile
     from pipeline.query.publication import publish_directory
-    from pipeline.results import INDEPENDENT_PACKAGE_SCHEMA, IndependentPackageResults
-
+    manifest = package_expectation(directory, definition, revision)
     output = artifact_path(directory,"package")
     if not output.exists():
         with tempfile.TemporaryDirectory(prefix=".package-",dir=directory) as temporary:
             stage = Path(temporary)/"package"
             stage.mkdir()
-            files = {}
-            for parent in PARENTS["package"]:
-                receipt = read_json(directory/f"receipts/{parent}.json")
-                for name, digest in receipt["artifacts"].items():
-                    source = artifact_path(directory,name)
-                    destination = stage/name
-                    destination.parent.mkdir(parents=True,exist_ok=True)
-                    shutil.copy2(source,destination)
-                    if sha(destination) != digest:
-                        raise ValueError(f"package copy differs from accepted {parent} bytes")
-                    files[name] = {"sha256":digest,"bytes":destination.stat().st_size}
-            figure = read_json(stage/"figures/manifest.json")
-            config = artifact_path(directory,"plot-style.json")
-            if sha(config) != figure["plot_config_sha256"]:
-                raise ValueError("accepted figure style bytes differ from the package config")
-            config_name = "presentation/plot.json"
-            (stage/"presentation").mkdir()
-            shutil.copy2(config,stage/config_name)
-            files[config_name] = {"sha256":sha(config),"bytes":config.stat().st_size}
-            manifest = dict(schema=INDEPENDENT_PACKAGE_SCHEMA,state="EXACT_PORTABLE_FILESET",
-                campaign_uuid=definition["campaign_uuid"],definition_sha256=revision["definition_sha256"],
-                upstream_receipts=revision["parents"],files=files,plot_config={"path":config_name})
+            config_name = manifest["plot_config"]["path"]
+            for name in manifest["files"]:
+                source = artifact_path(directory, "plot-style.json" if name == config_name else name)
+                destination = artifact_path(stage, name)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
             write_new(stage/"manifest.json",canonical(manifest))
-            IndependentPackageResults(stage,sha(stage/"manifest.json")).verify_bytes()
+            artifacts = verify_sample_package(stage, manifest)
             publish_directory(stage,output)
-    manifest = read_json(output/"manifest.json")
-    names = {"package/manifest.json", *("package/"+name for name in manifest["files"])}
-    return {name:sha(artifact_path(directory,name)) for name in names}
+            return artifacts
+    return verify_sample_package(output, manifest)
 
 
 def retain_ancestors(directory, destination, definition, pin, stage, resume):

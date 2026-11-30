@@ -28,16 +28,59 @@ Inspect its syntax before use:
 
 ### `./hadronization sample`
 
-Use `init` to reserve a local definition, `plan` to inspect its exact job
-and group populations, and `status` to verify local stage receipts.
-`run --stage generate|analyze|query|merge` invokes the corresponding local
-stage. See the [sample quickstart](quickstart.md#plan-an-independent-sample).
+Use `init` to reserve identities and write an immutable definition. `plan`
+shows successful-event targets and group populations. `status` audits the
+full receipt chain and its artifacts, including raw files. Pass `--sample`
+and, for independent authentication, `--definition-sha256` to `plan`,
+`status` and `run`.
+
+```sh
+./hadronization sample init --output /path/to/sample --events-per-tune 250001 --tunes junctions
+./hadronization sample plan --sample /path/to/sample
+```
+
+The default `--events-per-job 250000` splits 250,001 into 250,000 and 1.
+Use `--from-definition targets.json` in place of `--events-per-tune` and
+`--tunes` for unequal totals, for example
+`{"events_per_tune":{"MONASH":1000000,"JUNCTIONS":750001}}`.
+
+Pass `run --stage` with one stage at a time.
+
+| Stage | Accepted output |
+| --- | --- |
+| `generate` | Validated raw ROOT files for the exact sample plan. |
+| `analyze` | Analyzed shards with source receipts. |
+| `query` | Query shards and exact support rows. |
+| `merge` | Verified merged sparse ROOT files and lineage. |
+| `reduce` | Pinned numerical ROOT, report and saved family products. |
+| `plot` | Verified canvases and PDF/PNG pairs, with optional repeatable `--role` and `--plot-config`. |
+| `package` | Optional portable copy of the accepted reduction and figures. |
+
+`--resume` checks an interrupted stage against its parents and revision
+before reuse. For a downstream correction, supply `--stage-revision` with
+the full Git commit and stage configuration pins, and `--revision-output`
+to retain accepted ancestors in a separate destination. Set a changed
+drawing scope or style in a distinct output. See the
+[sample quickstart](quickstart.md#plan-an-independent-sample).
+
+With `--stage generate --backend condor`, choose one scheduler action.
+`--prepare` writes an inert plan. `--submit --plan-sha256 SHA256` contacts
+the configured scheduler for that pinned plan. `--collect` checks complete
+claims and writes the generation receipt. Native site runtime and the
+250,000-event job envelope require separate qualification. See
+[scheduler preparation](quickstart.md#prepare-htcondor-generation).
 
 ### `./hadronization results`
 
-Use `list` for available numerical and figure roles, `verify` for the exact
-portable fileset and `export` for filtered saved measurements with covariance
-keys. See the [saved-result quickstart](quickstart.md#read-or-visualize-saved-numbers).
+Use `list` for numerical and figure roles, `verify` for saved-product
+verification and `export` for filtered measurements with covariance keys.
+For a saved sample, `--result-manifest-sha256` takes the recorded
+`receipts/reduce.json` digest. Omitting the pin trusts the locally recorded
+receipt. For a copied package, supply its independently recorded
+`manifest.json` digest. `results verify` checks the saved numerical products
+and, for portable packages, the exact shipped files. Use `sample status` to
+audit raw and intermediate lineage. See the
+[saved-result quickstart](quickstart.md#read-or-visualize-saved-numbers).
 
 ### `./hadronization generate`
 
@@ -749,17 +792,30 @@ Sum all eligible retained fine species into baryon and meson balancing yields fo
 
 See [summed baryon-to-meson comparison](workflow.md#compare-summed-baryon-and-meson-yields) for an executable example.
 
+### `./hadronization plot list`
+
+List published figure roles or pass `--results` and
+`--result-manifest-sha256` to inspect an independent sample or package.
+The independent catalog labels renderable roles under
+`available_figure_roles` and shipped pages under `shipped_figure_roles`.
+Use `--plot-config` to discover roles for another independent style.
+Comparison roles require their saved numerical or family inputs.
+
 ### `./hadronization plot render-cold`
 
 Render verified numerical ROOT and publish matching PDFs and PNGs at 300 dpi.
+Use `--results published`, a saved sample, a pinned portable package, or the
+explicit numerical ROOT and both numerical pins. Select repeatable `--role`
+values from `plot list`. Independent packages can render supported roles
+for the first time into a fresh `--output` directory.
 
 **Side effects:** Local-mutating.
 
 | Option or argument | Type and default | Meaning |
 | --- | --- | --- |
-| `--numerics-root` | Path, **required** | Self-contained numerical ROOT input. |
-| `--expected-root-sha256` | string, **required** | Independent physical numerical-ROOT SHA-256. |
-| `--expected-value-sha256` | string, **required** | Independent decoded numerical-value digest. |
+| `--numerics-root` | Path, required without `--results` | Self-contained numerical ROOT input. |
+| `--expected-root-sha256` | string, required with `--numerics-root` | Independent physical numerical-ROOT SHA-256. |
+| `--expected-value-sha256` | string, required with `--numerics-root` | Independent decoded numerical-value digest. |
 | `--trigger-comparison-root` | Path, none | Optional numerical companion from `reduce compare-triggers`. |
 | `--expected-trigger-comparison-sha256` | String, none | Required physical pin when the companion is supplied. |
 | `--baryon-meson-comparison-root` | Path, none | Optional companion from `reduce compare-baryon-meson`. |

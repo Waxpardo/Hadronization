@@ -7,8 +7,11 @@ import math
 from pathlib import Path
 import re
 import sys
+import uuid
 
-from pipeline.dataset import ROOT, artifact_path, read_definition, read_json, sample_path, sha, stage_status
+from pipeline.dataset import (PARENTS, ROOT, accepted_receipt, accepted_revision,
+                              artifact_path, check_digest, read_definition, read_json,
+                              require_inventory, sample_path, sha)
 
 
 PUBLISHED = ROOT / "data/results"
@@ -17,6 +20,10 @@ PACKAGE_SCHEMA = "hadronization_portable_collaboration_package_v2"
 INDEPENDENT_PACKAGE_SCHEMA = "hadronization_independent_results_package_v1"
 TRIGGER_COMPARISON = "balancing.trigger_comparison"
 BARYON_MESON_COMPARISON = "balancing.baryon_meson.all_triggers"
+NUMERICS = "numerical/numerics.root"
+NUMERICAL_REPORT = "numerical/numerical-report.json"
+FAMILY_MANIFEST = "numerical/family-products/manifest.json"
+FAMILY_MEMBERS = {"families.root", "grouping-recipe.json", "paper-fine.root", "shared.root"}
 
 
 class SavedResults:
@@ -127,83 +134,213 @@ class SavedResults:
         return args
 
 
-class SampleResults(SavedResults):
-    """Read independently admitted numerical products before plotting or packaging."""
-
-    def __init__(self, source, manifest_sha=None):
-        self.directory = sample_path(Path(source))
-        self.definition, pin = read_definition(self.directory)
-        locator = artifact_path(self.directory, 'receipts/reduce.json')
-        if stage_status(self.directory,pin,through='reduce')['reduce']['state'] != 'valid':
-            raise ValueError('sample needs its complete verified reduce stage')
-        self.manifest_sha = sha(locator)
-        if manifest_sha is not None and manifest_sha != self.manifest_sha:
-            raise ValueError('sample reduce receipt SHA-256 differs from the supplied pin')
-        self.artifacts = read_json(locator)['artifacts']
-
-    def file(self, name):
-        path = artifact_path(self.directory,name)
-        if name not in self.artifacts or sha(path) != self.artifacts[name]:
-            raise ValueError(f'sample numerical artifact differs from the reduce receipt: {name}')
-        return path
+class IndependentResults(SavedResults):
+    """Common numerical access for independent samples and portable packages."""
 
     def numerical(self):
-        root = self.file('numerical/numerics.root')
-        report = read_json(self.file('numerical/numerical-report.json'))
-        return root,self.artifacts['numerical/numerics.root'],report['value_sha256']
+        root = self.file(NUMERICS)
+        root_sha = self.artifacts[NUMERICS]
+        report = self.numerical_report()
+        return root, root_sha, report["value_sha256"]
 
-    def verify_bytes(self):
-        for name in self.artifacts:
-            self.file(name)
-        return len(self.artifacts)
+    def numerical_report(self):
+        report = read_json(self.file(NUMERICAL_REPORT))
+        closure = report["admission_closure"]
+        recorded = closure["receipts"]
+        if (report["schema"] != "hadronization_independent_numerical_report_v1"
+                or closure["schema"] != "hadronization_independent_sample_admission_v1"
+                or closure["qualification"] != "INDEPENDENT_SAMPLE_DOMAIN_CLOSED"
+                or report["numerics_root_sha256"] != self.artifacts[NUMERICS]
+                or report["definition_sha256"] != self.definition_sha
+                or closure["definition_sha256"] != self.definition_sha
+                or report["campaign_uuid"] != self.campaign_uuid
+                or closure["campaign_uuid"] != self.campaign_uuid
+                or set(recorded) != {"generate", "analyze", "query", "merge"}
+                or FAMILY_MANIFEST in self.artifacts
+                and report["family_products_sha256"] != self.artifacts[FAMILY_MANIFEST]):
+            raise ValueError("saved numerical report differs from the accepted sample or products")
+        for name, digest in recorded.items():
+            check_digest(digest, f"recorded {name} receipt")
+        for name in ("value_sha256", "family_products_sha256"):
+            check_digest(report[name], name)
+        return report
 
-    def roles(self, value=None):
+    def family_inputs(self):
+        if FAMILY_MANIFEST not in self.artifacts:
+            return {}
+        path = self.file(FAMILY_MANIFEST)
+        manifest = read_json(path)
+        closure = self.numerical_report()["admission_closure"]
+        if (set(manifest["files"]) != FAMILY_MEMBERS
+                or manifest["runtime_map_sha256"] != closure["grouping_recipe_sha256"]
+                or manifest["source_sha256"] != closure["collection_index_sha256"]
+                or manifest["content_sha256"] != closure["collection_scientific_identity_sha256"]):
+            raise ValueError("saved family grouping differs from the numerical report")
+        for name, fact in manifest["files"].items():
+            member = f"numerical/family-products/{name}"
+            if (self.artifacts.get(member) != fact["sha256"]
+                    or self.file(member).stat().st_size != fact["bytes"]):
+                raise ValueError(f"saved family product differs from its manifest: {name}")
+        return {"family_products": path.parent, "family_manifest_sha256": self.artifacts[FAMILY_MANIFEST]}
+
+    def has_family(self):
+        return FAMILY_MANIFEST in self.artifacts and all(
+            f"numerical/family-products/{name}" in self.artifacts for name in FAMILY_MEMBERS)
+
+    def available_roles(self, value=None, style=None):
         from pipeline.plot import run
 
         payload = self.read() if value is None else value
-        config, _ = run.checked_plot_config(run.sample_plot_config(payload))
-        context, adapter = run.cold_drawing_inputs(payload,config)
+        config, _ = run.checked_plot_config(style or self.plot_style() or run.sample_plot_config(payload))
+        context, adapter = run.cold_drawing_inputs(payload, config)
+        _, pages = run.independent_drawing_scope(
+            payload, context, adapter, config, has_family=self.has_family())
         roles = {}
-        for page in run.drawing_plan(context,adapter,config)['pages']:
-            roles.setdefault(page['role'],[]).append(page['filename'])
-        recipes = run.sample_comparison_recipes(payload)
-        if 'trigger_comparison' in recipes:
-            roles[TRIGGER_COMPARISON] = ['supplemental.balancing.trigger_comparison.pdf']
-        if 'baryon_meson_comparison' in recipes:
-            roles[BARYON_MESON_COMPARISON] = ['supplemental.balancing.baryon-meson.all-triggers.pdf']
+        for name, role in pages:
+            roles.setdefault(role, []).append(name)
         return roles
 
+    def role_listing(self, value=None, style=None):
+        return {"available_figure_roles": self.available_roles(value, style),
+                "shipped_figure_roles": self.shipped_roles()}
+
     def plot_inputs(self, roles, verification=False):
-        root,root_sha,value_sha=self.numerical()
-        args=dict(numerics_root=root,expected_root_sha256=root_sha,expected_value_sha256=value_sha,
-                  _sample_independent=True)
-        if not roles or BARYON_MESON_COMPARISON in roles:
-            name='numerical/family-products/manifest.json'
-            args.update(family_products=self.file(name).parent,family_manifest_sha256=self.artifacts[name])
+        root, root_sha, value_sha = self.numerical()
+        args = dict(numerics_root=root, expected_root_sha256=root_sha,
+                    expected_value_sha256=value_sha, _sample_independent=True,
+                    _has_saved_family=self.has_family(),
+                    _saved_family_inputs=self.family_inputs,
+                    _result_source_sha256=self.manifest_sha)
+        style = self.plot_style()
+        if style is not None:
+            args["plot_config"] = style
         return args
 
 
-class IndependentPackageResults(SavedResults):
+class SampleResults(IndependentResults):
+    """Authenticate the saved reduction without traversing raw storage."""
+
+    def __init__(self, source, manifest_sha=None):
+        self.directory = sample_path(Path(source))
+        locator = artifact_path(self.directory, "receipts/reduce.json")
+        self.trust = "supplied_reduce_receipt_pin" if manifest_sha is not None else "local_reduce_receipt"
+        self.manifest_sha = sha(locator) if manifest_sha is None else manifest_sha
+        self.definition, self.definition_sha = read_definition(self.directory)
+        self.campaign_uuid = self.definition["campaign_uuid"]
+        self.receipt = accepted_receipt(self.directory, self.definition_sha, "reduce", self.manifest_sha)
+        self.artifacts = self.receipt["artifacts"]
+        _, self.revision = accepted_revision(self.directory, self.definition_sha, "reduce", self.receipt)
+
+    def file(self, name):
+        path = artifact_path(self.directory,name)
+        if name not in self.artifacts or not path.is_file() or sha(path) != self.artifacts[name]:
+            raise ValueError(f'sample numerical artifact differs from the reduce receipt: {name}')
+        return path
+
+    def numerical_report(self):
+        report = super().numerical_report()
+        closure = report["admission_closure"]
+        if (closure["revision_sha256"] != self.receipt["revision_sha256"]
+                or closure["source_commit"] != self.revision["source_commit"]
+                or any(closure["receipts"][parent] != digest
+                       for parent, digest in self.receipt["parents"].items())):
+            raise ValueError("saved numerical report differs from the reduce revision or recorded parents")
+        return report
+
+    def verify_bytes(self):
+        self.numerical()
+        self.family_inputs()
+        revision_name = self.receipt.get("revision_artifact", "stage-attempts/reduce/revision.json")
+        require_inventory(self.receipt, {NUMERICS, NUMERICAL_REPORT, FAMILY_MANIFEST, revision_name,
+            *(f"numerical/family-products/{name}" for name in FAMILY_MEMBERS)})
+        return len(self.artifacts)
+
+    def plot_style(self):
+        return None
+
+    def shipped_roles(self):
+        return {}
+
+
+class IndependentPackageResults(IndependentResults):
     def __init__(self, source, manifest_sha):
         self.directory = sample_path(Path(source))
         self.manifest_sha = manifest_sha
         locator = artifact_path(self.directory,'manifest.json')
-        if not manifest_sha or sha(locator) != manifest_sha:
+        check_digest(manifest_sha, "independent package manifest")
+        if sha(locator) != manifest_sha:
             raise ValueError('portable independent results need their trusted manifest SHA-256')
         self.manifest = read_json(locator)
         if (self.manifest['schema'] != INDEPENDENT_PACKAGE_SCHEMA or
                 self.manifest['state'] != 'EXACT_PORTABLE_FILESET'):
             raise ValueError('independent results package schema differs')
+        self.definition_sha = self.manifest["definition_sha256"]
+        self.campaign_uuid = self.manifest["campaign_uuid"]
+        check_digest(self.definition_sha, "package definition")
+        identity = uuid.UUID(self.campaign_uuid)
+        if str(identity) != self.campaign_uuid or identity.version != 4:
+            raise ValueError("independent package campaign UUID differs")
+        parents = self.manifest["upstream_receipts"]
+        if set(parents) != set(PARENTS["package"]):
+            raise ValueError("independent package needs the reduce and plot receipt pins")
+        for parent, digest in parents.items():
+            check_digest(digest, f"packaged {parent} receipt")
+        files = self.manifest["files"]
+        self.artifacts = {}
+        for name, fact in files.items():
+            path = Path(name)
+            if (path.is_absolute() or ".." in path.parts or path.as_posix() != name
+                    or name in {".", "manifest.json"} or set(fact) != {"sha256", "bytes"}
+                    or type(fact["bytes"]) is not int or fact["bytes"] <= 0):
+                raise ValueError(f"invalid independent package member: {name}")
+            check_digest(fact["sha256"], name)
+            self.artifacts[name] = fact["sha256"]
+        if self.manifest["plot_config"] != {"path": "presentation/plot.json"}:
+            raise ValueError("independent package style locator differs")
+        mandatory = {NUMERICS, NUMERICAL_REPORT, "presentation/plot.json", "plot-style.json",
+                     "figures/manifest.json", "figures/drawing-record.tsv.gz", "figures/canvases.root"}
+        if not mandatory <= files.keys() or files["presentation/plot.json"] != files["plot-style.json"]:
+            raise ValueError("independent package is missing mandatory saved products or its accepted style")
+        family = {name for name in files if name.startswith("numerical/family-products/")}
+        if family and family != {FAMILY_MANIFEST,
+                                 *(f"numerical/family-products/{name}" for name in FAMILY_MEMBERS)}:
+            raise ValueError("independent package has an incomplete declared family product set")
 
-    def numerical(self):
-        root = self.file('numerical/numerics.root')
-        report = read_json(self.file('numerical/numerical-report.json'))
-        root_sha = self.manifest['files']['numerical/numerics.root']['sha256']
-        if (report['numerics_root_sha256'] != root_sha or
-                report['definition_sha256'] != self.manifest['definition_sha256'] or
-                report['campaign_uuid'] != self.manifest['campaign_uuid']):
-            raise ValueError('independent package numerical binding differs')
-        return root,root_sha,report['value_sha256']
+    def plot_style(self):
+        return self.file("presentation/plot.json")
+
+    def shipped_roles(self):
+        return super().roles()
+
+    def verify_bytes(self):
+        count = super().verify_bytes()
+        self.numerical_report()
+        self.family_inputs()
+        figures = read_json(self.file("figures/manifest.json"))
+        files = self.manifest["files"]
+        expected_figures = {"figures/manifest.json"}
+        for fact in figures["files"]:
+            name = "figures/" + fact["name"]
+            if name in expected_figures or files.get(name) != {
+                    "bytes": fact["bytes"], "sha256": fact["sha256"]}:
+                raise ValueError(f"independent package drawing binding differs: {name}")
+            expected_figures.add(name)
+        shipped = self.shipped_roles()
+        pages = {page for names in shipped.values() for page in names}
+        images = {f"figures/{kind}/{Path(page).stem}.{extension}"
+                  for page in pages for kind, extension in (("pdfs", "pdf"), ("pngs", "png"))}
+        if (expected_figures != {name for name in files if name.startswith("figures/")}
+                or not pages or pages != set(figures["resolved_pages"])
+                or set(shipped) != set(figures["roles"])
+                or len(pages) != len(figures["resolved_pages"])
+                or sum(map(len, shipped.values())) != len(pages)
+                or images != {name for name in expected_figures
+                              if name.startswith(("figures/pdfs/", "figures/pngs/"))}
+                or figures["plot_config_sha256"] != self.artifacts["presentation/plot.json"]
+                or figures["numerics_root"]["sha256"] != self.artifacts[NUMERICS]
+                or "baryon_meson_comparison" in figures and FAMILY_MANIFEST not in files):
+            raise ValueError("independent package saved figures differ from their prerequisites")
+        return count
 
 
 def open_results(source='published', manifest_sha=None):
@@ -309,20 +446,20 @@ def command(args):
                 role["points"] += 1
                 role["tunes"].add(row["tune_id"])
                 role["quantities"].add(row["quantity"])
-            if isinstance(saved, (SampleResults,IndependentPackageResults)):
+            if isinstance(saved, IndependentResults):
                 payload = saved.read()
                 for item in payload["points"]:
                     append(item["key"]["curve"])
-                roles = saved.roles(payload) if isinstance(saved,SampleResults) else saved.roles()
+                roles = saved.role_listing(payload)
             else:
                 with saved.file("numerical/exports/points.csv").open(newline="",encoding="utf-8") as stream:
                     for row in csv.DictReader(stream):
                         append(row)
-                roles = saved.roles()
+                roles = {"figure_roles": saved.roles()}
             value = {"numerical_roles": {
                 key: {field: sorted(item) if isinstance(item, set) else item
                       for field, item in role.items()} for key, role in counts.items()},
-                "figure_roles": roles}
+                **roles}
         elif args.results_command == "verify":
             value = {"manifest_sha256": saved.manifest_sha,
                      "verified_files": saved.verify_bytes()}
@@ -330,6 +467,9 @@ def command(args):
                 payload = saved.read()
                 value["verified_numerical_points"] = len(payload["points"])
                 value["science_content_sha256"] = payload["science_content_sha256"]
+                value["verification_scope"] = ("saved_numerical_products" if isinstance(saved, SampleResults)
+                                                else "portable_file_set_and_saved_numerical_products")
+                value["trust"] = getattr(saved, "trust", "supplied_package_manifest_pin")
         else:
             if args.output.exists() or args.output.is_symlink():
                 raise ValueError(f"export output already exists: {args.output}")

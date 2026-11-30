@@ -16,6 +16,36 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(shutil.which("root-config"), "ROOT is required")
 class BaryonMesonComparison(unittest.TestCase):
+    def test_independent_viewport_contains_signed_centers_and_error_endpoints(self):
+        from pipeline.plot import run as plot
+        from types import SimpleNamespace
+
+        config, _ = plot.checked_plot_config(ROOT / "config/plot.json")
+        recipe = json.loads((ROOT / "config/baryon-meson-comparison.json").read_text())
+        triggers = recipe["ordered_trigger_pdgs"]
+        observed = [(0., None), (-2., 4.), (3., 5.), (None, None)]
+        context = SimpleNamespace(independent=True, target_analysis_caption="TEST ONLY",
+                                  sample_caption=[], profile_definition={
+                                      "trigger_eta": {"high": (4.).hex()}, "trigger_pt": {"low": None}})
+        adapter = {"presentation": {"species_labels": {str(pdg): str(pdg) for pdg in triggers}}}
+        points = [dict(tune="MONASH", trigger_pdg=trigger, observable="R_BM",
+                       center=None if center is None else center.hex(),
+                       error=None if error is None else error.hex(),
+                       value_status="UNDEFINED" if center is None else "AVAILABLE",
+                       uncertainty_status="WITHHELD_UNCERTAINTY" if error is None else "AVAILABLE",
+                       reasons=[]) for trigger, (center, error) in zip(triggers, observed)]
+        value = dict(recipe=recipe, points=points, tunes=["MONASH"])
+        panel = plot.baryon_meson_comparison_page(value, context, adapter, config)["panels"][0]
+        self.assertLess(panel["y_range"][0], -6.)
+        self.assertGreater(panel["y_range"][1], 8.)
+        self.assertTrue(all(item["y"] > 1. - panel["margins"][3] for item in panel["annotations"]))
+        self.assertEqual([(p["y"], p["error"]) for p in panel["series"][0]["points"]], observed)
+        for point in points:
+            point.update(center=None, error=None, value_status="UNDEFINED",
+                         uncertainty_status="WITHHELD_UNCERTAINTY")
+        panel = plot.baryon_meson_comparison_page(value, context, adapter, config)["panels"][0]
+        self.assertEqual(panel["y_range"], [0., 1.16])
+
     def test_joint_native_estimator_and_invalid_ratio(self):
         blocks = [[float(i), float(2*i), 100.] for i in range(1, 11)]
         result = bm.estimate(blocks)

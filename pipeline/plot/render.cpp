@@ -1928,6 +1928,15 @@ bool DrawnPanelNote(const Page& page, const Panel& panel) {
       page.role.rfind("balancing.",0)!=0 &&
       page.role.rfind("correlations.",0)!=0;
 }
+double PanelXTitleY(const Page& page, const Panel& panel) {
+  if (page.role == "multiplicity.composite") {
+    if (panel.id == "upper.distribution" && panel.margins[2] > 0.)
+      return .065;
+    return .23;
+  }
+  return page.role == "spectra.signed_heavy" ? .18 : .09;
+}
+
 std::vector<ExpectedText> ExpectedPanelTexts(const Page& page,
                                              const Panel& panel,
                                              const std::vector<Page>& pages,
@@ -1982,9 +1991,7 @@ std::vector<ExpectedText> ExpectedPanelTexts(const Page& page,
     result.push_back(TextExpectation(
         panel.xTitle, p1 ? 1-panel.margins[1] :
             (panel.margins[0] + 1 - panel.margins[1]) / 2,
-        p1 ? (inset ? .08 : .23) :
-            (page.role=="spectra.signed_heavy" ? .18 : (inset ? .14 : .09)),
-        inset ? 15 : textPixels, 1, p1 ? 33 : 23));
+        PanelXTitleY(page, panel), textPixels, 1, p1 ? 33 : 23));
   }
   const bool drawn = PanelHasDrawing(page, panel, pages, panelIndex);
   if (!drawn) {
@@ -3248,13 +3255,12 @@ void DrawPage(const Page& page, const std::filesystem::path& output,
         !(CategoricalAxis(page,panel) && panel.id.rfind("lower.",0)==0)) {
       TLatex label; label.SetNDC(); label.SetTextFont(43);
       label.SetLineWidth(1);
-      label.SetTextSize(inset ? 15 : textPixels);
+      label.SetTextSize(textPixels);
       const bool p1 = page.role == "multiplicity.composite";
       label.SetTextAlign(p1 ? 33 : 23);
       label.DrawLatex(p1 ? 1-panel.margins[1] :
           (panel.margins[0]+1-panel.margins[1])/2,
-          p1 ? (inset ? .08 : .23) :
-              (page.role=="spectra.signed_heavy" ? .18 : (inset ? .14 : .09)),
+          PanelXTitleY(page, panel),
           panel.xTitle.c_str());
     }
     bool drawn = false;

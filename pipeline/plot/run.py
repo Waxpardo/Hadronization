@@ -39,6 +39,10 @@ COMPANION_ROLES = {
     "balancing.trigger_comparison": "trigger_comparison",
     "balancing.baryon_meson.all_triggers": "baryon_meson_comparison",
 }
+COMPANION_PAGES = {
+    "balancing.trigger_comparison": "supplemental.balancing.trigger_comparison.pdf",
+    "balancing.baryon_meson.all_triggers": "supplemental.balancing.baryon-meson.all-triggers.pdf",
+}
 IMAGE_LAYOUT = {"pdf": "pdfs", "png": "pngs"}
 PNG_POLICY = {"policy": "final_pdf_full_page_rgb_opaque_white_v1", "dpi": 300,
               "device": "png16m", "text_antialias_bits": 4,
@@ -3422,6 +3426,24 @@ def verify_canvas_archive(binary, environment, directory, record_payload,
         raise ValueError("ROOT canvas reopen verification failed: {}".format(
             completed.stderr.strip() or completed.stdout.strip()))
 
+
+def verify_canvas_page_inventory(path, pages, record):
+    """Check an existing canvas archive's keys and embedded drawing identities."""
+    import ROOT as pyroot
+
+    expected = {"drawing_record": "TObjString",
+                **{Path(name).stem: "TCanvas" for name, _ in pages}}
+    with pyroot.TFile.Open(str(path), "READ") as archive:
+        if not archive or archive.IsZombie():
+            raise ValueError("cannot reopen the figure canvas archive")
+        keys = [(key.GetName(), key.GetClassName(), key.GetCycle())
+                for key in archive.GetListOfKeys()]
+        if (len(keys) != len(expected)
+                or set(keys) != {(name, kind, 1) for name, kind in expected.items()}
+                or str(archive.Get("drawing_record").GetString()).encode("ascii") != record):
+            raise ValueError("canvas archive differs from the resolved drawings and record")
+
+
 def canonical_root_pdf(payload, filename):
     """Normalize ROOT's single-page classic PDF without touching drawing streams.
 
@@ -3850,6 +3872,19 @@ def cold_numerics(args):
                         args.expected_root_sha256,
                         args.expected_value_sha256)
 
+def drawing_presentation_scope(config, plan):
+    exclusions = {}
+    for _, reason in plan["exclusions"]:
+        exclusions[reason] = exclusions.get(reason, 0) + 1
+    return {
+        "correlation_view": config["layout"]["correlation_view"],
+        "correlation_display_scales": config["layout"].get("correlation_display_scales", {}),
+        "paper_trigger_pdgs": config["presets"]["paper_default"]["trigger_pdgs"],
+        "baryon_meson_trigger_pdgs": config["presets"]["paper_default"]["baryon_meson_trigger_pdgs"],
+        "exclusion_counts": exclusions,
+    }
+
+
 def cold_render_manifest(args, payload, config, config_sha, build, plan,
                          pages, record, pdf_export, png_export):
     files = []
@@ -3875,17 +3910,7 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
             "value_sha256": args.expected_value_sha256,
             "science_content_sha256": payload["science_content_sha256"]},
         "plot_config_sha256": config_sha,
-        "presentation_scope": {
-            "correlation_view": config['layout']['correlation_view'],
-            "correlation_display_scales": config['layout'].get(
-                'correlation_display_scales', {}),
-            "paper_trigger_pdgs": config['presets']['paper_default'][
-                'trigger_pdgs'],
-            "baryon_meson_trigger_pdgs": config['presets'][
-                'paper_default']['baryon_meson_trigger_pdgs'],
-            "exclusion_counts": {reason:sum(item[1] == reason for item in
-                plan['exclusions']) for reason in sorted({item[1] for item in
-                plan['exclusions']})}},
+        "presentation_scope": drawing_presentation_scope(config, plan),
         "target_campaign": ({"logical_name":"data/campaign.json",
                             "sha256":TARGET_CAMPAIGN_SHA256,
                             "bytes":TARGET_CAMPAIGN.stat().st_size}
@@ -3914,6 +3939,8 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
         result["resolved_pages"] = [page["filename"] for page in plan["pages"]]
         result["comparison_exclusions"] = payload["comparison_exclusions"]
         result["unavailable_views"] = plan["unavailable_views"]
+        if getattr(args, "_result_source_sha256", None):
+            result["result_source_sha256"] = args._result_source_sha256
     if getattr(args, "role", None):
         result.update(schema=SUBSET_FIGURE_SCHEMA, version="1.0.0",
                       state="VERIFIED_SELECTED_FIGURES", roles=args.role,
@@ -4002,7 +4029,8 @@ def add_baryon_meson_comparison(args, payload, context, adapter, config, plan,
             path, digest = args.output / binding['path'], binding['sha256']
             manifest_sha = manifest_sha or binding.get('family_manifest_sha256')
     supplied = (path, digest, products, manifest_sha)
-    derive_sample = path is None and getattr(args,'_sample_independent',False) and not verify
+    derive_sample = (path is None and products is not None
+                     and getattr(args,'_sample_independent',False) and not verify)
     if not derive_sample and any(item is not None for item in supplied) and any(item is None for item in supplied):
         raise ValueError('baryon/meson comparison requires ROOT, family products, and independent pins')
     if path is None and not derive_sample:
@@ -4078,23 +4106,36 @@ def baryon_meson_comparison_page(value, context, adapter, config):
             color=style['color'], marker=style['marker'], line_style=1,
             label=tune_display_name(tune), legend_label=tune_display_name(tune), emphasis='NORMAL',
             draw_mode='categories', points=points))
-    page = dict(filename='supplemental.balancing.baryon-meson.all-triggers.pdf',
+    page = dict(filename=COMPANION_PAGES[role],
         role=role, page_index=1, page_count=1, width=1100, height=620,
         text_pixels=26, information='', title='', header_bottom=.99,
         scientific_header='', style_header='class_patterns_sha256='+sha_bytes(
             canonical(config['style_identities']['class_line_patterns']).encode('ascii')),
         panels=[])
     lines = scientific_caption_lines(page, context)
-    annotations = [dict(x=.17, y=.72-i*.055, size=22., text=text)
+    caption_top = .93 if independent else .72
+    annotations = [dict(x=.17, y=caption_top-i*.055, size=22., text=text)
                    for i, text in enumerate(lines)]
+    bounds = []
+    if independent:
+        for item in series:
+            for point in item["points"]:
+                center, error = point["y"], point["error"]
+                if center is not None and math.isfinite(center):
+                    bounds.append(center)
+                    if error is not None:
+                        bounds.extend(endpoint for endpoint in (center - error, center + error)
+                                      if math.isfinite(endpoint))
+    y_range = _padded_range([0., 1., *bounds], .08) if bounds else [0., 1.16]
     panel = dict(id='baryon-meson.all-triggers', status='AVAILABLE',
         log_y=False, log_x=False, geometry=[0., 0., 1., .99],
-        margins=[.14, .035, .22, .035], x_range=[.5, 4.5], y_range=[0., 1.16],
+        margins=[.14, .035, .22, max(.22, .12 + .055 * len(lines)) if independent else .035],
+        x_range=[.5, 4.5], y_range=y_range,
         title='', x_title='Trigger Species',
         y_title='#it{Y}_{#font[42]{Baryon}}/#it{Y}_{#font[42]{Meson}}',
         note='', series=series, annotations=annotations, reuse=None,
         uncertainty_display='STANDARD', category_dividers=False,
-        legend=[.64, .61, .955, .80],
+        legend=[.64, .79, .955, .95] if independent else [.64, .61, .955, .80],
         guides=[dict(id='unity', x_low=.5, x_high=4.5, y_low=1., y_high=1.,
                      color='#777777', line_style=10, label='')],
         ticks=[dict(x=float(slot), label=label(trigger)) for slot, trigger in
@@ -4114,7 +4155,7 @@ def trigger_comparison_page(value, context, adapter, config):
         if str(pdg) not in labels:
             raise ValueError('trigger comparison species label is absent')
         return species_latex_label(pdg, labels[str(pdg)])
-    page = dict(filename='supplemental.balancing.trigger_comparison.pdf',
+    page = dict(filename=COMPANION_PAGES[role],
         role=role, page_index=1, page_count=1, width=1900, height=1050,
         text_pixels=34, information='', title='', header_bottom=.98,
         scientific_header='', style_header='class_patterns_sha256='+sha_bytes(
@@ -4173,9 +4214,47 @@ def trigger_comparison_page(value, context, adapter, config):
     move_annotation_blocks_from_panel_labels([page])
     return page
 
-def selected_drawing_plan(args, payload, context, adapter, config, *, verify=False):
+def independent_drawing_scope(payload, context, adapter, config, roles=None, *, has_family):
+    """Resolve the page domain without rendering or reading any drawing output."""
     plan = drawing_plan(context, adapter, config)
+    recipes = sample_comparison_recipes(payload)
+    pages = [(page["filename"], page["role"]) for page in plan["pages"]]
+    for role, recipe in COMPANION_ROLES.items():
+        if recipe in recipes and (recipe != "baryon_meson_comparison" or has_family):
+            pages.append((COMPANION_PAGES[role], role))
+    if roles:
+        if len(roles) != len(set(roles)):
+            raise ValueError("duplicate figure role; select each role only once")
+        available = {role for _, role in pages}
+        unknown = set(roles) - available
+        if "balancing.baryon_meson.all_triggers" in unknown and not has_family:
+            raise ValueError("baryon/meson comparison requires saved family products")
+        if unknown.intersection(COMPANION_ROLES):
+            raise ValueError("comparison figures require the inclusive four-trigger numerical scope")
+        if unknown:
+            raise ValueError("unavailable independent figure role(s): " + ", ".join(sorted(unknown))
+                             + "; use plot list")
+        plan["pages"] = [page for page in plan["pages"] if page["role"] in roles]
+        pages = [(name, role) for name, role in pages if role in roles]
+    return plan, pages
+
+
+def selected_drawing_plan(args, payload, context, adapter, config, *, verify=False):
     requested = getattr(args, "role", None) or []
+    if getattr(args, "_sample_independent", False):
+        plan, pages = independent_drawing_scope(
+            payload, context, adapter, config, requested, has_family=args._has_saved_family)
+        roles = {role for _, role in pages}
+        if "balancing.trigger_comparison" in roles:
+            add_trigger_comparison(args, payload, context, adapter, config, plan, verify=verify)
+        if "balancing.baryon_meson.all_triggers" in roles:
+            for name, value in args._saved_family_inputs().items():
+                setattr(args, name, value)
+            add_baryon_meson_comparison(args, payload, context, adapter, config, plan, verify=verify)
+        if [(page["filename"], page["role"]) for page in plan["pages"]] != pages:
+            raise ValueError("independent drawing differs from its resolved page domain")
+        return plan
+    plan = drawing_plan(context, adapter, config)
     if requested:
         if len(requested) != len(set(requested)):
             raise ValueError("duplicate figure role; select each role only once")
@@ -4206,7 +4285,7 @@ def resolve_cold_inputs(args, *, verify=False):
             raise ValueError("use --results or explicit numerical and companion pins")
         saved = saved_results(args)
         requested = getattr(args, "role", None)
-        if requested and not getattr(saved,'definition',None):
+        if requested and not hasattr(saved, "available_roles"):
             if len(requested) != len(set(requested)):
                 raise ValueError("duplicate figure role; select each role only once")
             unknown = set(requested) - set(saved.roles())
@@ -4309,6 +4388,7 @@ def render_cold(args):
     print("COLD_RENDERED OUTPUT={} ROOT_SHA256={} PAGES={}".format(
         output, args.expected_root_sha256,
         sum(name.endswith(".pdf") for name in manifest["filesystem_set"])))
+    return payload
 
 def verify_cold_files(args, payload, config_sha, build, plan, output,
                       binary, environment):
@@ -4718,6 +4798,8 @@ def parser():
     listing = sub.add_parser("list", help="list available saved figure roles and files")
     listing.add_argument("--results", default="published")
     listing.add_argument("--result-manifest-sha256")
+    listing.add_argument("--plot-config", type=Path,
+                         help="figure style for independent numerical role discovery")
     cold_render_parser = sub.add_parser(
         "render-cold", help="draw verified numerics.root")
     cold_inputs(cold_render_parser)
@@ -4738,11 +4820,13 @@ def main():
         elif args.command == "verify-render-cold":
             verify_render_cold(args)
         elif args.command == "list":
-            print(json.dumps(saved_results(args).roles(), indent=2, sort_keys=True))
+            saved = saved_results(args)
+            roles = saved.role_listing(style=args.plot_config) if hasattr(saved, "role_listing") else saved.roles()
+            print(json.dumps(roles, indent=2, sort_keys=True))
         else:
             verify_review_packet(args)
         return 0
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.CalledProcessError) as error:
         print("ERROR: {}".format(error), file=sys.stderr)
         return 2
 
