@@ -2,14 +2,14 @@
 
 [Documentation index](../README.md#documentation)
 
-The Git checkout includes the numerical results and 71 PDF/PNG pairs for
-300 million accepted events. Pick the earliest stage that has the
+The configured published package contains numerical results and 71 PDF/PNG pairs for
+300 million accepted events. The package may live outside the Git checkout; run `./hadronization data inspect` to see its location. Pick the earliest stage that has the
 information you need.
 
 | What you want to do | Minimum inputs | Where to start |
 | --- | --- | --- |
-| Open an existing figure | Included [PDFs](../data/results/figures/pdfs) or [PNGs](../data/results/figures/pngs) and a viewer | Open the file directly. This runs no computation. |
-| List roles or verify the included package bytes | Git checkout and standard-library Python | [Verify and browse](#verify-and-browse-the-package) |
+| Open an existing figure | The configured results directory, its `figures/pdfs` or `figures/pngs` folder, and a viewer | Open the file directly. This runs no computation. |
+| List roles or verify the current package bytes | Git checkout, configured package and standard-library Python | [Verify and browse](#verify-and-browse-the-package) |
 | Export existing values, errors and statuses | Saved numerical ROOT and PyROOT | [Export saved numbers](#read-or-visualize-saved-numbers). Reads the reduced archive without accessing events. |
 | Select figures, edit presentation or draw a new view of saved quantities | Saved numerical ROOT and relevant companions for the renderer, or a JSON export for the example | [Render](#reproduce-a-figure), [change the style](#try-a-presentation-variant) or [draw saved errors](#read-or-visualize-saved-numbers). The numerical inputs stay unchanged. |
 | Recalculate a comparison companion | Saved numerical ROOT with parent yields, plus fine and shared primitives for summed baryon/meson ratios | Use the [trigger comparison](workflow.md#compare-trigger-samples) or [summed baryon/meson reducer](workflow.md#compare-summed-baryon-and-meson-yields). These dedicated reducers use retained covariance inputs and bypass event analysis, query building and full reduction. |
@@ -34,7 +34,7 @@ export TMPDIR="$WORK/tmp"
 
 ## Verify and browse the package
 
-A Git checkout with Python 3.9 or later is enough for these commands.
+A Git checkout with Python 3.9 or later and access to the configured results package is enough for these commands.
 
 ```sh
 ./hadronization results verify --results published
@@ -132,7 +132,8 @@ remain the same. Use a fresh output directory and pass the same style to
 verification.
 
 ```sh
-cp data/results/config/plot.json "$WORK/custom-plot.json"
+RESULTS_DIR="$(python3 -c 'from pipeline.locations import location; print(location("results"))')"
+cp "$RESULTS_DIR/config/plot.json" "$WORK/custom-plot.json"
 python3 - "$WORK/custom-plot.json" <<'PYCODE'
 import json
 from pathlib import Path
@@ -180,7 +181,8 @@ published package. A copy of the published package uses the pin below.
 
 ```sh
 PACKAGE_SHA=7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e
-cp -R data/results "$WORK/portable-results"
+RESULTS_DIR="$(python3 -c 'from pipeline.locations import location; print(location("results"))')"
+cp -R "$RESULTS_DIR" "$WORK/portable-results"
 ./hadronization results verify --results "$WORK/portable-results" \
   --result-manifest-sha256 "$PACKAGE_SHA"
 ./hadronization results export --results "$WORK/portable-results" \

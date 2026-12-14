@@ -40,3 +40,11 @@ class Locations(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'retained metadata differs'):locations._metadata(self.root)
    for name in ('../escape','/absolute','x/../y'):
     with self.assertRaises(ValueError):locations._safe_relative(name)
+
+ def test_configured_results_pin_and_write_guard(self):
+  from pipeline import results
+  package=self.root/'results';self.write(package/'manifest.json',{'schema':results.PACKAGE_SCHEMA,'state':'EXACT_PORTABLE_FILESET','files':{}});pin=locations._sha(package/'manifest.json')
+  with patch.dict(os.environ,{},clear=True),patch.object(results,'ROOT',self.root),patch.object(results,'PUBLISHED_SHA256',pin):
+   saved=results.SavedResults('published');self.assertEqual(saved.directory,package);self.assertEqual(saved.verify_bytes(),0)
+   with self.assertRaisesRegex(ValueError,'inside protected'):saved.guard_write_destinations(package/'nested/output')
+   self.assertEqual(list(package.iterdir()),[package/'manifest.json'])

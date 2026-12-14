@@ -182,6 +182,9 @@ def reduce(arguments):
 
 
 def plot(arguments):
+    if arguments and arguments[0] == "verify-historical":
+        from pipeline.plot.historical import main as historical_main
+        return historical_main(arguments[1:])
     command = [sys.executable, str(ROOT / "pipeline/plot/run.py")] + arguments
     return subprocess.run(command).returncode
 
