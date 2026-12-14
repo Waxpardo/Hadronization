@@ -18,10 +18,14 @@ EXTRA={'historical_bundle'}
 
 
 def registry(root=ROOT):
+    explicit='HADRONIZATION_LOCATIONS' in os.environ
     path=Path(os.environ.get('HADRONIZATION_LOCATIONS',str(root/'config/locations.local.json')))
     if not path.is_absolute():path=root/path
-    if not path.exists():return {'schema':SCHEMA,'locations':{}}
-    if path.is_symlink() or not path.is_file():raise ValueError('locations registry must be a regular file')
+    if path.is_symlink():raise ValueError('locations registry must be a regular file')
+    if not path.exists():
+        if explicit:raise ValueError('explicit locations registry is missing: '+str(path))
+        return {'schema':SCHEMA,'locations':{}}
+    if not path.is_file():raise ValueError('locations registry must be a regular file')
     def unique(pairs):
         value={}
         for k,v in pairs:
@@ -66,8 +70,32 @@ def _metadata(root):
     return contract
 
 
+def _verify_execution_attestations(saved):
+    """Check the exact external reducer inputs recorded by the pinned package."""
+    package=json.loads(saved.file('numerical/package-manifest.json').read_text())
+    records=package['execution_attestation']
+    required={'collection_index','expected_sources','site_work','collector_closure','merge_receipt','merge_verification'}
+    if not isinstance(records,list) or len(records)!=len(required):raise ValueError('execution attestation domain differs')
+    by_role={}
+    for item in records:
+        if not isinstance(item,dict) or item.get('role') not in required or item['role'] in by_role:raise ValueError('execution attestation role differs')
+        path=Path(item['locator']);pin=item['sha256']
+        if not path.is_absolute() or not isinstance(pin,str) or not re.fullmatch(r'[0-9a-f]{64}',pin):raise ValueError('invalid execution attestation')
+        if not path.is_file() or _sha(path)!=pin:raise ValueError('missing or changed execution attestation: '+str(path))
+        by_role[item['role']]=item
+    if set(by_role)!=required:raise ValueError('execution attestation domain differs')
+    receipt=json.loads(Path(by_role['merge_receipt']['locator']).read_text())
+    parent=Path(receipt['parent_index_path']);pin=receipt['parent_index_sha256']
+    if (not parent.is_absolute() or not isinstance(pin,str) or not re.fullmatch(r'[0-9a-f]{64}',pin)
+            or receipt['merged_index_sha256']!=by_role['collection_index']['sha256']):raise ValueError('merge parent binding differs')
+    if not parent.is_file() or _sha(parent)!=pin:raise ValueError('missing or changed merge parent index: '+str(parent))
+    return {'attestations':len(by_role),'parent_index':str(parent),'parent_index_sha256':pin}
+
+
 def _verify_inputs(root,full_hash):
     contract=_metadata(root);raw=location('raw',root);analyzed=location('analyzed',root);query=location('query_bulk',root);merged=location('merged',root)
+    from pipeline.results import SavedResults
+    admission=_verify_execution_attestations(SavedResults('published'))
     ai=json.loads((root/'data/analyzed-inventory.json').read_text());index=json.loads((root/'data/merged/index.json').read_text())
     counts={'raw':0,'analyzed':0,'analyzed_receipts':0,'query_workspaces':0,'query_members':0,'merged':0};total=0
     def check(path,record,label):
@@ -102,7 +130,7 @@ def _verify_inputs(root,full_hash):
     expected=contract['planes']
     if counts['raw']!=expected['raw']['root_files'] or counts['analyzed']!=expected['analyzed']['root_files'] or counts['query_workspaces']!=expected['query']['root_files'] or counts['merged']!=expected['merged']['root_files']:
         raise ValueError('retained input counts differ')
-    return {'scope':'sha256_all_members' if full_hash else 'presence_size_and_query_manifest_hashes', 'counts':counts,'declared_member_bytes':total,'bulk_root_hashes_verified':bool(full_hash)}
+    return {'scope':'sha256_all_members' if full_hash else 'presence_size_and_query_manifest_hashes', 'counts':counts,'declared_member_bytes':total,'bulk_root_hashes_verified':bool(full_hash),'execution_admission':admission}
 
 
 def main(argv=None):

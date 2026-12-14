@@ -26,7 +26,7 @@ class Locations(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'schema'):locations.registry(self.root)
  def test_input_scope_and_hash_refusals(self):
   self.fixture()
-  with patch.dict(os.environ,{},clear=True),patch.object(locations,'METADATA_ANCHORS',self.anchors):
+  with patch.dict(os.environ,{},clear=True),patch.object(locations,'METADATA_ANCHORS',self.anchors),patch('pipeline.results.SavedResults'),patch.object(locations,'_verify_execution_attestations',return_value={'attestations':6}):
    x=locations._verify_inputs(self.root,False);self.assertEqual(x['scope'],'presence_size_and_query_manifest_hashes');self.assertEqual(x['counts']['raw'],1);self.assertFalse(x['bulk_root_hashes_verified']);self.assertTrue(locations._verify_inputs(self.root,True)['bulk_root_hashes_verified'])
    (self.root/'raw/TUNE/a.root').write_bytes(b'bad')
    self.assertFalse(locations._verify_inputs(self.root,False)['bulk_root_hashes_verified'])
@@ -48,3 +48,30 @@ class Locations(unittest.TestCase):
    saved=results.SavedResults('published');self.assertEqual(saved.directory,package);self.assertEqual(saved.verify_bytes(),0)
    with self.assertRaisesRegex(ValueError,'inside protected'):saved.guard_write_destinations(package/'nested/output')
    self.assertEqual(list(package.iterdir()),[package/'manifest.json'])
+
+ def test_explicit_missing_and_dangling_registry_refused(self):
+  with patch.dict(os.environ,{'HADRONIZATION_LOCATIONS':str(self.root/'missing.json')},clear=True):
+   with self.assertRaisesRegex(ValueError,'explicit locations registry is missing'):locations.registry(self.root)
+  link=self.root/'dangling';link.symlink_to(self.root/'missing.json')
+  with patch.dict(os.environ,{'HADRONIZATION_LOCATIONS':str(link)},clear=True):
+   with self.assertRaisesRegex(ValueError,'regular file'):locations.registry(self.root)
+  with patch.dict(os.environ,{},clear=True):
+   self.local.unlink();self.assertEqual(locations.location('results',self.root),self.root/'data/results')
+ def test_attestation_and_parent_loss_or_change_refused(self):
+  roles=('collection_index','expected_sources','site_work','collector_closure','merge_receipt','merge_verification')
+  records=[]
+  for role in roles:
+   path=self.root/(role+'.json');path.write_text('{}\n');records.append({'role':role,'locator':str(path),'sha256':locations._sha(path)})
+  parent=self.root/'parent.json';parent.write_text('{"parent":true}\n')
+  receipt=self.root/'merge_receipt.json';receipt.write_text(json.dumps({'parent_index_path':str(parent),'parent_index_sha256':locations._sha(parent),'merged_index_sha256':records[0]['sha256']}));records[4]['sha256']=locations._sha(receipt)
+  manifest=self.root/'package.json';manifest.write_text(json.dumps({'execution_attestation':records}))
+  class Saved:
+   def file(self,name):return manifest
+  self.assertEqual(locations._verify_execution_attestations(Saved())['attestations'],6)
+  for path in [*(Path(x['locator']) for x in records),parent]:
+   old=path.read_bytes();path.write_bytes(old+b'x')
+   with self.assertRaisesRegex(ValueError,'missing or changed'):locations._verify_execution_attestations(Saved())
+   path.unlink()
+   with self.assertRaisesRegex(ValueError,'missing or changed'):locations._verify_execution_attestations(Saved())
+   path.write_bytes(old)
+  self.assertEqual(locations._verify_execution_attestations(Saved())['attestations'],6)
