@@ -22,9 +22,9 @@ To verify the *original* 71 figures with the separately pinned historical source
 On the retained Nikhef layout, the tested AlmaLinux 9 image and local runtime can be entered from a fresh login as follows (the image uses a mutable `latest` tag):
 
 ```sh
-export PROJECT=/data/alice/ipardoza/hf/project/lean-migration-20261214
+export PROJECT=/data/alice/ipardoza/hf/project/deploys/hadronization-clean-20260822
 apptainer exec --cleanenv --no-home /cvmfs/unpacked.cern.ch/gitlab-registry.cern.ch/sft/docker/alma9-core:latest /bin/bash
-cd /data/alice/ipardoza/hf/project/lean-migration-20261214
+cd /data/alice/ipardoza/hf/project/deploys/hadronization-clean-20260822
 source ./setup.sh
 export PATH=/data/alice/ipardoza/hf/project/full-eta-pdfinfo-r4-20261105/bin:/data/alice/ipardoza/hf/project/publication-data-20260923/pdf-tools/bin:$PATH
 ./hadronization data verify --scope results
