@@ -1,0 +1,142 @@
+{
+  "input_inventories": {
+    "data/analyzed-inventory.json": "22f0013b42984a6a7bf76556d880fd4de9cf230680ff6ce5a51f2f2be0934ed7",
+    "data/merged-download.json": "c1b93809fc40f0d499ea2dde249d5e2e38bb84c2728e205a11d232b105ee91d2",
+    "data/merged/dictionary.json": "9a7bafe8051191dac250073fc31ff4516b1b4b99447c11274a8df5d8474038dc",
+    "data/merged/index.json": "2ed126cfeb209207f3b5001b74f958023ee5874dd00600d9dd453ecc785c0844",
+    "data/merged/merge-receipt.json": "6196c979faea96e74dbf1aef6a2f0eaf445c27d0134d05b9486660cdb5f0a3de",
+    "data/merged/merge-verification.json": "aa8f84de1ee967a27a59de42ee6bca20a4c34b97de23c3496c6c01e70a1f7e46",
+    "data/raw_manifest.jsonl": "5f354cbc9e0bdfb7ead07adb341d74e4c98f14709d873f8f247585912e2df247"
+  },
+  "input_planes": {
+    "analyzed": {
+      "inventory": "data/analyzed-inventory.json",
+      "root_bytes": 158720142481,
+      "root_files": 323
+    },
+    "merged": {
+      "download_inventory": "data/merged-download.json",
+      "inventory": "data/merged/index.json",
+      "inventory_field": "partitions",
+      "root_bytes": 11024344504,
+      "root_files": 3
+    },
+    "query": {
+      "inventory": "data/merged/index.json",
+      "inventory_field": "shards",
+      "root_bytes": 69805257918,
+      "root_files": 323
+    },
+    "raw": {
+      "inventory": "data/raw_manifest.jsonl",
+      "root_bytes": 284750292184,
+      "root_files": 3000
+    }
+  },
+  "paused_development": {
+    "commit": "b2544ed0da183b15464b46836e21410a05c4949d",
+    "private_m2a_commit": "3b36b9484bb5d3ef48157c84322d2ea7607f896c",
+    "state": "paused; retain unique source and minimal resume information"
+  },
+  "provenance": {
+    "attempts": "data/attempts.csv",
+    "bulk_contract": "data/bulk-storage.json",
+    "campaign": "data/campaign.json",
+    "historical_public_replay": "not established on this migration",
+    "historical_source_bundle_sha256": "5fe8f59c436b4675dcc04e60f0911ceab520ccf7f2fa1353ca36ecbd84d440f3",
+    "identity_anchors": {
+      "data/attempts.csv": "c550fffb652d0ff71945ee128cfc8fe475d9b1d64433454e9073fd2076c5d8d9",
+      "data/bulk-storage.json": "b423130aa716a0226b75b64c3d6365d21458f60d2de4e89bc9dbec0c529d3195",
+      "data/campaign.json": "abb02e9317ed18360e518fb02a7aa2976c3e4179665c7f3357e91290a6652cb8"
+    },
+    "legacy_figure_source_commit": "33d4e973fd3e0667199bb9a173a438a85efa52b8",
+    "numerical_report": "locations.results/numerical/report.json",
+    "producing_records": [
+      {
+        "kind": "source ledger",
+        "recorded_locator": "/data/alice/ipardoza/hf/project/phasea-identified-correlations-20261018/bulk/numerical-inclusive-v1/source-build-ledger.json",
+        "sha256": "ca3898b512fc2c10e511cbc2c865f830ec94a97e1214908bf864fcec9cf923cc"
+      },
+      {
+        "kind": "native reduction receipt",
+        "recorded_locator": "/data/alice/ipardoza/hf/project/phasea-identified-correlations-20261018/bulk/numerical-inclusive-v1/native-run-receipt.json",
+        "sha256": "149d9aefa78c8a67db1dd9f7075d491464e23253114eae4febb65a31aee9e722"
+      },
+      {
+        "kind": "admission closure",
+        "recorded_locator": "/data/alice/ipardoza/hf/project/phasea-identified-correlations-20261018/bulk/numerical-inclusive-v1/admission-closure.json",
+        "sha256": "0a9819b12a505b97836c6c6547b6b083097742749bba96fa6827324074a9485d"
+      }
+    ],
+    "query_index": "data/merged/index.json",
+    "recorded_locator_policy": "Historical locators identify original provenance; current saved-result reads do not access these paths. Preserve records independently and verify hashes before retirement of their source units.",
+    "result_manifest": "locations.results/manifest.json",
+    "scientific_definitions": "docs/science.md"
+  },
+  "results": {
+    "figure_manifest_sha256": "16bb3b2162e12b50f37b0d02d51c8508945400e3a412f157fe7a572d24ab6108",
+    "manifest_sha256": "7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e",
+    "members": 170,
+    "numerical_manifest_sha256": "d82d0c609e38c48df911e8231922a37c370bd01d4d9f3a929371f57d67f6e262",
+    "numerical_root_sha256": "f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4",
+    "numerical_values_sha256": "fdc681d5cec7ddc8e4728eafa4b07caaa0b9bd8c9d4c2bf1f38ba0fe87b00271",
+    "scientific_content_sha256": "6d60b120ee9d650ce1e4bf0ddfab973a81e460eef122ba215a5533226167b007"
+  },
+  "retirement": {
+    "candidates": [
+      "duplicate S5 scratch SQLite files identified by storage owner",
+      "duplicate R3 transient files identified by storage owner"
+    ],
+    "historical_narratives": "not runtime dependencies unless explicitly listed",
+    "required_before_retirement": [
+      "preserve current accepted inputs and result identities",
+      "check live use and exact consumer dependencies",
+      "storage owner approves and executes exact paths"
+    ],
+    "status": "candidate_groups_only_not_deletion_authority"
+  },
+  "runtime": {
+    "caveat": "target runtime and original-figure exact replay require fresh verification",
+    "original_figure_renderer": {
+      "binary_sha256": "a49eaad0aec69e74294668f9f12b4d642e550702cfeff18d5bee823c7abb29d2",
+      "build_id": "f959a451d97170ceec778ac3044c0025c68ae178fdf2b2b702ee7f7983c927d6",
+      "build_identity": {
+        "compiler": "/usr/bin/c++",
+        "flags": [
+          "-std=c++17",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Wpedantic",
+          "-Werror"
+        ],
+        "root": "6.40.04",
+        "schema": "hadronization_plot_renderer_build_v1",
+        "source_sha256": "34d238185c62f60e39347de84b5e59a27193b282858c76405e1c4ffcb93a9e85"
+      },
+      "schema": "hadronization_plot_renderer_build_receipt_v1"
+    },
+    "previous_site_config_observation": "Ruling 19 delivery; fresh target verification required",
+    "previous_site_config_sha256": "0f8d776d5e965b3f9fee176e85686497715329f573a631a035f52e9e7890340a",
+    "saved_numerical_export": "compatible PyROOT",
+    "saved_result_byte_check": "Python >= 3.9",
+    "selected_plot": "compatible ROOT, compiler, Ghostscript and Poppler; qualify at target",
+    "site_configuration": "config/site.conf (local, ignored)"
+  },
+  "sample": {
+    "accepted_events": 300000000,
+    "id": "HF_RUN3_V1",
+    "sources": 3000,
+    "tunes": [
+      "MONASH",
+      "JUNCTIONS",
+      "CLOSEPACKING"
+    ]
+  },
+  "schema": "hadronization_current_retained_closure_v1",
+  "source": {
+    "accepted_base_commit": "01430ae53757972c388446d5c8fe7800fefffba8",
+    "accepted_results_git_tree": "dc7b162efcc9afda9dfe0ecd22cde8c0f993726a",
+    "migration_commit": "use git rev-parse HEAD"
+  }
+}

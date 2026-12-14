@@ -9,6 +9,7 @@ import re
 import sys
 import uuid
 
+from pipeline.locations import location
 from pipeline.dataset import (PARENTS, ROOT, accepted_receipt, accepted_revision,
                               artifact_path, check_digest, read_definition, read_json,
                               require_inventory, sample_path, sha)
@@ -36,7 +37,7 @@ class SavedResults:
         if source == "published":
             if manifest_sha not in (None, PUBLISHED_SHA256):
                 raise ValueError("manifest SHA-256 differs from the published pin")
-            directory, manifest_sha = PUBLISHED, PUBLISHED_SHA256
+            directory, manifest_sha = location("results", ROOT), PUBLISHED_SHA256
         else:
             directory = Path(source)
         if not manifest_sha or not re.fullmatch(r"[0-9a-f]{64}", manifest_sha):

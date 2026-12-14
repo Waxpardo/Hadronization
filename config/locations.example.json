@@ -1,0 +1,11 @@
+{
+  "schema": "hadronization_locations_v1",
+  "locations": {
+    "results": "data/results",
+    "raw": "data/raw",
+    "analyzed": "data/analyzed/HF_RUN3_V1",
+    "query_bulk": "data/query",
+    "merged": "data/merged-root",
+    "scratch": "scratch"
+  }
+}

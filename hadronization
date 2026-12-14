@@ -196,6 +196,7 @@ def build_parser():
         prog="hadronization",
         description="Generate, analyze, reduce and render heavy-flavour ROOT data.")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("data", help="inspect and verify retained current data", add_help=False)
     sub.add_parser("sample", help="define and run independent samples", add_help=False)
     sub.add_parser("results", help="inspect and export saved results", add_help=False)
     sub.add_parser("doctor", help="report required and optional capabilities")
@@ -238,6 +239,9 @@ def build_parser():
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "data":
+        from pipeline.locations import main as data_main
+        return data_main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in ("sample", "results"):
         if sys.argv[1] == "sample":
             from pipeline import dataset as interface

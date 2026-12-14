@@ -28,3 +28,7 @@ __pycache__/
 # Local reference artifacts
 /docs/atlas.html
 /HADRONIZATION_PIPELINE_ATLAS.html
+
+# Machine-local location registry and isolated work
+/config/locations.local.json
+/scratch/
