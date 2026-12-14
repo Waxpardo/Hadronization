@@ -1,6 +1,6 @@
 # Using the current sample
 
-Run these commands from this checkout, on a machine with access to the retained data. Copy `config/locations.example.json` to `config/locations.local.json` and set the real locations. The local file is ignored by Git. Paths can be absolute or relative to this checkout. `HADRONIZATION_LOCATIONS` can point to another explicit registry. The `results` location must contain the independently pinned published package.
+Run these commands from this checkout, on a machine with access to the retained data. Copy `config/locations.example.json` to `config/locations.local.json` and set the real locations. The local file is ignored by Git. Paths can be absolute or relative to this checkout. `HADRONIZATION_LOCATIONS` can point to another explicit registry. The `results` location must contain the independently pinned published package. For existing generation and analysis commands, also set `RAW_ROOT` and `WORK_ROOT` in the ignored `config/site.conf` to the same raw and scratch locations; the legacy runtime reads that file separately.
 
 ```sh
 ./hadronization data inspect
