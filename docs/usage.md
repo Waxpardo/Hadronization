@@ -48,3 +48,11 @@ MERGE_RECEIPT_SHA256=6196c979faea96e74dbf1aef6a2f0eaf445c27d0134d05b9486660cdb5f
 ```
 
 Keep `bulk/merged-v1/merge-verification.json` (SHA-256 `aa8f84de1ee967a27a59de42ee6bca20a4c34b97de23c3496c6c01e70a1f7e46`) and the receipt's parent `control/collections/collection-42874bfc2504f4de/index.json` (SHA-256 `08e1f4003fa360fe9595923a1d67b4ab3df20cd9578c65e9bba1d8e471b4c46f`). Preserve their original locators unless a separately verified rebind is made.
+
+## EPJC balancing-yield accounting
+
+`./hadronization epjc-balance --results published --output /outside/input/balance.json` computes the legacy beauty-first 42-charm/59-beauty allocation from the pinned published numerical archive. It reports signed yields and ten paired delete-one values for the integrated sample and all eleven tune-local activity classes. In this legacy mode the charm sum excludes mixed charm–beauty species and is labelled as a subset diagnostic.
+
+For full open-flavour accounting, add `--mixed-input /data/alice/ipardoza/hf/project/results/epjc-balance/mixed.csv --mixed-sha256 6ab8fa981509fb304ffc4e8a657db976dc9d549db38da787307a6c7e2d9c2080`. The independently validated supplement stays with the data on Nikhef. The command checks its exact digest, full tune/block/class/trigger/species domain and trigger counts against the published parent; it writes only a new external JSON file. The result includes channel counts, signed yields, normalized shares, joint trigger ratios, class boundary records, uncertainties, deletion values and status/reason fields. ROOT is required for archive reading; the estimator itself is independent of ROOT.
+
+The optional supplement can be rebuilt on an admitted ROOT-enabled host from the retained merged sample with `python3 -m pipeline.epjc.extract_mixed --work-dir /outside/all/inputs/new-work`. This is a substantial read-only scan of the three merged ROOT files and writes a compressed intermediate and `mixed.csv` under that fresh work directory; it checks source pins, all class boundaries and the final digest. No generator jobs are involved. The rebuilt path has not yet been qualified on this target.

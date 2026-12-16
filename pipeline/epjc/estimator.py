@@ -1,0 +1,126 @@
+"""Pure K=10 algebra for signed balancing yields and joint trigger ratios.
+
+Inputs are already admitted physical centers and *jointly indexed* delete-one
+estimates.  This module performs no file I/O and makes no ROOT assumptions.
+"""
+import math
+from dataclasses import dataclass
+from typing import Optional, Tuple
+
+K = 10
+T9_TWO_SIDED_95 = 2.2621571628540993
+T9_ONE_SIDED_95 = 1.8331129326536335
+
+
+@dataclass(frozen=True)
+class Series:
+    center: Optional[float]
+    leaves: Tuple[Optional[float], ...]
+    center_status: str = 'AVAILABLE'
+    uncertainty_status: str = 'AVAILABLE'
+    reasons: Tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if len(self.leaves) != K:
+            raise ValueError('the original ten ordered deletion groups are required')
+        for x in (self.center, *self.leaves):
+            if x is not None and not math.isfinite(x):
+                raise ValueError('nonfinite estimate')
+
+
+def _sum(values):
+    # Match the compensated summation used by the published statistics code.
+    total = correction = 0.0
+    for value in values:
+        next_total = total + value
+        correction += ((total - next_total) + value if abs(total) >= abs(value)
+                       else (value - next_total) + total)
+        total = next_total
+    return total + correction
+
+
+def combine(series):
+    """Sum components without treating missing species or leaves as zero."""
+    if not series:
+        raise ValueError('empty component domain')
+    center = None if any(s.center is None for s in series) else _sum(s.center for s in series)
+    leaves = tuple(None if any(s.leaves[i] is None for s in series)
+                   else _sum(s.leaves[i] for s in series) for i in range(K))
+    bad = [s for s in series if not s.uncertainty_status.startswith('AVAILABLE')]
+    return Series(center, leaves,
+                  ('UNAVAILABLE_INPUT' if center is None else 'UNSTABLE_DENOMINATOR'
+                   if any(s.center_status != 'AVAILABLE' for s in series) else 'AVAILABLE'),
+                  'WITHHELD_INPUT' if bad else 'AVAILABLE',
+                  tuple(sorted({r for s in bad for r in s.reasons})))
+
+
+def ratio(numerator, denominator, screen=None):
+    """Compute each common-block ratio with fail-closed denominator statuses."""
+    additive_screen = screen is not None
+    screen = denominator if screen is None else screen
+    leaves = tuple(None if a is None or b is None or b == 0 else a / b
+                   for a, b in zip(numerator.leaves, denominator.leaves))
+    if numerator.center is None or denominator.center is None or screen.center is None:
+        return Series(None, leaves, 'UNAVAILABLE_INPUT', 'WITHHELD_INPUT')
+    if denominator.center == 0 or screen.center == 0:
+        return Series(None, leaves, 'POOLED_DENOMINATOR_ZERO', 'WITHHELD_DENOMINATOR')
+    center = numerator.center / denominator.center
+    reasons = list(numerator.reasons + denominator.reasons)
+    invalid = (not numerator.uncertainty_status.startswith('AVAILABLE') or
+               not denominator.uncertainty_status.startswith('AVAILABLE') or
+               not screen.uncertainty_status.startswith('AVAILABLE'))
+    if any(v is None for v in leaves):
+        invalid = True
+        reasons.append('LEAVE_DENOMINATOR_OR_INPUT_UNAVAILABLE')
+    if any(x is None or x == 0 for x in screen.leaves):
+        invalid = True
+        reasons.append('LEAVE_DENOMINATOR_ZERO_OR_UNAVAILABLE')
+    if any(x is not None and x != 0 and math.copysign(1, x) != math.copysign(1, screen.center)
+           for x in screen.leaves):
+        invalid = True
+        reasons.append('LEAVE_DENOMINATOR_SIGN_CHANGE')
+    # Main screens additive counts with K/(K-1), while ordinary estimator
+    # jackknife errors use (K-1)/K. Complements have the same deviations.
+    if all(x is not None for x in screen.leaves):
+        mean = _sum(screen.leaves) / K
+        factor = K/(K-1) if additive_screen else (K-1)/K
+        var = _sum((factor * (x-mean)) * (x-mean) for x in screen.leaves)
+        if abs(screen.center) <= T9_TWO_SIDED_95 * math.sqrt(var):
+            invalid = True
+            reasons.append('DENOMINATOR_STATISTICALLY_UNRESOLVED')
+    return Series(center, leaves, 'UNSTABLE_DENOMINATOR' if ('DENOMINATOR_STATISTICALLY_UNRESOLVED' in reasons or numerator.center_status != 'AVAILABLE' or denominator.center_status != 'AVAILABLE') else 'AVAILABLE',
+                  'WITHHELD_DENOMINATOR' if invalid else 'AVAILABLE', tuple(sorted(set(reasons))))
+
+
+def variance(s):
+    if not s.uncertainty_status.startswith('AVAILABLE') or any(x is None for x in s.leaves):
+        return None
+    mean = _sum(s.leaves) / K
+    return _sum(((K-1)/K * (x-mean)) * (x-mean) for x in s.leaves)
+
+
+def result(s):
+    var = variance(s)
+    return {'center': s.center, 'center_status': s.center_status,
+            'variance': var, 'standard_error': None if var is None else math.sqrt(var),
+            'uncertainty_status': ('AVAILABLE_ZERO_DISPERSION' if var == 0 and s.uncertainty_status == 'AVAILABLE' else s.uncertainty_status),
+            'reasons': list(s.reasons), 'delete_one': list(s.leaves)}
+
+
+def closure(total):
+    """Return 1-S and the one-sided alpha=.05 t9 positive-excess test."""
+    epsilon = Series(None if total.center is None else 1-total.center,
+                     tuple(None if x is None else 1-x for x in total.leaves),
+                     total.center_status, total.uncertainty_status, total.reasons)
+    output = result(epsilon)
+    error = output['standard_error']
+    if epsilon.center is None or error is None:
+        test = 'WITHHELD'
+    elif error == 0:
+        test = 'REJECT_ZERO' if epsilon.center > 0 else 'DO_NOT_REJECT'
+    else:
+        test = 'REJECT_ZERO' if epsilon.center / error > T9_ONE_SIDED_95 else 'DO_NOT_REJECT'
+    output['test_positive_t9_alpha_0_05'] = test
+    output['t9_statistic'] = (epsilon.center / error if epsilon.center is not None and error not in (None, 0) else None)
+    output['t9_critical_one_sided_0_05'] = T9_ONE_SIDED_95
+    return output
