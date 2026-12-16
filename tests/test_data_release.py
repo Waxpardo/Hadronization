@@ -34,7 +34,7 @@ class MergedDownload(unittest.TestCase):
 
     def test_restore_restart_and_read_only_verification(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             data, parts, body = self.fixture(base)
             output = base / 'output'
             download.fetch(data, output, parts)
@@ -46,7 +46,7 @@ class MergedDownload(unittest.TestCase):
 
     def test_corrupt_part_and_existing_output_are_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             data, parts, body = self.fixture(base)
             part = parts / data['files'][0]['parts'][0]['name']
             part.write_bytes(b'bad')
@@ -61,7 +61,7 @@ class MergedDownload(unittest.TestCase):
 
     def test_missing_verify_and_symlink_refusal(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             data, parts, body = self.fixture(base)
             output = base / 'absent'
             with self.assertRaisesRegex(ValueError, 'missing ROOT file'):
@@ -74,7 +74,7 @@ class MergedDownload(unittest.TestCase):
     def test_failed_download_bytes_never_publish(self):
         import io
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             data, parts, body = self.fixture(base)
             target = base / 'download'
             with self.assertRaisesRegex(ValueError, 'SHA-256 differs'):

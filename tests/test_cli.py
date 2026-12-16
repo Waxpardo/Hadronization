@@ -55,13 +55,14 @@ class CliContract(unittest.TestCase):
 
     def test_plot_cold_cli_loads_statistics_reader_from_external_cwd(self):
         with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
             result = self.run_cli(
                 "plot", "verify-render-cold", "--numerics-root",
-                str(Path(directory) / "missing.root"),
+                str(base / "missing.root"),
                 "--expected-root-sha256", "a" * 64,
                 "--expected-value-sha256", "b" * 64,
-                "--work-dir", str(Path(directory) / "work"),
-                "--output", str(Path(directory) / "output"))
+                "--work-dir", str(base / "work"),
+                "--output", str(base / "output"))
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("v4 ROOT differs from trusted physical hash", result.stderr)
 
@@ -188,7 +189,7 @@ test -z "${HADRONIZATION_DATASET+x}"
         runtime = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runtime)
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             root = base / "root"
             pythia = base / "pythia"
             gcc = base / "gcc"

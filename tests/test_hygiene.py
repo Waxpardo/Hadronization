@@ -21,7 +21,7 @@ class LeanTreeContract(unittest.TestCase):
         paths = self.tracked_and_new_paths()
         top = {path.split("/", 1)[0] for path in paths}
         expected = {".gitignore", ".gitattributes", "CITATION.cff", "README.md", "hadronization",
-                    "setup.sh", "config", "pipeline", "data", "tests", "docs"}
+                    "setup.sh", "config", "pipeline", "data", "tests", "docs", "provenance"}
         self.assertEqual(top, expected)
         forbidden = {"paper", "evidence", "docs2", "environment",
                      "Validation", "contracts", "tools", "generation", "analysis",
@@ -93,7 +93,7 @@ class LeanTreeContract(unittest.TestCase):
             "config/query.json", "config/query-all-heavy.json",
             "config/query-all-origin.json",
             "config/plot.json", "config/plot-dplus.json", "config/plot-all-tune.json",
-            "config/site.example.conf", "config/trigger-comparison.json",
+            "config/site.example.conf", "config/locations.example.json", "config/trigger-comparison.json",
             "config/baryon-meson-comparison.json",
             "config/heavy-hadron-classification.json",
             "config/tunes/monash.cmnd", "config/tunes/junctions.cmnd",
@@ -101,6 +101,8 @@ class LeanTreeContract(unittest.TestCase):
         paths = self.tracked_and_new_paths()
         self.assertEqual({path for path in paths if path.startswith("config/")},
                          expected_config)
+        self.assertEqual({path for path in paths if path.startswith("provenance/")},
+                         {"provenance/current.json"})
         self.assertEqual(
             {path for path in paths if path.startswith("pipeline/analyze/")},
             {"pipeline/analyze/analyze.cpp", "pipeline/analyze/run.py"})
@@ -130,7 +132,10 @@ class LeanTreeContract(unittest.TestCase):
              "pipeline/reduce/baryon_meson_comparison.py"})
         self.assertEqual(
             {path for path in paths if path.startswith("pipeline/plot/")},
-            {"pipeline/plot/render.cpp", "pipeline/plot/run.py"})
+            {"pipeline/plot/render.cpp", "pipeline/plot/run.py",
+             "pipeline/plot/historical.py", "pipeline/plot/historical_worker.py",
+             "pipeline/plot/historical-conservation.cpp",
+             "pipeline/plot/historical-source-index.json"})
 
 
 if __name__ == "__main__":
