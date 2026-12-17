@@ -140,7 +140,7 @@ def build(data, catalog_path, recipe_path, mixed_path=None, mixed_sha256=None):
 
 
 def _observables(groups, count_groups, raw_groups, semantic_ids, trigger_counts,
-                 display, bypdg):
+                 display, bypdg, *, denominators=None):
     """Evaluate the common balance observables for one acceptance profile."""
     out=[]; series={}; sums={}
     for key, group in sorted(groups.items()):
@@ -150,7 +150,8 @@ def _observables(groups, count_groups, raw_groups, semantic_ids, trigger_counts,
         if not display[trigger].issubset(group):raise ValueError('display domain not in full group')
         total_counts=combine([counts[a] for a in sorted(counts)])
         template=next(iter(group.values()))
-        trigger_series=_count_series([trigger_counts[tune,b,cls,trigger] for b in range(1,11)],template)
+        trigger_series = (denominators[key] if denominators is not None else
+                          _count_series([trigger_counts[tune,b,cls,trigger] for b in range(1,11)],template))
         total=ratio(total_counts,trigger_series,trigger_series)
         visible_counts=combine([counts[a] for a in sorted(display[trigger])])
         visible=ratio(visible_counts,trigger_series,trigger_series)
@@ -164,14 +165,14 @@ def _observables(groups, count_groups, raw_groups, semantic_ids, trigger_counts,
             series[tune,cls,trigger,a]=(s,counts[a])
         out.append({'tune':tune,'class_id':cls,'trigger_pdg':trigger,'sector':sector_name,'state_count':len(group),'displayed_associate_pdgs':sorted(display[trigger]),'total':result(total),'epsilon':closure(total),'displayed_sum':result(visible),'displayed_fraction':result(ratio(visible_counts,total_counts,total_counts)),'baryon_fraction':result(ratio(combine(baryons),total_counts,total_counts)),'meson_fraction':result(ratio(combine(mesons),total_counts,total_counts)),'species':species})
     comparisons=[]
-    for tune in TUNES:
-        for cls in range(12):
+    for tune in dict.fromkeys(k[0] for k in groups):
+        for cls in sorted({c for t,c,_ in groups if t == tune}):
             for sector_name,bt,mt in [('charm',4122,421),('beauty',5122,521)]:
                 factor=1 if sector_name=='charm' else -1
                 btotal,bcounts=sums[tune,cls,bt];mtotal,mcounts=sums[tune,cls,mt]
                 c=ratio(btotal,mtotal,mcounts)
-                for (u,j,t,a),(y,baryon_counts) in sorted(series.items()):
-                    if (u,j,t)!=(tune,cls,bt):continue
+                for a in sorted(groups[tune,cls,bt]):
+                    y,baryon_counts=series[tune,cls,bt,a]
                     match=series.get((tune,cls,mt,factor*a))
                     if match is None:raise ValueError('comparison associate domain differs')
                     meson,meson_counts=match

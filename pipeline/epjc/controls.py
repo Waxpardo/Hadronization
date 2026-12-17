@@ -136,9 +136,10 @@ def _validate_reference(baseline, reference, partners):
     return groups
 
 
-def _evaluate(counts, reference, partners, states):
+def _evaluate(counts, reference, partners, states, *, series_for=None):
     groups, net, raw, semantic = (defaultdict(dict) for _ in range(4))
     display, triggers, weighted = {}, {}, []
+    denominators = {}
     template = Series(0, (0,) * K)
     for key, saved in sorted(reference.items()):
         tune, cls, trigger = key
@@ -148,7 +149,12 @@ def _evaluate(counts, reference, partners, states):
         denominator = [counts[tune, block, cls, trigger, 0] for block in BLOCKS]
         for block, count in zip(BLOCKS, denominator):
             triggers[tune, block, cls, trigger] = count
-        den = _count_series(denominator, template)
+        def additive(values, coefficients):
+            if series_for is None:
+                return _count_series(values, template)
+            return series_for(key, sum(values), coefficients)
+
+        den = denominators[key] = additive(denominator, {0: 1})
         weighted_blocks = [0] * K
         for associate, charge in sorted(partners[trigger].items()):
             rows = _triples(counts, key, associate)
@@ -156,11 +162,14 @@ def _evaluate(counts, reference, partners, states):
             differences = [os - ss for os, ss, _ in rows]
             for index, difference in enumerate(differences):
                 weighted_blocks[index] += charge * difference
-            net[key][associate] = _count_series(differences, template)
+            net[key][associate] = additive(differences, {associate: 1, -associate: -1})
             groups[key][associate] = ratio(net[key][associate], den, den)
+        coefficients = {sign * a: sign * q for a, q in partners[trigger].items()
+                        for sign in (1, -1)}
+        charge_sum = additive(weighted_blocks, coefficients)
         weighted.append(dict(tune=tune, class_id=cls, trigger_pdg=trigger,
-                             total=result(ratio(_count_series(weighted_blocks, template), den, den))))
-    observables, comparisons = _observables(groups, net, raw, semantic, triggers, display, states)
+                             total=result(ratio(charge_sum, den, den))))
+    observables, comparisons = _observables(groups, net, raw, semantic, triggers, display, states, denominators=denominators)
     partners_rows = []
     for row in observables:
         for species in row.pop('species'):

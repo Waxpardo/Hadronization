@@ -1,0 +1,57 @@
+import io
+import unittest
+
+from pipeline.epjc.sample import analyse, boundaries, classify, HEADER
+
+
+def sample(exposures, names=('alpha',)):
+    rows = ['\t'.join(HEADER)]
+    for tune in names:
+        for b, n in enumerate(exposures, 1):
+            for t, a, count in [(0,0,n), (421,0,3*n), (421,-421,4*n),
+                                (421,421,2*n), (421,-4122,n), (4122,0,n),
+                                (4122,-421,n), (521,0,n), (521,-511,n),
+                                (5122,0,n), (5122,511,n)]:
+                rows.append(f'{tune}\t{b}\t0\t{b}\t{t}\t{a}\t{count}')
+    return io.StringIO('\n'.join(rows))
+
+
+class SampleTests(unittest.TestCase):
+    def test_billion_per_tune_and_conjugation(self):
+        names = ['x', 'y', 'z', 'other']
+        result = analyse(sample([10**8]*10, names), names[::-1], 10**9)
+        for data in result['tunes'].values():
+            group = data['observables'][0]
+            self.assertEqual(group['total']['center'], 1)
+            self.assertAlmostEqual(group['baryon_fraction']['center'], 1/3)
+            self.assertEqual(group['total']['standard_error'], 0)
+            self.assertEqual(sum(data['class_events'][1:]), 10**9)
+            row = next(r for r in data['comparisons'] if r['class_id'] == 0
+                       and r['baryon_associate_pdg'] == 511)
+            self.assertEqual(row['meson_associate_pdg'], -511)
+            self.assertEqual(row['K_corrected']['center'], 1)
+
+    def test_small_and_uneven(self):
+        for bins in ([1], [2]+[1]*9):
+            data = analyse(sample(bins), ['alpha'], sum(bins))['tunes']['alpha']
+            total = data['observables'][0]['total']
+            self.assertEqual(total['center'], 1)
+            self.assertIsNone(total['standard_error'])
+            self.assertIn('UNEQUAL_OR_EMPTY_BLOCKS', total['reasons'])
+
+    def test_moving_edges(self):
+        hist = {(i,i):1 for i in range(1,11)}
+        self.assertEqual(classify(10, boundaries(hist,0)), 2)
+        self.assertEqual(classify(9, boundaries(hist,10)), 3)
+        data = analyse(sample([1]*10), ['alpha'], 10)['tunes']['alpha']
+        group = next(g for g in data['observables'] if g['class_id']==3 and g['trigger_pdg']==421)
+        self.assertEqual(group['total']['delete_one'][-1], 1)
+        self.assertIsNone(group['total']['standard_error'])
+        self.assertIn('MOVING_CLASS_BOUNDARY', group['total']['reasons'])
+
+    def test_incomplete_or_wrong_exposure(self):
+        for names, n in [(['alpha'],11), (['alpha','beta'],10), (['alpha','alpha'],10)]:
+            with self.assertRaises(ValueError):
+                analyse(sample([1]*10), names, n)
+        with self.assertRaises(ValueError):
+            analyse(sample([1]*10), ['alpha'], 10, profile=2)
