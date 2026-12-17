@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from pipeline.epjc.replay import render_verified
 
 from pipeline.epjc.replay import KEYS, check_figures, check_numerical, digest
 
@@ -40,3 +42,29 @@ class PaperParity(unittest.TestCase):
                 f.write('drawing\tnew\nPAGE\tdifferent')
             with self.assertRaisesRegex(ValueError, 'drawing'):
                 check_figures(old,new)
+
+    def test_both_companions_are_fresh_and_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = dict(root=dict(root_sha256='root',value_sha256='value'),
+                          family_products=dict(manifest_sha256='family'))
+            pins = dict(trigger_comparison=dict(recipe_sha256='6c3cb401d5873d9dd3077f233d78a0e1941cde8db4d7be42b26f292dba77a1b1'),
+                        baryon_meson_comparison=dict(recipe_sha256='ffdc15927b06959c73566f592cf7a0f99a7b12f24cd0687df9ebba6e67c46040'))
+            manifest = root/'manifest.json'
+            manifest.write_text(json.dumps(pins))
+            def generate(*args):
+                if args[0]=='reduce':
+                    args[-1].write_text(args[1])
+            with patch('pipeline.epjc.replay.stage',side_effect=generate) as stage:
+                render_verified(root, report, root, root/'plot.json', root, root/'output')
+                self.assertEqual([call.args[1] for call in stage.call_args_list],
+                    ['compare-triggers','compare-baryon-meson','render-cold'])
+                args = stage.call_args.args
+                for name in ('trigger','baryon-meson'):
+                    path = args[args.index('--'+name+'-comparison-root')+1]
+                    self.assertEqual(digest(path),args[args.index('--expected-'+name+'-comparison-sha256')+1])
+                self.assertEqual(args[args.index('--family-manifest-sha256')+1],'family')
+                pins['trigger_comparison']['recipe_sha256']='changed'
+                manifest.write_text(json.dumps(pins))
+                with self.assertRaisesRegex(ValueError,'recipe differs'):
+                    render_verified(root, report, root, root/'plot.json', root, root/'output')

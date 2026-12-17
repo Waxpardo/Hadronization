@@ -48,6 +48,31 @@ def check_figures(old, new):
             for kind in ('pdf','png')}
 
 
+def render_verified(numerical, report, published_figures, plot_config, work, figures):
+    """Rebuild both supplemental pages from the same verified parent as the core pages."""
+    from pipeline.reduce.projection import digest as recipe_digest
+    accepted = load(published_figures / 'manifest.json')
+    parent = ['--numerics-root', numerical/'numerics.root',
+              '--expected-root-sha256', report['root']['root_sha256'],
+              '--expected-value-sha256', report['root']['value_sha256']]
+    families = ['--family-products', numerical/'family-products',
+                '--family-manifest-sha256', report['family_products']['manifest_sha256']]
+    bindings = []
+    for name, command, extra in [('trigger', 'compare-triggers', []),
+                                 ('baryon-meson', 'compare-baryon-meson', families)]:
+        recipe = ROOT / 'config' / (name+'-comparison.json')
+        key = name.replace('-', '_') + '_comparison'
+        if recipe_digest(load(recipe)) != accepted[key]['recipe_sha256']:
+            raise ValueError('published recipe differs for ' + name)
+        output = work / (name+'-comparison.root')
+        stage('reduce', command, *parent, *extra, '--recipe', recipe,
+              '--recipe-sha256', digest(recipe), '--work-root', work/name, '--output', output)
+        bindings.extend(['--'+name+'-comparison-root', output,
+                         '--expected-'+name+'-comparison-sha256', digest(output)])
+    stage('plot', 'render-cold', *parent, *bindings, *families,
+          '--plot-config', plot_config, '--work-dir', work/'plot', '--output', figures)
+
+
 def reproduce(args):
     saved = SavedResults('published')
     saved.verify_bytes()
@@ -84,10 +109,7 @@ def reproduce(args):
                 raise ValueError('published export differs for ' + p.name)
         figures = work/'figures'
         plot_config = saved.file('config/plot.json')
-        stage('plot', 'render-cold', '--numerics-root', numerical/'numerics.root',
-              '--expected-root-sha256', report['root']['root_sha256'],
-              '--expected-value-sha256', report['root']['value_sha256'],
-              '--plot-config', plot_config, '--work-dir', work/'plot', '--output', figures)
+        render_verified(numerical, report, saved.directory/'figures', plot_config, work, figures)
         package = out/'paper'
         stage('package', 'build', '--numerical', numerical, '--numerical-manifest-sha256', nsha,
               '--figures', figures, '--figure-manifest-sha256', digest(figures/'manifest.json'),
