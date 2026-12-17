@@ -1,0 +1,61 @@
+# Heavy-flavour balancing supplement
+
+Use the [campaign workflow](workflow.md) for raw analysis, signed-species
+census, all-origin query, collection, physical merge and verified numerical
+reduction. Use the individual-species analysis with the inclusive transverse
+momentum profile. The supplement targets HF_RUN3_V1 in the paper acceptance.
+It does not qualify new samples. Keep the accepted publication package intact.
+
+## From a verified numerical reduction
+
+Use Python 3.9 or newer with PyROOT compatible with the reduction, NumPy,
+Matplotlib and pdfLaTeX with amsmath, graphicx and booktabs. Set TMPDIR to
+writable scratch with sufficient space. Use a fresh output path outside Git.
+N is the reduction directory, I the associated merged index beside its three
+ROOT partitions. Set NSHA and ISHA from authenticated upstream receipts for
+the numerical package-manifest.json and index.json, respectively.
+
+    ./hadronization paper run --numerical-dir "$N" --numerical-sha "$NSHA" \
+      --merged-index "$I" --merged-sha "$ISHA" --output "$OUT"
+
+The portable reducer verifier checks the numerical package. The parent must
+match the accepted scientific digest and point to the supplied merge.
+A single pass over the merged sparse counts recovers mixed-flavour channels.
+The 19 additional charm candidates must reproduce the campaign digest.
+No external mixed CSV or plotting scripts are needed. The older epjc-balance
+command with no mixed input still gives the historical beauty-first subset.
+
+For separate compute and presentation hosts, run epjc-balance with the same
+four input options and --output pointing to a new JSON file. Transfer it
+together with its trusted SHA256. The build step below also accepts gzip
+with a .gz suffix. It requires the plotting and TeX dependencies only.
+
+    ./hadronization paper build --balance "$JSON" --sha256 "$SHA" --output "$OUT"
+
+Record the printed manifest digest separately. On a relocated package run
+
+    ./hadronization paper verify "$OUT" --manifest-sha "$PIN"
+    python3 -B tests/epjc_oracle.py "$OUT/balance.json.gz" "$OUT/tables"
+
+Verification checks package integrity. The independent oracle reconstructs
+the statistics from the included integer blocks using rational arithmetic.
+To compare with frozen CSVs pass their directory as the second argument.
+Neither procedure independently validates event generation.
+
+## Reading the results
+
+All-origin positive-PDG triggers include triggers without a partner.
+Distinct final status 81–89 associates enter once for each applicable
+sector. Net valence determines OS and SS. In the beauty trigger comparison
+the corresponding associate changes to its conjugate. Mixed states such as
+Bc enter both relevant lists. Hidden-heavy states with zero net flavour
+do not contribute. The 61 charm and 59 beauty candidates include species
+without observed pairs. Do not interpret the deficit as pure geometric loss.
+
+Tables retain signed yields, central estimates without accepted errors,
+and undefined ratios. Do not substitute zero for blanks. The ten paired
+deletions in balance.json.gz support covariance reconstruction with factor
+9/10 around the deletion mean. Tune ensembles are independent. The
+Bonferroni lower limits are Student-reference diagnostics over 144 groups.
+The trigger-ratio figure labels the meson-trigger associate. In the 80–90%
+class the displayed Bc ratios for SJ and Monash have unstable denominators.

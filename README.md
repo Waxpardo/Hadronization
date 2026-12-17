@@ -1,5 +1,7 @@
 # Heavy-flavour balancing
 
+See the [full-flavour paper workflow](docs/paper.md) for closure, displayed coverage, balancing fractions and trigger comparisons.
+
 This project analyzes the accepted 300 million PYTHIA 8 events in `HF_RUN3_V1` (100 million each for MONASH, JUNCTIONS and CLOSEPACKING). The current numerical and figure package remains the default. The separate extensible-production work is paused and is not qualified for new production.
 
 Start with [usage](docs/usage.md) and [architecture](docs/architecture.md). The full [command reference](docs/cli-reference.md) and [scientific definitions](docs/science.md) remain available.
