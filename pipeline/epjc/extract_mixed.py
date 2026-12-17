@@ -181,11 +181,11 @@ def _prepare(work, value=None):
     mixed=sorted(p for p in partners[421] if val[p][1]!=0)
     require(len(mixed)==19,"mixed states")
     if value is None:
-        import ROOT
+        import ROOT as pyroot
         from pipeline.results import open_results
         root = pinned(open_results('published').file('numerical/numerics.root'),
                       'f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4')
-        with ROOT.TFile.Open(str(root)) as source:
+        with pyroot.TFile.Open(str(root)) as source:
             boundaries = [{key: getattr(row, key) for key in
                            ('tune', 'omitted_block', 'class_id', 'status', 'low_present',
                             'high_present', 'empty', 'low', 'high')}

@@ -76,3 +76,11 @@ class FreshParentTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
             legacy.assert_not_called()
             fresh.assert_not_called()
+
+class PreparationTest(unittest.TestCase):
+    def test_catalog_and_fresh_boundary_reader(self):
+        from pipeline.epjc.extract_mixed import _prepare
+        with patch('pipeline.reduce.archive_v4._rows', return_value=[]) as rows:
+            with self.assertRaisesRegex(ValueError, 'class domain'):
+                _prepare(Path('.'), {})
+            self.assertEqual(rows.call_count, 2)
