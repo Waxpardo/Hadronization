@@ -10,6 +10,7 @@ import resource
 import subprocess
 import sys
 import time
+import tempfile
 from types import SimpleNamespace
 
 from pipeline import dataset
@@ -41,13 +42,36 @@ def cpu_guard(limit):
     resource.setrlimit(resource.RLIMIT_CPU, (limit, limit))
 
 
-def generation_build(directory, environment):
+ACTIVITY_SOURCE = {
+    "base_sha256": "47299dade2413da2f110b39af7a67da7d693ea9a07b0cb04ae401a52b29c269e",
+    "patch_sha256": "880881a36053e2be3dd0c6903ad1f665656caf2d9a4adef36bc7a20dc83a1d5a",
+    "source_sha256": "a5563714267c879b99c034e1d9fab90045477365d37eaf7eb0cfa328b5cdc537",
+}
+
+
+def activity_source(scratch):
+    """Build the optional independent variant without editing the archived producer."""
+    base = dataset.ROOT / "pipeline/generate/producer.cpp"
+    patch = base.with_name("activity-eta.patch")
+    if (dataset.sha(base) != ACTIVITY_SOURCE["base_sha256"] or
+            dataset.sha(patch) != ACTIVITY_SOURCE["patch_sha256"]):
+        raise ValueError("independent activity source identity differs")
+    path = Path(scratch) / base.name
+    dataset.write_new(path, base.read_bytes())
+    subprocess.run(["git", "apply", str(patch)], cwd=scratch, check=True)
+    if dataset.sha(path) != ACTIVITY_SOURCE["source_sha256"]:
+        raise ValueError("independent producer differs from reviewed extension")
+    return path
+
+
+def generation_build(directory, environment, activity_eta=False):
     producer = directory / "producer"
     validator = directory / "validate_raw"
     receipt = directory / "build.json"
     if receipt.exists():
         previous = dataset.read_json(receipt)
-        if (previous["runtime"] != environment["diagnostics"] or
+        if (previous.get("activity_source") != (ACTIVITY_SOURCE if activity_eta else None) or
+                previous["runtime"] != environment["diagnostics"] or
                 previous["runtime_files"] != environment["runtime_files"] or
                 previous.get("admitted_runtime") != environment.get("admitted_runtime") or
                 previous["producer_sha256"] != dataset.sha(producer) or
@@ -58,12 +82,18 @@ def generation_build(directory, environment):
         raise ValueError(f"generation build is incomplete; inspect {directory}")
     directory.mkdir()
     submit.generated_contract_check(environment["environment"]["PYTHON"])
-    commands = [submit.compile_producer(environment, producer),
-                submit.compile_validator(environment, validator)]
+    if activity_eta:
+        with tempfile.TemporaryDirectory() as scratch:
+            compile_command = submit.compile_producer(environment, producer, source=activity_source(scratch))
+    else:
+        compile_command = submit.compile_producer(environment, producer)
+    commands = [compile_command, submit.compile_validator(environment, validator)]
     record = {"runtime": environment["diagnostics"],
               "runtime_files": environment["runtime_files"], "commands": commands,
               "producer_sha256": dataset.sha(producer),
               "validator_sha256": dataset.sha(validator)}
+    if activity_eta:
+        record["activity_source"] = ACTIVITY_SOURCE
     if "admitted_runtime" in environment:
         record["admitted_runtime"] = environment["admitted_runtime"]
     submit.atomic_json(receipt, record, exclusive=True)
@@ -345,6 +375,9 @@ def checked_runtime(directory, definition, pythia_prefix):
 
 
 def check_build_admission(directory, definition, build):
+    expected = ACTIVITY_SOURCE if dataset.generation_policy(definition).get("store_activity_eta") else None
+    if build.get("activity_source") != expected:
+        raise ValueError("generation build differs from charged storage policy")
     admitted = admitted_record(directory, definition)
     if admitted is not None and (build.get("admitted_runtime") != admitted or
             build["runtime_files"] != admitted["runtime_files"] or
@@ -393,7 +426,8 @@ def generate(directory, definition, pin, pythia_prefix=None, *, condor_verified=
             except ValueError as error:
                 raise ValueError(f"generation preflight failed: {error}; run hadronization doctor") from error
             producer, validator, build = generation_build(
-                dataset.artifact_path(directory, "generation-build"), runtime)
+                dataset.artifact_path(directory, "generation-build"), runtime,
+                activity_eta=dataset.generation_policy(definition).get("store_activity_eta", False))
         else:
             build = dataset.read_json(dataset.artifact_path(directory, build_name))
         artifacts = {build_name: dataset.sha(dataset.artifact_path(directory, build_name))}

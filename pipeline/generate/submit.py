@@ -450,7 +450,7 @@ def compile_validator(runtime, output):
     return command
 
 
-def compile_producer(runtime, output):
+def compile_producer(runtime, output, *, source=None):
     environment = os.environ.copy()
     environment.update(runtime["environment"])
     cxx = environment["CXX"]
@@ -462,7 +462,7 @@ def compile_producer(runtime, output):
     pythia_libs = list(runtime["pythia_libs"])
     output.parent.mkdir(parents=True, exist_ok=True)
     command = ([cxx, "-O2", "-std=c++17", "-Wall", "-Wextra", "-Wpedantic",
-                str(ROOT / "pipeline/generate/producer.cpp"),
+                str(source or ROOT / "pipeline/generate/producer.cpp"),
                 "-I" + str(ROOT / "pipeline/generate")] + root_flags + pythia_flags +
                ["-L" + root_libdir[0], "-lTree", "-lHist", "-lRIO", "-lCore"] +
                root_aux + pythia_libs + ["-o", str(output)])

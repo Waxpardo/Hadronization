@@ -125,7 +125,7 @@ class IndependentSample(unittest.TestCase):
                     (evidence / name).write_bytes(name.encode())
                 claim = {"identity": identity, "state": "accepted",
                          "accepted_successes": source["successful_events"], "bytes": raw.stat().st_size,
-                         "sha256": dataset.sha(raw), "commands": {"producer": [], "validator": []},
+                         "sha256": dataset.sha(raw), "commands": {"producer": [], "validator": ["--sample-contract", "independent-v1"]},
                          "wall_seconds": {"producer": 0, "validator": 0},
                          "producer_log_sha256": dataset.sha(evidence / "producer.log"),
                          "validator_log_sha256": dataset.sha(evidence / "validator.log")}

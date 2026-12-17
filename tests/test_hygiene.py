@@ -105,7 +105,8 @@ class LeanTreeContract(unittest.TestCase):
                          {"provenance/current.json"})
         self.assertEqual(
             {path for path in paths if path.startswith("pipeline/analyze/")},
-            {"pipeline/analyze/analyze.cpp", "pipeline/analyze/run.py"})
+            {"pipeline/analyze/analyze.cpp", "pipeline/analyze/run.py",
+             "pipeline/analyze/intake.cpp", "pipeline/analyze/intake.py"})
         self.assertEqual(
             {path for path in paths if path.startswith("pipeline/query/")},
             {"pipeline/query/collection.py",

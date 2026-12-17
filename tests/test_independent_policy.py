@@ -165,6 +165,14 @@ class GenerationPolicy(unittest.TestCase):
         (build_dir / "build.json").write_bytes(dataset.canonical(build))
         return producer, validator, build
 
+    def test_activity_source_is_reproducible_outside_checkout(self):
+        raw = dataset.ROOT / "pipeline/generate/producer.cpp"
+        with tempfile.TemporaryDirectory() as scratch:
+            source = independent.activity_source(scratch)
+            self.assertEqual(dataset.sha(source), independent.ACTIVITY_SOURCE["source_sha256"])
+            self.assertIn("activityChargedEtaV1", source.read_text())
+        self.assertEqual(dataset.sha(raw), independent.ACTIVITY_SOURCE["base_sha256"])
+
     def test_optional_activity_storage_is_pinned(self):
         for invalid in (None, 1, "false"):
             with self.assertRaises(ValueError):
@@ -174,6 +182,7 @@ class GenerationPolicy(unittest.TestCase):
         producer, validator, build = self.make_build(False)
         producer.write_text('#!/bin/sh\nset -eu\ntest "$HADRONIZATION_STORE_ACTIVITY_ETA" = 1\n'
                             'printf "ROOT test data" > "$2"\n')
+        build["activity_source"] = independent.ACTIVITY_SOURCE
         build["producer_sha256"] = dataset.sha(producer)
         (self.sample / "generation-build/build.json").write_bytes(dataset.canonical(build))
         with patch.object(independent, "frozen_inputs"), \

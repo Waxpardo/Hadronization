@@ -250,7 +250,8 @@ def worker(directory, definition, pin, source_id, pythia_prefix, cluster=None):
     with dataset.artifact_path(directory,".generation-build.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         producer,validator,build = independent.generation_build(
-            dataset.artifact_path(directory,"generation-build"),runtime)
+            dataset.artifact_path(directory,"generation-build"), runtime,
+            activity_eta=dataset.generation_policy(definition).get("store_activity_eta", False))
     return independent.raw_attempt(directory,definition,pin,source,tune,producer,validator,build,runtime)
 
 

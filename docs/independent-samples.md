@@ -103,6 +103,12 @@ leaves the original 110-branch interface intact. With storage enabled,
 budget for two additional branches and measure the disk and CPU costs on
 a pilot before scaling up. The historical storage extrapolation excludes them.
 
+The historical campaign pins the bytes of `producer.cpp`. The independent
+builder uses Git to apply `activity-eta.patch` in temporary build space.
+It verifies the base, patch and resulting source digests and records them
+in the build receipt. This step uses the files in the checkout and requires
+no old commit objects. Only the opt-in build compiles the extended source.
+
 Each event retains its original central and wide counts. The new vector
 `activityChargedEtaV1` holds double-precision signed η for all final charged
 particles without heavy constituents, with finite η and pT > 0.15 GeV/c.

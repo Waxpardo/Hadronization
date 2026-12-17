@@ -6,8 +6,6 @@
 //
 // MODE is a generated study tune ID. SEED is passed to PYTHIA unchanged and
 // must be allocated by the immutable campaign seed ledger.
-// Independent campaigns may set HADRONIZATION_STORE_ACTIVITY_ETA=1 to
-// retain the charged activity sample for later pseudorapidity selections.
 
 #include "physics.hpp"
 #include "sha256.hpp"
@@ -520,16 +518,6 @@ int main(int argc, char** argv) {
     std::cerr << "ERROR: ROLE must be primary, reserve, or pilot\n";
     return 2;
   }
-  const auto activityMode = GetEnv("HADRONIZATION_STORE_ACTIVITY_ETA", "0");
-  const bool storeActivityEta = activityMode == "1";
-  if (!storeActivityEta && activityMode != "0") {
-    std::cerr << "ERROR: HADRONIZATION_STORE_ACTIVITY_ETA must be 0 or 1\n";
-    return 2;
-  }
-  if (storeActivityEta && (campaignOrdinal < 1024 || campaignOrdinal > 32767)) {
-    std::cerr << "ERROR: charged activity storage requires an independent campaign ordinal\n";
-    return 2;
-  }
 
   Pythia pythia;
   if (!pythia.readFile(settingsFile) || pythia.settings.readingFailed()) {
@@ -853,18 +841,6 @@ int main(int argc, char** argv) {
   BRANCH_VECTOR(multAuditEta);
 #undef BRANCH_VECTOR
 
-  // Optional extension to the 110 event branches above. Unlike the pilot
-  // audit these fields cover every success, in generator record order.
-  std::vector<double> activityChargedEtaV1;
-  Int_t multiplicityAll = 0;
-  if (storeActivityEta &&
-      (!tree.Branch("activityChargedEtaV1", &activityChargedEtaV1) ||
-       !tree.Branch("multiplicity_primary_charged_all_v1", &multiplicityAll,
-                    "multiplicity_primary_charged_all_v1/I"))) {
-    std::cerr << "ERROR: could not create charged activity branches\n";
-    return 4;
-  }
-
   TH1D hMultiplicity(
       "hMULTIPLICITY",
       "NCH_PRIMARY_CHARGED_ETA10_V1;N_{ch};successful events", 4096, -0.5,
@@ -993,7 +969,6 @@ int main(int argc, char** argv) {
 
     multiplicityCentral = 0;
     multiplicityWide = 0;
-    if (storeActivityEta) activityChargedEtaV1.clear();
     nCharmOnly = 0;
     nBeautyOnly = 0;
     nBc = 0;
@@ -1101,11 +1076,6 @@ int main(int argc, char** argv) {
                 particle.isFinal(), particle.isCharged(), hasHeavyConstituent,
                 particle.pT(), particle.eta(), kMultiplicityEtaWide)) {
           ++multiplicityWide;
-        }
-        if (storeActivityEta && CountsNchPrimaryChargedV1(
-                true, true, hasHeavyConstituent, particle.pT(), particle.eta(),
-                std::numeric_limits<double>::infinity())) {
-          activityChargedEtaV1.push_back(particle.eta());
         }
       }
 
@@ -1442,11 +1412,7 @@ int main(int argc, char** argv) {
     ++processCounts[processCode];
     sumWeights += eventWeight;
     sumWeights2 += eventWeight * eventWeight;
-    if (storeActivityEta) multiplicityAll = static_cast<Int_t>(activityChargedEtaV1.size());
-    if (tree.Fill() < 0) {
-      std::cerr << "ERROR: could not write event tree entry\n";
-      return 4;
-    }
+    tree.Fill();
     if (static_cast<int>(successes) == debugLocalEvent) {
       std::cout << "DEBUG_EVENT_LIST local_success=" << successes << "\n";
       pythia.event.list();
