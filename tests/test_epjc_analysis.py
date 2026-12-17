@@ -28,6 +28,17 @@ class AnalysisContract(unittest.TestCase):
       blocks=[{'block_id':i,'tune_id':tune,'events':10000000,'event_weight_terms':10000000,'sumw':float.hex(10000000.),'sumw2':float.hex(10000000.),'sumabsw':float.hex(10000000.),'additive_components':[{'id':'pair_os','value':float.hex(float(counts))},{'id':'pair_ss','value':float.hex(0.)},{'id':'trigger','value':float.hex(100.)}]} for i in range(1,11)]
       points.append({'semantic_id':str((tune,cl,trigger,pdg)),'key':{'curve':{'tune_id':tune,'class_id':cl,'trigger_pdg':trigger,'associate_pdg':pdg}},'center':float.hex(counts/100.),'leaves':leaves,'center_status':'AVAILABLE','uncertainty_status':'AVAILABLE','reasons':[],'block_values':blocks})
   cls.data={'points':points,'class_boundaries':bounds,'class_boundary_deletions':deletes,'root_sha256':'test','science_content_sha256':'test','request_sha256':'test'}
+ def test_mixed_uncertainty_uses_own_deletions(self):
+  from pipeline.epjc.analysis import _supplement_series
+  from pipeline.epjc.estimator import Series, result
+  template = Series(0., (0.,)*10, uncertainty_status='AVAILABLE_ZERO_DISPERSION')
+  for variable in (False, True):
+   rows = {('x',b,0,421,-541): (b if variable else 0,0,100) for b in range(1,11)}
+   estimate = result(_supplement_series(rows, 'x', 0, 421, -541, template))
+   self.assertEqual(estimate['variance'] > 0, variable)
+   self.assertEqual(estimate['uncertainty_status'],
+                    'AVAILABLE' if variable else 'AVAILABLE_ZERO_DISPERSION')
+
  def test_legacy_and_full_domains_and_joint_identity(self):
   legacy=build(self.data,self.catalog,self.recipe);self.assertEqual(len(legacy['observables']),144);self.assertEqual(len(legacy['comparisons']),3636)
   mixed={(t,b,c,tr,a):(2,1,100) for t in TUNES for b in range(1,11) for c in range(12) for tr in (421,4122) for a in mixed_species(self.catalog)}

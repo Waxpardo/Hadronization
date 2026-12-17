@@ -70,7 +70,14 @@ def _supplement_series(rows, tune, cls, trigger, associate, template):
         indices=tuple(indices)
         os_count=sum(values[i][0] for i in indices);ss_count=sum(values[i][1] for i in indices);den=sum(values[i][2] for i in indices)
         return None if den==0 else (os_count-ss_count)/den
-    return Series(evaluate(range(10)),tuple(evaluate(i for i in range(10) if i!=j) for j in range(10)),template.center_status,template.uncertainty_status,template.reasons)
+    # The template supplies the common trigger and boundary eligibility only.
+    # Its dispersion describes an unrelated published species.
+    status = template.uncertainty_status
+    if status == 'AVAILABLE_ZERO_DISPERSION':
+        status = 'AVAILABLE'
+    return Series(evaluate(range(10)),
+                  tuple(evaluate(i for i in range(10) if i != j) for j in range(10)),
+                  template.center_status, status, template.reasons)
 
 
 def build(data, catalog_path, recipe_path, mixed_path=None, mixed_sha256=None):
