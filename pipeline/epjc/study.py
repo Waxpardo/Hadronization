@@ -204,7 +204,7 @@ def run(args):
                     or balance['activity'] != windows.field):
                 raise ValueError('scanner balance windows differ from request')
             if not args.balance_only:
-                cross_check(balance, projections)
+                cross_check(json.loads(parent.read_bytes()), projections)
             del balance
             stage('compare', '--balance', parent, '--sha256', digest(parent),
                   '--output', parent.with_suffix('.csv'),
