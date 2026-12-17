@@ -22,3 +22,15 @@ class PresentationTest(unittest.TestCase):
         self.assertTrue(all(value is None for value in epsilon_bounds(epsilon).values()))
         estimate['center'] = None
         self.assertEqual(values('x', estimate), dict(x=None, x_se=None, x_status='undefined'))
+
+    def test_empty_numerator_has_no_precision_claim(self):
+        from pipeline.epjc.paper import ratio_cell
+        key = ('CP', '10', '5122', '541')
+        row = dict(zip(('tune','class_id','lambda_pdg','os_lambda_pdg'), key),
+                   K='0', K_se='0', K_status='valid')
+        self.assertEqual(ratio_cell(row, 'K', {key:'no_pairs'}), r'$0^{\ddagger}$')
+        row['K_status'] = 'undefined'
+        self.assertEqual(ratio_cell(row, 'K', {key:'no_pairs'}), '---')
+        row.update(K='1', K_status='valid')
+        with self.assertRaises(ValueError):
+            ratio_cell(row, 'K', {key:'no_pairs'})

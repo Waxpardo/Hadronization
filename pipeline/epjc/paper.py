@@ -21,6 +21,20 @@ def table(header, rows):
     return '\n'.join(lines+[r'\bottomrule\end{tabular}\end{center}'])
 
 
+def ratio_cell(row, field, support):
+    status = row[field+'_status']
+    if status == 'undefined':
+        return '---'
+    key = row['tune'], row['class_id'], row['lambda_pdg'], row['os_lambda_pdg']
+    if support[key] == 'no_pairs':
+        if float(row[field]) != 0:
+            raise ValueError('Nonzero ratio without numerator pairs')
+        return r'$0^{\ddagger}$'
+    if status == 'unstable':
+        return r'$%.3f^{\dagger}$' % float(row[field])
+    return value(row, field)
+
+
 def build(directory):
     root = Path(directory)
 
@@ -32,6 +46,10 @@ def build(directory):
     integrated = [r for r in closure if r['class_id']=='0']
     corrections = read('corrections')
     ratios = read('ratios')
+    support = {(r['tune'], r['class_id'], r['trigger_pdg'], r['os_pdg']): r['support']
+               for r in read('partners')}
+    if len(support) != 8640:
+        raise ValueError('Incomplete partner support')
     if (len(closure), len(integrated), len(corrections), len(ratios)) != (144,12,72,4320):
         raise ValueError('Incomplete EPJC tables')
     minimum = min(float(r['epsilon_simultaneous_lower95']) for r in closure)
@@ -39,6 +57,13 @@ def build(directory):
                abs(int(r['os_lambda_pdg'])) in (4122,5122)]
     if minimum <= 0 or len(lambdas)!=6 or any(float(r['K_corrected'])<=1 for r in lambdas):
         raise ValueError('Reassess the conclusions before producing paper text')
+    # Bonferroni Student-t(9) critical values for the two exploratory families.
+    beauty = [r for r in lambdas if r['tune']=='Monash' and r['sector']=='beauty']
+    if len(beauty) != 1 or beauty[0]['K_corrected_status'] != 'valid':
+        raise ValueError('Missing resolved Monash beauty estimate')
+    center, se = (float(beauty[0][field]) for field in ('K_corrected', 'K_corrected_se'))
+    if not center - 4.705767377790803 * se <= 1 < center - 3.36420343243999 * se:
+        raise ValueError('Reassess the family-size sensitivity')
     text = r"""We summed the signed balancing yields over eligible open-heavy species,
 including excited states and mixed charm--beauty hadrons in each applicable
 flavour sector. We count each hadron once per sector. The deficit
@@ -51,8 +76,11 @@ once. Its interpretation as a pure acceptance loss requires additional controls.
 
 For $D^0$ and $B^+$ triggers the baryonic share is larger in the highest
 activity class than in the lowest for SJ and CP. After normalization by
-the full balancing yield, the integrated Lambda associate ratios between
-baryon and meson triggers exceed unity in all three configurations.
+the full balancing yield, the six integrated $\Lambda$ partner ratios
+between baryon and meson triggers have central values above unity.
+These comparisons are exploratory. For Monash beauty the two-sided
+95\% Bonferroni interval includes unity when the family comprises
+all 45 displayed integrated ratios instead of the six $\Lambda$ ratios.
 The uncertainties describe finite Monte Carlo statistics only.
 """
     (root/'suggested-results.tex').write_text(text)
@@ -120,14 +148,6 @@ Undefined ratios have no pooled denominator. Unstable ratios have a
 central estimate but no accepted uncertainty. A zero net yield can arise
 from cancellation or absence of observed pairs. See the support column
 in \texttt{partners.csv}.""")
-    def ratio_cell(row, field):
-        status = row[field+'_status']
-        if status == 'undefined':
-            return '---'
-        if status == 'unstable':
-            return r'$%.3f^{\dagger}$' % float(row[field])
-        return value(row, field)
-
     for j in ('0','1','6','10'):
         rows = [r for r in ratios if r['class_id']==j and r['displayed']=='True']
         if len(rows) != 45:
@@ -136,11 +156,12 @@ in \texttt{partners.csv}.""")
         pages.append(r'\clearpage\section*{Displayed trigger ratios, '+interval+r'\%}')
         pages.append(r"""Signed PDG identifiers specify the opposite-flavour associates
         for the Lambda and meson triggers, respectively. A dagger marks a
-        finite value without a reliable error. A dash indicates an undefined
-        ratio. The correction is common to each tune and sector.""")
+        finite value with a withheld error. A double dagger means no numerator
+        pairs were observed. Zero dispersion then gives no precision estimate.
+        A dash indicates an undefined ratio.""")
         pages.append(table(['Tune',r'$a$',r"$a'$",r'$K^{\rm raw}$',r'$K^{\rm corr}$'],
             [[r['tune'], r['os_lambda_pdg'], r['os_meson_pdg'],
-              ratio_cell(r,'K_raw'),ratio_cell(r,'K_corrected')] for r in rows]))
+              ratio_cell(r,'K_raw',support),ratio_cell(r,'K_corrected',support)] for r in rows]))
     pages.append(r'\end{document}')
     (root/'supplement.tex').write_text('\n'.join(pages))
     for _ in range(2):
