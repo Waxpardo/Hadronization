@@ -1,0 +1,209 @@
+"""Reduce block-resolved paper projection counts from the optional scanner sidecar."""
+import argparse
+import csv
+import json
+import os
+import tempfile
+from collections import Counter, defaultdict
+from itertools import groupby
+from pathlib import Path
+
+from pipeline.reduce.projection import G9_PT_EDGES, root_uniform_edges, uniform_edges
+from .estimator import K, Series, ratio, result
+from .sample import boundaries, classify
+from .workflow import ROOT, digest
+
+HEADER = ['tune', 'block', 'kind', 'trigger', 'associate', 'bin', 'count']
+CONFIG = json.loads((ROOT/'config/analysis.json').read_text())
+SPECTRA = CONFIG['g9_species_pdgs']
+REFERENCES = dict(CONFIG['correlations']['identities'])
+RATIOS = {421: (-4122, -421), 521: (5122, -521)}
+AXES = dict(pt=G9_PT_EDGES)
+for axis in ('eta', 'phi', 'dphi'):
+    edges = uniform_edges if axis == 'dphi' else root_uniform_edges
+    AXES[axis] = list(map(float.fromhex, edges(CONFIG['axes'][axis])))
+BLOCKS = range(1, K+1)
+ZERO = (0,) * K
+
+
+def admissible(kind, trigger, associate, bin_id):
+    if kind in ('eta1', 'eta4'):
+        return trigger == associate == 0 and 0 <= bin_id < 4096
+    if kind in ('pt', 'eta', 'phi'):
+        return (trigger == 0 and associate in SPECTRA and
+                0 <= bin_id < len(AXES[kind]) - (kind != 'pt'))
+    if trigger not in REFERENCES:
+        return False
+    if kind == 'trigger':
+        return associate == bin_id == 0
+    if kind in ('os', 'ss'):
+        return associate in (0, REFERENCES[trigger], -trigger) and 0 <= bin_id < 100
+    if kind == 'ratio_pair' and trigger in RATIOS:
+        return abs(associate) in map(abs, RATIOS[trigger]) and 0 <= bin_id < 4096
+    return False
+
+
+def read_cells(rows):
+    cells = defaultdict(lambda: [0]*K)
+    for row in rows:
+        if len(row) != len(HEADER):
+            raise ValueError('invalid projection row width')
+        _, block, kind, trigger, associate, bin_id, count = row
+        b, t, a, i, n = map(int, (block, trigger, associate, bin_id, count))
+        if b not in BLOCKS or n <= 0 or not admissible(kind, t, a, i):
+            raise ValueError('invalid projection cell')
+        values = cells[kind, t, a, i]
+        if values[b-1]:
+            raise ValueError('duplicate projection cell')
+        values[b-1] = n
+    return dict(cells)
+
+
+def complements(values):
+    total = sum(values)
+    return (total, *(total-n for n in values))
+
+
+def estimate(numerator, denominator, support, reasons, width=1.):
+    def series(values):
+        return Series(values[0], tuple(values[1:]),
+                      uncertainty_status='WITHHELD_INPUT' if reasons else 'AVAILABLE',
+                      reasons=tuple(reasons))
+    den = series(denominator)
+    r = ratio(series(numerator), den, screen=den)
+    if width != 1.:
+        r = Series(None if r.center is None else r.center / width,
+                   tuple(None if x is None else x / width for x in r.leaves),
+                   r.center_status, r.uncertainty_status, r.reasons)
+    return dict(numerator=numerator[0], denominator=denominator[0],
+                support_count=support, support_status='ABSENT' if not support else
+                'CANCELLED' if numerator[0] == 0 else 'OBSERVED', **result(r))
+
+
+def reduce_tune(cells):
+    def vector(kind, trigger=0, associate=0, bin_id=0):
+        return cells.get((kind, trigger, associate, bin_id), ZERO)
+
+    def total(kind, a=0):
+        vectors = [v for (k, _, pdg, _), v in cells.items() if k == kind and pdg == a]
+        return tuple(map(sum, zip(*vectors))) if vectors else ZERO
+
+    exposure = total('eta4')
+    if not sum(exposure) or total('eta1') != exposure:
+        raise ValueError('activity marginals disagree or exposure missing')
+    events = {(b, i): v[b-1] for (k, _, _, i), v in cells.items()
+              if k == 'eta4' for b in BLOCKS if v[b-1]}
+    for (kind, t, _, i), values in cells.items():
+        for b, n in zip(BLOCKS, values):
+            if n and (not exposure[b-1] or
+                      (kind in ('os', 'ss', 'ratio_pair') and not vector('trigger', t)[b-1]) or
+                      (kind == 'ratio_pair' and not events.get((b, i)))):
+                raise ValueError('missing event or trigger exposure for projection')
+    reasons = ['UNEQUAL_OR_EMPTY_BLOCKS'] if len(set(exposure)) != 1 else []
+    output = dict(block_events=exposure, multiplicity=[], spectra=[], correlations=[],
+                  baryon_meson=[])
+    for kind in ('eta1', 'eta4'):
+        # Integer bins above the last observation share the same exact zero count.
+        last = max(i for k, _, _, i in cells if k == kind)
+        for i in range(last+1):
+            v = complements(vector(kind, bin_id=i))
+            output['multiplicity'].append(dict(activity='a15_'+kind, bin=i,
+                **estimate(v, complements(exposure), v[0], reasons)))
+    for a in SPECTRA:
+        counts = total('pt', a)
+        for axis in ('pt', 'eta', 'phi'):
+            if total(axis, a) != counts:
+                raise ValueError('signed spectrum marginals disagree')
+            for i in range(len(AXES[axis]) - (axis != 'pt')):
+                v = complements(vector(axis, associate=a, bin_id=i))
+                output['spectra'].append(dict(pdg=a, axis=axis, bin=i,
+                    **estimate(v, complements(counts), v[0], reasons)))
+    for t, ref in REFERENCES.items():
+        den = complements(vector('trigger', t))
+        for a in sorted({0, ref, -t}):
+            for i, (low, high) in enumerate(zip(AXES['dphi'], AXES['dphi'][1:])):
+                os_counts = complements(vector('os', t, a, i))
+                ss_counts = complements(vector('ss', t, a, i))
+                net = tuple(o-s for o,s in zip(os_counts, ss_counts))
+                for component, v, support in [('OS', os_counts, os_counts[0]),
+                                              ('SS', ss_counts, ss_counts[0]),
+                                              ('OS_MINUS_SS', net, os_counts[0]+ss_counts[0])]:
+                    output['correlations'].append(dict(trigger=t, os_associate=a, bin=i,
+                        component=component, **estimate(v, den, support, reasons, high-low)))
+
+    edges = [boundaries(events, omit) for omit in range(K+1)]
+    output['thresholds'] = edges
+    counts = [Counter() for _ in edges]
+    for (kind, t, a, i), values in cells.items():
+        if kind != 'ratio_pair':
+            continue
+        for omit, n in enumerate(complements(values)):
+            if edges[omit] is not None:
+                counts[omit][0, t, a] += n
+                counts[omit][classify(i, edges[omit]), t, a] += n
+    for cls in range(12):
+        failures = list(reasons)
+        section = slice(max(0,cls-2), cls)
+        if cls and any(e is None or e[section] != edges[0][section] for e in edges[1:]):
+            failures.append('MOVING_CLASS_BOUNDARY')
+        for t, (a, ref) in RATIOS.items():
+            def net(pdg):
+                return [c[cls,t,pdg]-c[cls,t,-pdg] for c in counts]
+            support = counts[0][cls,t,a]+counts[0][cls,t,-a]
+            output['baryon_meson'].append(dict(class_id=cls, trigger=t, os_baryon=a,
+                os_meson=ref, **estimate(net(a), net(ref), support, failures)))
+    return output
+
+
+def write_document(stream, output, pin):
+    reader = csv.reader(stream, delimiter='\t', quoting=csv.QUOTE_NONE)
+    if next(reader, None) != HEADER:
+        raise ValueError('invalid projection sidecar header')
+    header = dict(schema='hadronization_sample_projections_v1', projections_sha256=pin,
+                  axes=AXES)
+    output.write(json.dumps(header, separators=(',', ':'))[:-1] + ',"tunes":{')
+    seen = set()
+    size = None
+    for tune, rows in groupby(reader, key=lambda r: r[0] if r else ''):
+        if not tune.strip() or tune in seen:
+            raise ValueError('invalid or noncontiguous projection tune')
+        data = reduce_tune(read_cells(rows))
+        total = sum(data['block_events'])
+        if size is not None and total != size:
+            raise ValueError('unequal tune exposure')
+        if seen:
+            output.write(',')
+        seen.add(tune)
+        output.write(json.dumps(tune) + ':')
+        json.dump(data, output, allow_nan=False, separators=(',', ':'))
+        del data
+        size = total
+    if not seen:
+        raise ValueError('missing projection tunes')
+    output.write('},"events_per_tune":' + str(size) + '}\n')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='hadronization projections', description=__doc__)
+    parser.add_argument('--input', required=True, type=Path)
+    parser.add_argument('--sha256', required=True)
+    parser.add_argument('--output', required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if args.output.exists() or args.output.is_symlink() or ROOT in args.output.resolve().parents:
+            raise ValueError('choose a new output outside the checkout')
+        if digest(args.input) != args.sha256:
+            raise ValueError('projection sidecar digest mismatch')
+        with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
+            staged = Path(tmp)/'output'
+            with args.input.open(encoding='utf8', newline='') as stream, staged.open('w') as out:
+                write_document(stream, out, args.sha256)
+            os.link(staged, args.output)
+        print(digest(args.output), args.output)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    return 0
+
+
+if __name__ == '__main__':
+    main()

@@ -8,6 +8,7 @@ SHA-256 of its exact JSON bytes. Optional "block_rule" defaults to "fixed".
 Use "event_ordinal" for v2 analyzed inputs with tune-local ordinal assignments.
 """
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -97,6 +98,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('analyzed', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--projections', type=Path, help='Write block-resolved paper projection counts')
     parser.add_argument('--pilot', action='store_true', help='First shard only, for technical checks')
     parser.add_argument('--manifest', type=Path, help='Custom analyzed input JSON manifest')
     parser.add_argument('--manifest-sha', help='SHA-256 of the exact manifest bytes')
@@ -106,30 +108,48 @@ def main(argv=None):
     if args.pilot and args.manifest is not None:
         parser.error('--pilot is only available for the pinned inventory')
     output = args.output.absolute()
-    if (output.is_symlink() or output.exists() or ROOT in output.resolve().parents
-            or args.analyzed.resolve() in output.resolve().parents):
-        parser.error('Output must be new and outside the checkout and input directory')
+    outputs = [output]
+    if args.projections is not None:
+        outputs.append(args.projections.absolute())
+    if len(set(path.resolve() for path in outputs)) != len(outputs):
+        parser.error('Counts and projections must be distinct')
+    for path in outputs:
+        if (path.is_symlink() or path.exists() or ROOT in path.resolve().parents
+                or args.analyzed.resolve() in path.resolve().parents):
+            parser.error('Output must be new and outside the checkout and input directory')
     if args.manifest is not None:
         try:
             tunes, expected, rule, paths = manifest_inputs(args.analyzed, args.manifest, args.manifest_sha)
         except (OSError, ValueError) as error:
             parser.error(str(error))
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as files:
         binary = str(Path(tmp)/'counter')
         flags = shlex.split(subprocess.check_output(['root-config','--cflags','--libs'],text=True))
         subprocess.run([os.environ.get('CXX','c++'),'-O2',str(ROOT/'pipeline/epjc/acceptance.cpp'),
                         *flags, '-o',binary],check=True)
+        staged = [Path(files.enter_context(tempfile.TemporaryDirectory(dir=path.parent))) / 'output'
+                  for path in outputs]
+        command = [binary, str(staged[0])]
+        if args.projections is not None:
+            command.extend(['--projections', str(staged[1])])
         if args.manifest is None:
             paths = inputs(args.analyzed, args.pilot)
-            subprocess.run([binary, str(output), *paths], check=True)
+            subprocess.run([*command, *paths], check=True)
         else:
             input_list = Path(tmp) / 'inputs'
             input_list.write_text('\n'.join([str(expected), str(len(tunes)), rule, *tunes, *paths]) + '\n',
                                   encoding='utf-8')
-            result = subprocess.run([binary, str(output), '--input-list', str(input_list)])
+            result = subprocess.run([*command, '--input-list', str(input_list)])
             if result.returncode:
                 parser.exit(result.returncode)
+        with ExitStack() as rollback:
+            for source, target in zip(staged, outputs):
+                os.link(source, target)
+                rollback.callback(target.unlink)
+            rollback.pop_all()
         receipt = dict(pilot=args.pilot, shards=len(paths), sha256=digest(output))
+        if args.projections is not None:
+            receipt['projections_sha256'] = digest(outputs[1])
         if args.manifest is not None:
             receipt['manifest_sha256'] = args.manifest_sha
         print(json.dumps(receipt))

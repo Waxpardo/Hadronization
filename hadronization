@@ -194,16 +194,26 @@ def package(arguments):
     return subprocess.run(command, cwd=str(ROOT)).returncode
 
 
+SCIENCE = {
+    "study": ("epjc.study", "run, inspect or verify a tune study"),
+    "intake": ("analyze.intake", "prepare accepted raw ROOT events for analysis"),
+    "balance-scan": ("epjc.scan", "count signed pairs from analyzed ROOT shards"),
+    "projections": ("epjc.projections", "reduce kinematic projections"),
+    "balance": ("epjc.sample", "analyse equal-size samples from signed counts"),
+    "compare": ("epjc.compare", "export tune observables and independent contrasts"),
+    "inference": ("epjc.inference", "review integrated trigger and acceptance contrasts"),
+    "paper": ("epjc.workflow", "build and verify the full-flavour supplement"),
+    "epjc-balance": ("epjc.cli", "compute published signed balancing-yield observables"),
+}
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="hadronization",
         description="Generate, analyze, reduce and render heavy-flavour ROOT data.")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("balance-scan", help="count signed pairs from analyzed ROOT shards", add_help=False)
-    sub.add_parser("compare", help="export tune observables and independent contrasts", add_help=False)
-    sub.add_parser("balance", help="analyse equal-size samples from signed counts", add_help=False)
-    sub.add_parser("paper", help="build and verify the full-flavour supplement", add_help=False)
-    sub.add_parser("epjc-balance", help="compute published signed balancing-yield observables", add_help=False)
+    for command, (_, description) in SCIENCE.items():
+        sub.add_parser(command, help=description, add_help=False)
     sub.add_parser("data", help="inspect and verify retained current data", add_help=False)
     sub.add_parser("sample", help="define and run independent samples", add_help=False)
     sub.add_parser("results", help="inspect and export saved results", add_help=False)
@@ -270,21 +280,10 @@ def main():
         return merge(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "condor":
         return condor(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "balance-scan":
-        from pipeline.epjc.scan import main as scan_main
-        return scan_main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "compare":
-        from pipeline.epjc.compare import main as compare_main
-        return compare_main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "balance":
-        from pipeline.epjc.sample import main as balance_main
-        return balance_main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "paper":
-        from pipeline.epjc.workflow import main as paper_main
-        return paper_main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "epjc-balance":
-        from pipeline.epjc.cli import main as epjc_main
-        return epjc_main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] in SCIENCE:
+        from importlib import import_module
+        module, _ = SCIENCE[sys.argv[1]]
+        return import_module("pipeline." + module).main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "reduce":
         return reduce(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "plot":

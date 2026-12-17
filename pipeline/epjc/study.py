@@ -1,0 +1,177 @@
+"""Run equal-exposure heavy-flavour analyses from authenticated samples."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from pipeline.dataset import unique_mapping
+from .workflow import ROOT, digest
+from .controls import PROFILES
+
+SCHEMA = 'hadronization_study_v1'
+
+
+def read(path, pin):
+    if path.is_symlink() or digest(path) != pin:
+        raise ValueError(f'input digest mismatch for {path}')
+    return json.loads(path.read_bytes(), object_pairs_hook=unique_mapping)
+
+
+def published_manifest():
+    """Bridge the immutable accepted v7 ledger to ordinary raw intake."""
+    path = ROOT / 'data/raw_manifest.jsonl'
+    pin = '5f354cbc9e0bdfb7ead07adb341d74e4c98f14709d873f8f247585912e2df247'
+    if digest(path) != pin:
+        raise ValueError('accepted raw ledger differs')
+    sources = [json.loads(line) for line in path.read_text().splitlines()]
+    return dict(tunes=list(dict.fromkeys(s['tune'] for s in sources)),
+                files=[dict(tune=s['tune'], path=s['raw_storage_key'], sha256=s['raw_sha256'],
+                            events=s['successful_events'], block=s['block']) for s in sources])
+
+
+def inventory(directory):
+    files = {}
+    for file in directory.iterdir():
+        if file.is_symlink() or not file.is_file() or not file.stat().st_size:
+            raise ValueError(f'invalid study member {file.name}')
+        if file.name != 'manifest.json':
+            files[file.name] = digest(file)
+    return files
+
+
+def verify(directory, pin):
+    manifest = read(directory / 'manifest.json', pin)
+    if (manifest['schema'] != SCHEMA or manifest['files'] != inventory(directory)
+            or not manifest['profiles']):
+        raise ValueError('invalid or changed study')
+    for profile in manifest['profiles']:
+        if profile not in PROFILES:
+            raise ValueError('invalid profile')
+        for suffix in ('json', 'csv'):
+            if f'balance-{profile}.{suffix}' not in manifest['files']:
+                raise ValueError('missing profile')
+    return manifest
+
+
+def stage(*args):
+    subprocess.run([sys.executable, '-B', str(ROOT / 'hadronization'), *map(str, args)],
+                   check=True, cwd=ROOT)
+
+
+def run(args):
+    dest = args.output.absolute()
+    source = (args.raw or args.analyzed).resolve(strict=True)
+    if (not source.is_dir() or dest.exists() or dest.is_symlink()
+            or ROOT in dest.resolve().parents or source in dest.resolve().parents):
+        raise ValueError('choose a new output outside the checkout and input directory')
+    if args.published:
+        if not args.raw or args.manifest or args.sha256:
+            raise ValueError('--published requires --raw and uses the accepted ledger')
+        definition = published_manifest()
+        if args.events_per_tune is not None:
+            # A prefix may contain fewer than ten independent sources.
+            for item in definition['files']:
+                del item['block']
+    else:
+        if not args.manifest or not args.sha256:
+            raise ValueError('provide --manifest and its trusted --sha256')
+        definition = read(args.manifest, args.sha256)
+    if args.reference and args.reference not in definition['tunes']:
+        raise ValueError('unknown reference tune')
+    if args.events_per_tune is not None and (not args.raw or args.events_per_tune < 1):
+        raise ValueError('positive prefix lengths apply to raw inputs only')
+    if len(set(args.profiles)) != len(args.profiles):
+        raise ValueError('duplicate profile')
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        work = Path(tmp)
+        product = work / 'product'
+        product.mkdir()
+        manifest = work / 'input.json'
+        if args.published:
+            manifest.write_text(json.dumps(definition, sort_keys=True))
+        else:
+            manifest.write_bytes(args.manifest.read_bytes())
+            if digest(manifest) != args.sha256:
+                raise ValueError('input manifest changed')
+        initial_pin = digest(manifest)
+        if args.raw:
+            analyzed = work / 'analyzed'
+            extra = ['--events-per-tune', args.events_per_tune] if args.events_per_tune else []
+            stage('intake', '--raw', source, '--manifest', manifest, '--manifest-sha',
+                  initial_pin, '--output', analyzed, *extra)
+            source, manifest = analyzed, analyzed / 'manifest.json'
+        info = read(manifest, digest(manifest))
+        tunes, size = info['tunes'], info['expected_events_per_tune']
+        if tunes != definition['tunes'] or (args.events_per_tune and args.events_per_tune != size):
+            raise ValueError('intake returned a different sample')
+        counts = work / 'counts.tsv'
+        sidecar = work / 'projections.tsv'
+        stage('balance-scan', source, counts, '--manifest', manifest, '--manifest-sha',
+              digest(manifest), *([] if args.balance_only else ['--projections', sidecar]))
+        count_pin = digest(counts)
+        if not args.balance_only:
+            stage('projections', '--input', sidecar, '--sha256', digest(sidecar),
+                  '--output', product / 'projections.json')
+        for profile in args.profiles:
+            parent = product / f'balance-{profile}.json'
+            stage('balance', '--counts', counts, '--sha256', count_pin, '--tunes', *tunes,
+                  '--events-per-tune', size, '--profile', profile, '--output', parent,
+                  *(['--fixed-nch', *args.fixed_nch] if args.fixed_nch else []))
+            stage('compare', '--balance', parent, '--sha256', digest(parent),
+                  '--output', parent.with_suffix('.csv'),
+                  *(['--reference', args.reference] if args.reference else []))
+        record = dict(schema=SCHEMA, input_sha256=initial_pin, analyzed_sha256=digest(manifest),
+                      counts_sha256=count_pin, tunes=tunes, events_per_tune=size,
+                      reference=args.reference, profiles=args.profiles, fixed_nch=args.fixed_nch,
+                      block_rule=info.get('block_rule', 'fixed'),
+                      input_kind='raw' if args.raw else 'analyzed',
+                      files=inventory(product))
+        target = product / 'manifest.json'
+        target.write_text(json.dumps(record, indent=2, sort_keys=True))
+        pin = digest(target)
+        verify(product, pin)
+        product.rename(dest)
+        print('Verified study manifest SHA256', pin)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='hadronization study', description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    run_cmd = sub.add_parser('run', help='build a portable study from a raw or analyzed sample')
+    source = run_cmd.add_mutually_exclusive_group(required=True)
+    source.add_argument('--raw', type=Path)
+    source.add_argument('--analyzed', type=Path)
+    run_cmd.add_argument('--manifest', type=Path)
+    run_cmd.add_argument('--sha256')
+    run_cmd.add_argument('--published', action='store_true', help='use bundled v7 ledger')
+    run_cmd.add_argument('--events-per-tune', type=int, help='equal raw prefix for a technical study')
+    run_cmd.add_argument('--reference')
+    run_cmd.add_argument('--profiles', type=int, choices=PROFILES, nargs='+', default=[0])
+    run_cmd.add_argument('--balance-only', action='store_true')
+    run_cmd.add_argument('--fixed-nch', type=int, nargs=10, metavar='N')
+    run_cmd.add_argument('--output', type=Path, required=True)
+    for name in ('verify', 'inspect', 'plot'):
+        cmd = sub.add_parser(name)
+        cmd.add_argument('directory', type=Path)
+        cmd.add_argument('--sha256', required=True, help='trusted study manifest digest')
+        if name == 'plot':
+            cmd.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == 'run':
+            run(args)
+        else:
+            record = verify(args.directory, args.sha256)
+            if args.command == 'inspect':
+                print(json.dumps(record, indent=2))
+            elif args.command == 'plot':
+                from .study_plot import render
+                render(args.directory, record, args.output)
+            else:
+                print('Verified study', args.sha256)
+    except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as e:
+        parser.error(str(e))
+    return 0

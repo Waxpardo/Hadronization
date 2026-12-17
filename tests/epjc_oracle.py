@@ -81,7 +81,7 @@ class Estimate:
             return "undefined"
         return "unstable" if self.reasons else "valid"
 
-    def check_json(self, saved, label, inherited_zero_flag=False, upstream_undefined=False):
+    def check_json(self, saved, label, *, upstream_undefined=False):
         center_status = "AVAILABLE"
         uncertainty = "AVAILABLE"
         if self.status == "undefined":
@@ -94,13 +94,7 @@ class Estimate:
             uncertainty = "AVAILABLE_ZERO_DISPERSION"
         equal(saved["center_status"], center_status, f"{label}.center_status")
         actual = saved["uncertainty_status"]
-        if inherited_zero_flag and uncertainty.startswith("AVAILABLE"):
-            # Supplement yields inherit the published template's uncertainty flag.
-            # Their dispersion is independently checked using the numeric fields.
-            equal(actual in {"AVAILABLE", "AVAILABLE_ZERO_DISPERSION"}, True,
-                  f"{label}.uncertainty_status")
-        else:
-            equal(actual, uncertainty, f"{label}.uncertainty_status")
+        equal(actual, uncertainty, f"{label}.uncertainty_status")
         equal(saved["reasons"], list(self.reasons), f"{label}.reasons")
         equal(len(saved["delete_one"]), 10, f"{label}.delete_one length")
         for i, (got, want) in enumerate(zip(
@@ -276,8 +270,7 @@ def validate(data, tables):
                           os_name=record["name"], type=kind(pdg), displayed=pdg in displayed,
                           has_c_and_b=mixed(pdg), support=support)
             y, b = ratio(net[pdg], trigger_samples), ratio(net[pdg], total)
-            inherited_zero_flag = sector == "charm" and mixed(pdg)
-            y.check_json(record["yield"], f"{key}/{pdg}.yield", inherited_zero_flag)
+            y.check_json(record["yield"], f"{key}/{pdg}.yield")
             b.check_json(record["fraction"], f"{key}/{pdg}.fraction")
             y.check_csv(row, "Y", (*key, pdg))
             b.check_csv(row, "b", (*key, pdg))
