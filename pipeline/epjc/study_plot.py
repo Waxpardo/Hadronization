@@ -161,9 +161,9 @@ def compare_pages(pdf, document, names):
                 ax = fig.add_subplot(2,2,1+index+2*ratio)
                 if ratio:
                     ax.axhline(1, color='#a2b7bd', lw=.9, ls='--')
-                ax.set_title(('Normalized Λ-partner ratio' if ratio else 'Baryonic share') +
-                             f'   ·   PDG {baryon} / {trigger}' if ratio else
-                             f'Baryonic share   ·   PDG {trigger} triggers', loc='left', fontsize=12)
+                title = (f'Normalized Λ-partner ratio   ·   PDG {baryon} / {trigger}' if ratio else
+                         f'Baryonic share   ·   PDG {trigger} triggers')
+                ax.set_title(title, loc='left', fontsize=12)
                 for j, name in enumerate(tunes):
                     data = document['tunes'][name]
                     if ratio:

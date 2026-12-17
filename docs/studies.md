@@ -79,6 +79,15 @@ this pin after moving the product to a presentation machine.
     ./hadronization study inspect "$OUT" --sha256 "$STUDY_SHA"
     ./hadronization study plot "$OUT" --sha256 "$STUDY_SHA" --output "$PDF"
 
+With a reference, projection-comparisons.csv contains both differences
+and ratios for the five projection tables. Each independent ensemble is
+resampled with the other fixed at its pooled estimate. The two jackknife
+variances are added. To change the projection reference without a rescan,
+write a new CSV outside the product.
+
+    ./hadronization study contrasts "$OUT" --sha256 "$STUDY_SHA" \
+      --reference "$OTHER_TUNE" --output "$CSV"
+
 Choose a new PDF path outside the product. Each balance-N.json includes the
 pooled estimators, signed counts, and deletion values. The corresponding CSV
 contains the full A–D tables and optional contrasts. Projections are stored

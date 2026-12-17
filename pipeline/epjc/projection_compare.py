@@ -1,0 +1,147 @@
+"""Export tune-minus-reference and tune/reference projection estimates."""
+import csv
+import math
+import os
+from itertools import product
+from pathlib import Path
+import tempfile
+
+from .estimator import K, Series, ratio, variance
+from .projections import AXES, RATIOS, REFERENCES, SPECTRA, ZERO, complements, estimate
+from .workflow import ROOT
+
+IDENTITIES = {
+    'multiplicity': ('activity', 'bin'),
+    'spectra': ('pdg', 'axis', 'bin'),
+    'correlations': ('trigger', 'os_associate', 'component', 'bin'),
+    'baryon_meson': ('class_id', 'trigger', 'os_baryon', 'os_meson'),
+    'summed_baryon_meson': ('trigger', 'quantity'),
+}
+DOMAIN = {
+    'spectra': {(p, a, i) for p in SPECTRA for a in ('pt', 'eta', 'phi')
+                for i in range(len(AXES[a])-1 + (a == 'pt'))},
+    'correlations': {(t, a, c, i) for t, ref in REFERENCES.items()
+                     for a in {0, ref, -t} for c in ('OS', 'SS', 'OS_MINUS_SS')
+                     for i in range(len(AXES['dphi'])-1)},
+    'baryon_meson': {(c, *channel) for c in range(12) for channel in RATIOS},
+    'summed_baryon_meson': set(product(REFERENCES, ('baryon_yield', 'meson_yield',
+                                                     'baryon_to_meson', 'meson_minus_baryon'))),
+}
+FIELDS = ['tune', 'reference', 'table', *dict.fromkeys(x for v in IDENTITIES.values() for x in v),
+          'tune_center', 'reference_center', 'tune_support', 'reference_support',
+          'tune_center_status', 'reference_center_status', 'tune_uncertainty_status',
+          'reference_uncertainty_status',
+          'difference', 'difference_se', 'difference_status', 'difference_reasons',
+          'ratio', 'ratio_se', 'ratio_status', 'ratio_reasons']
+
+
+def _series(row):
+    series = Series(row['center'], tuple(row['delete_one']), row['center_status'],
+                    row['uncertainty_status'], tuple(row['reasons']))
+    if series.uncertainty_status.startswith('AVAILABLE') and (
+            series.center is None or any(x is None for x in series.leaves)):
+        raise ValueError('available estimate has missing center or deletion')
+    return series
+
+
+def _difference(a, b):
+    def subtract(x, y):
+        return None if x is None or y is None else x-y
+    available = all(x.uncertainty_status.startswith('AVAILABLE') for x in (a,b))
+    return Series(subtract(a.center,b.center), tuple(map(subtract,a.leaves,b.leaves)),
+                  uncertainty_status='AVAILABLE' if available else 'WITHHELD_INPUT',
+                  reasons=a.reasons+b.reasons)
+
+
+def _comparison(a, b, operation):
+    def frozen(s):
+        return Series(s.center, (s.center,)*K, s.center_status, s.uncertainty_status, s.reasons)
+    left = operation(a, frozen(b))
+    right = operation(frozen(a), b)
+    reasons = sorted(set(a.reasons+b.reasons+left.reasons+right.reasons))
+    variances = (variance(left), variance(right))
+    value = left.center
+    if value is None:
+        status = 'POOLED_DENOMINATOR_ZERO' if right.center_status == 'POOLED_DENOMINATOR_ZERO' else 'UNAVAILABLE_INPUT'
+        return value, None, status, '|'.join(reasons)
+    if None in variances:
+        return value, None, 'WITHHELD_UNCERTAINTY', '|'.join(reasons)
+    se = math.sqrt(sum(variances))
+    return value, se, 'AVAILABLE' if se else 'AVAILABLE_ZERO_DISPERSION', '|'.join(reasons)
+
+
+def _index(data, size):
+    blocks = data['block_events']
+    if len(blocks) != K or any(type(n) is not int or n < 0 for n in blocks) or sum(blocks) != size:
+        raise ValueError('invalid projection block exposures')
+    by_table = {}
+    for table, fields in IDENTITIES.items():
+        indexed = {}
+        for row in data[table]:
+            key = tuple(row[f] for f in fields)
+            types = (str if f in ('activity', 'axis', 'component', 'quantity') else int for f in fields)
+            if any(type(value) is not typ for value,typ in zip(key,types)):
+                raise ValueError('invalid projection identity type')
+            if key in indexed:
+                raise ValueError('duplicate projection identity')
+            indexed[key] = row
+        if table in DOMAIN and indexed.keys() != DOMAIN[table]:
+            raise ValueError('inconsistent '+table+' domain')
+        by_table[table] = indexed
+    hist = by_table['multiplicity']
+    if {k[0] for k in hist} != {'a15_eta1','a15_eta4'}:
+        raise ValueError('inconsistent activity domain')
+    for activity in ('a15_eta1','a15_eta4'):
+        bins = sorted(i for a,i in hist if a == activity)
+        if (any(type(i) is not int for i in bins) or bins[-1] >= 4096
+                or bins != list(range(bins[-1]+1))):
+            raise ValueError('invalid multiplicity bin coverage')
+        rows = [hist[activity,i] for i in bins]
+        if (sum(r['numerator'] for r in rows) != size or rows[-1]['numerator'] <= 0 or
+                any(type(r['numerator']) is not int or r['numerator'] < 0 or r['denominator'] != size
+                    for r in rows)):
+            raise ValueError('invalid multiplicity support')
+    # Implicit zeros use the same pooled and deleted event denominators and
+    # availability rules as explicitly emitted empty bins.
+    reasons = ['UNEQUAL_OR_EMPTY_BLOCKS'] if len(set(blocks)) != 1 else []
+    return by_table, estimate(complements(ZERO), complements(blocks), 0, reasons)
+
+
+def export(document, reference, path):
+    path = Path(path)
+    if (path.exists() or path.is_symlink() or ROOT in path.resolve().parents):
+        raise ValueError('choose a new comparison CSV outside the checkout')
+    if document['schema'] != 'hadronization_sample_projections_v1':
+        raise ValueError('invalid projections schema')
+    if document['axes'] != {a:list(edges) for a,edges in AXES.items()}:
+        raise ValueError('projection axes differ')
+    tunes, size = document['tunes'], document['events_per_tune']
+    if reference not in tunes or type(size) is not int or size < 1:
+        raise ValueError('invalid reference or exposure')
+    ref, ref_zero = _index(tunes[reference], size)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory)/'comparison.csv'
+        with staged.open('w', newline='', encoding='utf8') as stream:
+            writer = csv.DictWriter(stream, fieldnames=FIELDS)
+            writer.writeheader()
+            for name, data in tunes.items():
+                if name == reference:
+                    continue
+                current, zero = _index(data, size)
+                for table, fields in IDENTITIES.items():
+                    for key in sorted(ref[table].keys() | current[table].keys()):
+                        a = current[table].get(key, zero)
+                        b = ref[table].get(key, ref_zero)
+                        left, right = _series(a), _series(b)
+                        row = dict(zip(fields,key), tune=name, reference=reference, table=table,
+                                   tune_center=left.center, reference_center=right.center,
+                                   tune_support=a['support_status'], reference_support=b['support_status'],
+                                   tune_center_status=left.center_status, reference_center_status=right.center_status,
+                                   tune_uncertainty_status=left.uncertainty_status,
+                                   reference_uncertainty_status=right.uncertainty_status)
+                        for label, operation in [('difference', _difference), ('ratio', ratio)]:
+                            values = _comparison(left, right, operation)
+                            row.update(zip((label, label+'_se', label+'_status', label+'_reasons'), values))
+                        writer.writerow(row)
+        os.link(staged,path)
+    return path

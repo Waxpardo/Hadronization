@@ -143,6 +143,9 @@ def run(args):
                   '--output', product / 'projections.json',
                   *(['--fixed-nch', *args.fixed_nch] if args.fixed_nch else []))
             projections = json.loads((product/'projections.json').read_bytes())
+            if args.reference:
+                from .projection_compare import export
+                export(projections, args.reference, product / 'projection-comparisons.csv')
         for profile in args.profiles:
             parent = product / f'balance-{profile}.json'
             stage('balance', '--counts', counts, '--sha256', count_pin, '--tunes', *tunes,
@@ -183,11 +186,13 @@ def main(argv=None):
     run_cmd.add_argument('--balance-only', action='store_true')
     run_cmd.add_argument('--fixed-nch', type=int, nargs=10, metavar='N')
     run_cmd.add_argument('--output', type=Path, required=True)
-    for name in ('verify', 'inspect', 'plot'):
+    for name in ('verify', 'inspect', 'plot', 'contrasts'):
         cmd = sub.add_parser(name)
         cmd.add_argument('directory', type=Path)
         cmd.add_argument('--sha256', required=True, help='trusted study manifest digest')
-        if name == 'plot':
+        if name == 'contrasts':
+            cmd.add_argument('--reference', required=True)
+        if name in ('plot', 'contrasts'):
             cmd.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -195,7 +200,13 @@ def main(argv=None):
             run(args)
         else:
             record = verify(args.directory, args.sha256)
-            if args.command == 'inspect':
+            if args.command in ('plot', 'contrasts') and args.directory.resolve() in args.output.resolve().parents:
+                raise ValueError('choose an output outside the verified study')
+            if args.command == 'contrasts':
+                from .projection_compare import export
+                key = 'projections.json'
+                export(read(args.directory / key, record['files'][key]), args.reference, args.output)
+            elif args.command == 'inspect':
                 print(json.dumps(record, indent=2))
             elif args.command == 'plot':
                 from .study_plot import render
