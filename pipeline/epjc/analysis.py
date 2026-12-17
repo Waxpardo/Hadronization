@@ -137,7 +137,7 @@ def build(data, catalog_path, recipe_path, mixed_path=None, mixed_sha256=None):
                 counts[a]=_count_series([mixed[tune,b,cls,trigger,a][0]-mixed[tune,b,cls,trigger,a][1] for b in range(1,11)],template)
                 raw_groups[key][a]=[list(mixed[tune,b,cls,trigger,a]) for b in range(1,11)]
     out, comparisons = _observables(groups, count_groups, raw_groups, semantic_ids,
-                                    trigger_counts, display, bypdg)
+                                    trigger_counts, display, bypdg, tune_order=TUNES)
     return {'schema':'hadronization_epjc_balance_v1','mode':'full_flavour' if mixed is not None else 'published_beauty_first_legacy',
             'source':{'root_sha256':data['root_sha256'],'science_content_sha256':data['science_content_sha256'],'request_sha256':data['request_sha256'],'mixed_sha256':mixed_sha256,'catalog_sha256':CATALOG_PIN,'display_recipe_sha256':'5cab11e2b74038b5c166edae63221389a2d971ecadf74064f254d1a9f0c90bb8'},
             'units':{'yield':'per_trigger','normalized_fractions':'dimensionless','trigger_ratios':'dimensionless','raw_blocks':'weighted_counts'},
@@ -147,7 +147,7 @@ def build(data, catalog_path, recipe_path, mixed_path=None, mixed_sha256=None):
 
 
 def _observables(groups, count_groups, raw_groups, semantic_ids, trigger_counts,
-                 display, bypdg, *, denominators=None):
+                 display, bypdg, *, denominators=None, tune_order=None):
     """Evaluate the common balance observables for one acceptance profile."""
     out=[]; series={}; sums={}
     for key, group in sorted(groups.items()):
@@ -172,7 +172,10 @@ def _observables(groups, count_groups, raw_groups, semantic_ids, trigger_counts,
             series[tune,cls,trigger,a]=(s,counts[a])
         out.append({'tune':tune,'class_id':cls,'trigger_pdg':trigger,'sector':sector_name,'state_count':len(group),'displayed_associate_pdgs':sorted(display[trigger]),'total':result(total),'epsilon':closure(total),'displayed_sum':result(visible),'displayed_fraction':result(ratio(visible_counts,total_counts,total_counts)),'baryon_fraction':result(ratio(combine(baryons),total_counts,total_counts)),'meson_fraction':result(ratio(combine(mesons),total_counts,total_counts)),'species':species})
     comparisons=[]
-    for tune in dict.fromkeys(k[0] for k in groups):
+    available = dict.fromkeys(k[0] for k in groups)
+    if tune_order is not None and available.keys() != set(tune_order):
+        raise ValueError('comparison tune domain differs')
+    for tune in (available if tune_order is None else tune_order):
         for cls in sorted({c for t,c,_ in groups if t == tune}):
             for sector_name,bt,mt in [('charm',4122,421),('beauty',5122,521)]:
                 factor=1 if sector_name=='charm' else -1

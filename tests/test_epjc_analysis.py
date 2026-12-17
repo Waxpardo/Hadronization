@@ -28,6 +28,11 @@ class AnalysisContract(unittest.TestCase):
       blocks=[{'block_id':i,'tune_id':tune,'events':10000000,'event_weight_terms':10000000,'sumw':float.hex(10000000.),'sumw2':float.hex(10000000.),'sumabsw':float.hex(10000000.),'additive_components':[{'id':'pair_os','value':float.hex(float(counts))},{'id':'pair_ss','value':float.hex(0.)},{'id':'trigger','value':float.hex(100.)}]} for i in range(1,11)]
       points.append({'semantic_id':str((tune,cl,trigger,pdg)),'key':{'curve':{'tune_id':tune,'class_id':cl,'trigger_pdg':trigger,'associate_pdg':pdg}},'center':float.hex(counts/100.),'leaves':leaves,'center_status':'AVAILABLE','uncertainty_status':'AVAILABLE','reasons':[],'block_values':blocks})
   cls.data={'points':points,'class_boundaries':bounds,'class_boundary_deletions':deletes,'root_sha256':'test','science_content_sha256':'test','request_sha256':'test'}
+ def test_publication_order_is_independent_of_root_traversal(self):
+  data = dict(self.data, points=list(reversed(self.data['points'])))
+  rows = build(data, self.catalog, self.recipe)['comparisons']
+  self.assertEqual(tuple(dict.fromkeys(row['tune'] for row in rows)), TUNES)
+
  def test_mixed_uncertainty_uses_own_deletions(self):
   from pipeline.epjc.analysis import _supplement_series
   from pipeline.epjc.estimator import Series, result
