@@ -1,13 +1,14 @@
+import importlib.util
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from pipeline.epjc.study_plot import render
 
-
+@unittest.skipUnless(importlib.util.find_spec('matplotlib'), 'rendering requires Matplotlib')
 class StudyPlotTest(unittest.TestCase):
     def test_summary_with_fixed_classes_and_projections(self):
+        from pipeline.epjc.study_plot import render
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             directory = base/'study'

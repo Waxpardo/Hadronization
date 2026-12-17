@@ -290,7 +290,12 @@ def main(argv=None):
             elif args.command == 'inspect':
                 print(json.dumps(record, indent=2))
             elif args.command == 'plot':
-                from .study_plot import render
+                try:
+                    from .study_plot import render
+                except ModuleNotFoundError as exc:
+                    if exc.name != 'matplotlib':
+                        raise
+                    parser.error('study plot requires Matplotlib. Use the verified directory on a plotting host.')
                 render(args.directory, record, args.output)
             else:
                 print('Verified study', args.sha256)
