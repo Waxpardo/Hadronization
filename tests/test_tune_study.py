@@ -16,7 +16,7 @@ class StudyTest(unittest.TestCase):
             d = Path(tmp)
             raw = d/'raw'
             raw.mkdir()
-            names = ['custom-A', 'variant B']
+            names = ['-shift', 'variant B']
             files = []
             for i, tune in enumerate(names):
                 p = raw/f'{i}.root'
@@ -30,7 +30,7 @@ class StudyTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(cmd+['--reference', 'missing'])
             self.assertFalse(out.exists())
-            self.assertEqual(main(cmd+['--reference', 'custom-A']), 0)
+            self.assertEqual(main(cmd+['--reference=-shift']), 0)
             pin = digest(out/'manifest.json')
             moved = out.rename(d/'moved')
             record = verify(moved, pin)
@@ -45,7 +45,7 @@ class StudyTest(unittest.TestCase):
                 verify(moved, '0'*64)
             contrasts = d/'contrasts.csv'
             self.assertEqual(main(['contrasts', str(moved), '--sha256', pin,
-                                   '--reference', names[0], '--output', str(contrasts)]), 0)
+                                   '--reference='+names[0], '--output', str(contrasts)]), 0)
             self.assertEqual(digest(contrasts), record['files']['projection-comparisons.csv'])
             csv = moved/'balance-0.csv'
             csv.write_bytes(b'!' + csv.read_bytes()[1:])

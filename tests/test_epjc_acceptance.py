@@ -21,7 +21,7 @@ ROOT_CONFIG = shutil.which(os.environ.get("ROOT_CONFIG", "root-config"))
 COUNTER = Path(__file__).resolve().parents[1] / "pipeline/epjc/acceptance.cpp"
 
 
-def make_fixture(path, first, tune, block, assignment=0, weight=1):
+def make_fixture(path, first, tune, block, assignment=0, weight=1, *, particles=None):
     with ROOT.TFile.Open(str(path), "RECREATE"):
         def tree(name, schema, rows):
             result = ROOT.TTree(name, name)
@@ -44,11 +44,18 @@ def make_fixture(path, first, tune, block, assignment=0, weight=1):
              [(7, assignment, block)])
         tree("event_ranges", [("first_id", "Q", "l"), ("count", "Q", "l"), sid],
              [(first, 2, 7)])
-        tree("events", [event, ("weight", "d", "D"), ("a15_eta4", "i", "I")],
-             [(first, weight, 8), (first + 1, 1, 0)])
-        tree("heavy", [event, ("heavy_index", "i", "I"), ("pdg", "i", "I"),
-                       ("status", "i", "I"), ("final", "B", "b"),
-                       ("open", "B", "b"), ("eta", "d", "D")],
+        events = [event, ("weight", "d", "D"), ("a15_eta4", "i", "I")]
+        heavy = [event, ("heavy_index", "i", "I"), ("pdg", "i", "I"),
+                 ("status", "i", "I"), ("final", "B", "b"),
+                 ("open", "B", "b"), ("eta", "d", "D")]
+        if particles is not None:
+            tree("events", [*events, ("a15_eta1", "i", "I")],
+                 [(first, weight, 8, 2), (first + 1, 1, 0, 0)])
+            tree("heavy", [*heavy, ("pt", "d", "D"), ("phi", "d", "D"),
+                           ("selected", "B", "b")], [(first, *p) for p in particles])
+            return
+        tree("events", events, [(first, weight, 8), (first + 1, 1, 0)])
+        tree("heavy", heavy,
              [(first, 1, 421, 91, 1, 1, 4),
               (first, 2, -421, 81, 1, 1, 4),
               (first, 3, 521, 89, 1, 1, -4.1),
@@ -64,15 +71,19 @@ def make_fixture(path, first, tune, block, assignment=0, weight=1):
 
 @unittest.skipUnless(ROOT and ROOT_CONFIG, "requires ROOT and PyROOT")
 class AcceptanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(build.cleanup)
+        cls.executable = Path(build.name) / "acceptance"
+        flags = subprocess.check_output([ROOT_CONFIG, "--cflags", "--libs"], text=True)
+        subprocess.run([os.environ.get("CXX", "c++"), "-Wall", "-Wextra", str(COUNTER),
+                        *shlex.split(flags), "-o", str(cls.executable)], check=True)
+
     def test_exact_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             scratch = Path(directory)
-            executable = scratch / "acceptance"
-            cflags = subprocess.check_output([ROOT_CONFIG, "--cflags"], text=True)
-            libs = subprocess.check_output([ROOT_CONFIG, "--libs"], text=True)
-            subprocess.run([os.environ.get("CXX", "c++"), *shlex.split(cflags),
-                            "-Wall", "-Wextra", str(COUNTER), *shlex.split(libs),
-                            "-o", str(executable)], check=True)
+            executable = self.executable
             fixed = scratch / "fixed.root"
             ordinal = scratch / "ordinal.root"
             second = scratch / "second.root"
@@ -116,6 +127,53 @@ class AcceptanceTests(unittest.TestCase):
                 self.assertIn(error, result.stderr)
 
 
+    def test_heavy_validation_before_selection(self):
+        def particle(index=1, pdg=-421, status=81, final=1, open_flag=1,
+                     eta=4., pt=1., phi=0., selected=1):
+            return index, pdg, status, final, open_flag, eta, pt, phi, selected
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            shard, listing = base/"test.root", base/"inputs"
+            listing.write_text(f"2\n1\nfixed\ncustom\n{shard}\n")
+            common = [particle(0, 421), particle(2, 443, open_flag=0, selected=0),
+                      particle(3, 553, open_flag=0, selected=0), particle(4, -541),
+                      particle(5, -413, final=0, selected=0)]
+            for project in (False, True):
+                counts, sidecar = base/"counts.tsv", base/"sidecar.tsv"
+                options = ["--projections", sidecar] if project else []
+                cmd = [self.executable, counts, *options, "--input-list", listing]
+                make_fixture(shard, 10, 0, 1, particles=[*common, particle()])
+                subprocess.run(cmd, check=True)
+                self.assertIn("custom\t1\t0\t8\t421\t-421\t1\n", counts.read_text())
+                counts.unlink()
+                if project:
+                    sidecar.unlink()
+                cases = [
+                    (dict(open_flag=0), "open flag"), (dict(open_flag=2), "open flag"),
+                    (dict(pdg=443, selected=0), "open flag"),
+                    (dict(pdg=211, open_flag=0, selected=0), "flavour content"),
+                    (dict(selected=0), "selected flag"), (dict(selected=2), "selected flag"),
+                    (dict(final=2), "final flag"), (dict(index=-1), "heavy index"),
+                    (dict(index=0), "duplicate heavy index"),
+                    (dict(pdg=-(2**31)), "PDG"), (dict(status=-(2**31)), "status"),
+                    (dict(eta=float("inf")), "coordinates"),
+                    (dict(final=0, eta=float("nan")), "coordinates"),
+                    (dict(final=0, open_flag=0, eta=8.), "open flag"),
+                ]
+                if project:
+                    cases.extend([(dict(pt=-1.), "coordinates"),
+                                  (dict(pt=float("inf")), "coordinates"),
+                                  (dict(final=0, phi=float("nan")), "coordinates"),
+                                  (dict(phi=4.), "coordinates")])
+                for changes, error in cases:
+                    with self.subTest(projections=project, changes=changes):
+                        make_fixture(shard, 10, 0, 1, particles=[*common, particle(**changes)])
+                        result = subprocess.run(cmd, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertIn(error, result.stderr)
+                        self.assertFalse(counts.exists() or sidecar.exists())
+
     def test_custom_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             scratch = Path(directory)
@@ -136,7 +194,7 @@ class AcceptanceTests(unittest.TestCase):
                 manifest.write_bytes(payload)
                 pin = pin_override or hashlib.sha256(payload).hexdigest()
                 return subprocess.run(
-                    [sys.executable, "-m", "pipeline.epjc.scan", str(analyzed), str(output),
+                    [sys.executable, "-B", "-m", "pipeline.epjc.scan", str(analyzed), str(output),
                      "--manifest", str(manifest), "--manifest-sha", pin],
                     cwd=COUNTER.parents[2], capture_output=True, text=True, timeout=45,
                 )

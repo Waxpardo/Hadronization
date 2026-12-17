@@ -1,16 +1,30 @@
 """Run equal-exposure heavy-flavour analyses from authenticated samples."""
 import argparse
 import json
+import platform
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
 from pipeline.dataset import unique_mapping
+from .selection import Selection, options, selection, check_recipes, RECIPES
+from .sample import analyse, fixed_edges
 from .workflow import ROOT, digest
 from .controls import PROFILES
 
-SCHEMA = 'hadronization_study_v1'
+SCHEMA = 'hadronization_tune_study_v2'
+
+
+def provenance():
+    sources = [ROOT/'hadronization', ROOT/'pipeline/generate/physics.hpp']
+    for folder in ('epjc', 'analyze'):
+        sources.extend(p for p in (ROOT/'pipeline'/folder).iterdir() if p.suffix in ('.py','.cpp'))
+    return dict(python=platform.python_version(),
+                root=subprocess.check_output(['root-config','--version'],text=True).strip(),
+                recipes=RECIPES,
+                sources={str(p.relative_to(ROOT)):digest(p) for p in sources})
 
 
 def read(path, pin):
@@ -31,6 +45,15 @@ def published_manifest():
                             events=s['successful_events'], block=s['block']) for s in sources])
 
 
+def published_analyzed():
+    """Use the accepted ROOT shard hashes with the generic analyzed reader."""
+    from .scan import published_shards
+    return dict(tunes=['MONASH', 'JUNCTIONS', 'CLOSEPACKING'],
+                expected_events_per_tune=100_000_000, block_rule='fixed',
+                files=[dict(path=r['root']['name'], sha256=r['root']['sha256'])
+                       for r in published_shards()])
+
+
 def inventory(directory):
     files = {}
     for file in directory.iterdir():
@@ -43,9 +66,26 @@ def inventory(directory):
 
 def verify(directory, pin):
     manifest = read(directory / 'manifest.json', pin)
-    if (manifest['schema'] != SCHEMA or manifest['files'] != inventory(directory)
+    if (manifest['schema'] not in (SCHEMA, 'hadronization_study_v1') or manifest['files'] != inventory(directory)
             or not manifest['profiles']):
         raise ValueError('invalid or changed study')
+    if manifest['schema'] == SCHEMA:
+        selection(manifest)
+        required = {'input.json'}
+        if manifest['input_kind'] == 'raw':
+            required.add('analyzed.json')
+        if manifest['projection_counts_sha256'] is not None:
+            required.add('projections.json')
+            if manifest['reference'] is not None:
+                required.add('projection-comparisons.csv')
+        for profile in manifest['profiles']:
+            required.update((f'balance-{profile}.csv', f'balance-{profile}.json'))
+        if (required != manifest['files'].keys()
+                or len(set(manifest['profiles'])) != len(manifest['profiles'])):
+            raise ValueError('study members differ from request')
+        if (manifest['files'].get('input.json') != manifest['input_sha256']
+                or manifest['files'].get('analyzed.json', manifest['input_sha256']) != manifest['analyzed_sha256']):
+            raise ValueError('inconsistent input provenance')
     for profile in manifest['profiles']:
         if profile not in PROFILES:
             raise ValueError('invalid profile')
@@ -71,7 +111,7 @@ def cross_check(balance, projections):
                 raise ValueError(f'{tune} projection {field} differs')
         if sum(data['block_events']) != balance['events_per_tune']:
             raise ValueError('wrong block exposure')
-        if balance['acceptance'] != PROFILES[0]:
+        if balance['acceptance'] != selection(projections).name():
             continue
         by_channel = {(p['trigger_pdg'], p['associate_pdg']): p['blocks_os_ss_trigger']
                       for p in data['partners'] if p['class_id'] == 0}
@@ -92,20 +132,24 @@ def cross_check(balance, projections):
 
 def run(args):
     dest = args.output.absolute()
+    windows = Selection.from_args(args)
+    check_recipes()
+    if args.fixed_nch is not None:
+        fixed_edges(args.fixed_nch)
     source = (args.raw or args.analyzed).resolve(strict=True)
     if (not source.is_dir() or dest.exists() or dest.is_symlink()
             or ROOT in dest.resolve().parents or source in dest.resolve().parents):
         raise ValueError('choose a new output outside the checkout and input directory')
     if args.published:
-        if not args.raw or args.manifest or args.sha256:
-            raise ValueError('--published requires --raw and uses the accepted ledger')
-        definition = published_manifest()
+        if args.manifest or args.sha256:
+            raise ValueError('--published uses the accepted ledger or inventory')
+        definition = published_manifest() if args.raw else published_analyzed()
     else:
         if not args.manifest or not args.sha256:
             raise ValueError('provide --manifest and its trusted --sha256')
         definition = read(args.manifest, args.sha256)
-    if args.reference and args.reference not in definition['tunes']:
-        raise ValueError('unknown reference tune')
+    if args.reference is not None and (args.reference not in definition['tunes'] or len(definition['tunes'])<2):
+        raise ValueError('a comparison needs at least two tunes and a known reference')
     if args.events_per_tune is not None and (not args.raw or args.events_per_tune < 1):
         raise ValueError('positive prefix lengths apply to raw inputs only')
     if len(set(args.profiles)) != len(args.profiles):
@@ -114,7 +158,7 @@ def run(args):
         work = Path(tmp)
         product = work / 'product'
         product.mkdir()
-        manifest = work / 'input.json'
+        manifest = product / 'input.json'
         if args.published:
             manifest.write_text(json.dumps(definition, sort_keys=True))
         else:
@@ -128,6 +172,7 @@ def run(args):
             stage('intake', '--raw', source, '--manifest', manifest, '--manifest-sha',
                   initial_pin, '--output', analyzed, *extra)
             source, manifest = analyzed, analyzed / 'manifest.json'
+            shutil.copyfile(manifest,product/'analyzed.json')
             print('Analyzed bytes', sum(p.stat().st_size for p in source.iterdir()), flush=True)
         info = read(manifest, digest(manifest))
         tunes, size = info['tunes'], info['expected_events_per_tune']
@@ -136,30 +181,40 @@ def run(args):
         counts = work / 'counts.tsv'
         sidecar = work / 'projections.tsv'
         stage('balance-scan', source, counts, '--manifest', manifest, '--manifest-sha',
-              digest(manifest), *([] if args.balance_only else ['--projections', sidecar]))
+              digest(manifest), *windows.cli(), *([] if args.balance_only else ['--projections', sidecar]))
         count_pin = digest(counts)
         if not args.balance_only:
             stage('projections', '--input', sidecar, '--sha256', digest(sidecar),
                   '--output', product / 'projections.json',
                   *(['--fixed-nch', *args.fixed_nch] if args.fixed_nch else []))
             projections = json.loads((product/'projections.json').read_bytes())
+            if selection(projections) != windows:
+                raise ValueError('scanner projection windows differ from request')
             if args.reference:
                 from .projection_compare import export
                 export(projections, args.reference, product / 'projection-comparisons.csv')
         for profile in args.profiles:
             parent = product / f'balance-{profile}.json'
-            stage('balance', '--counts', counts, '--sha256', count_pin, '--tunes', *tunes,
-                  '--events-per-tune', size, '--profile', profile, '--output', parent,
-                  *(['--fixed-nch', *args.fixed_nch] if args.fixed_nch else []))
+            with counts.open(encoding='utf8',newline='') as stream:
+                balance = analyse(stream, tunes, size, profile, args.fixed_nch)
+            balance['counts_sha256'] = count_pin
+            with parent.open('x') as stream:
+                json.dump(balance, stream, separators=(',', ':'), allow_nan=False)
+            if (balance['acceptance'] != windows.profile(profile).name()
+                    or balance['activity'] != windows.field):
+                raise ValueError('scanner balance windows differ from request')
             if not args.balance_only:
-                cross_check(json.loads(parent.read_bytes()), projections)
+                cross_check(balance, projections)
+            del balance
             stage('compare', '--balance', parent, '--sha256', digest(parent),
                   '--output', parent.with_suffix('.csv'),
-                  *(['--reference', args.reference] if args.reference else []))
-        record = dict(schema=SCHEMA, input_sha256=initial_pin, analyzed_sha256=digest(manifest),
+                  *(['--reference='+args.reference] if args.reference else []))
+        record = dict(schema=SCHEMA, software=provenance(), input_sha256=initial_pin, analyzed_sha256=digest(manifest),
                       counts_sha256=count_pin, tunes=tunes, events_per_tune=size,
-                      reference=args.reference, profiles=args.profiles, fixed_nch=args.fixed_nch,
+                      selection=windows.metadata(), reference=args.reference, profiles=args.profiles, fixed_nch=args.fixed_nch,
                       block_rule=info.get('block_rule', 'fixed'),
+                      projection_counts_sha256=None if args.balance_only else digest(sidecar),
+                      events_requested=args.events_per_tune, published=args.published,
                       input_kind='raw' if args.raw else 'analyzed',
                       files=inventory(product))
         target = product / 'manifest.json'
@@ -174,12 +229,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='hadronization study', description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     run_cmd = sub.add_parser('run', help='build a portable study from a raw or analyzed sample')
+    options(run_cmd)
     source = run_cmd.add_mutually_exclusive_group(required=True)
     source.add_argument('--raw', type=Path)
     source.add_argument('--analyzed', type=Path)
     run_cmd.add_argument('--manifest', type=Path)
     run_cmd.add_argument('--sha256')
-    run_cmd.add_argument('--published', action='store_true', help='use bundled v7 ledger')
+    run_cmd.add_argument('--published', action='store_true', help='use bundled accepted raw ledger or analyzed inventory')
     run_cmd.add_argument('--events-per-tune', type=int, help='equal raw prefix for a technical study')
     run_cmd.add_argument('--reference')
     run_cmd.add_argument('--profiles', type=int, choices=PROFILES, nargs='+', default=[0])

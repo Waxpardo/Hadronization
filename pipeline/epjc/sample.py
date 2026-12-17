@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .controls import BLOCKS, HEADER, PROFILES, TRIGGERS, _catalog, _evaluate
 from .estimator import K, Series, T9_TWO_SIDED_95
+from .selection import check_recipes, Selection, read_header
 from .workflow import ROOT, digest
 
 
@@ -131,6 +132,7 @@ def reduce_tune(tune, events, pairs, size, states, partners, display, cuts=None)
 
 
 def analyse(stream, tunes, size, profile=0, cuts=None):
+    check_recipes()
     if size < 1 or not tunes or len(set(tunes)) != len(tunes) or profile not in PROFILES:
         raise ValueError('require distinct tune IDs, positive event target and a valid profile')
     states, partners = _catalog()
@@ -140,8 +142,7 @@ def analyse(stream, tunes, size, profile=0, cuts=None):
                for sec in recipe['sectors']
                for i, role in enumerate(('numerator_trigger', 'denominator_trigger'))}
     reader = csv.reader(stream, delimiter='\t', quoting=csv.QUOTE_NONE)
-    if next(reader, None) != HEADER:
-        raise ValueError('invalid signed counts header')
+    windows = read_header(reader, HEADER)
     results = {}
     for tune, rows in groupby(reader, key=lambda r: r[0] if r else None):
         if not tune or tune not in tunes or tune in results:
@@ -152,7 +153,8 @@ def analyse(stream, tunes, size, profile=0, cuts=None):
     if set(results) != set(tunes):
         raise ValueError('missing tune')
     return dict(schema='hadronization_sample_balance_v1', events_per_tune=size, fixed_nch=cuts,
-                activity='a15_eta4', acceptance=PROFILES[profile], tunes=results)
+                activity=windows.field, acceptance=windows.profile(profile).name(), tunes=results,
+                **(dict(selection=windows.profile(profile).metadata()) if windows != Selection() else {}))
 
 
 def main(argv=None):

@@ -13,6 +13,7 @@ from .controls import PROFILES, _catalog
 from .estimator import K
 from .presentation import CLASSES
 from .sample import fixed_edges
+from .selection import selection
 from .workflow import ROOT, digest
 
 
@@ -154,7 +155,9 @@ def _estimates(tune, data, partners, recipe):
 
 def comparison_rows(balance, reference=None):
     if (not isinstance(balance, dict) or balance['schema'] != 'hadronization_sample_balance_v1'
-            or balance['activity'] != 'a15_eta4' or balance['acceptance'] not in PROFILES.values()):
+            or balance['activity'] != selection(balance).field
+            or ('selection' in balance and balance['acceptance'] != selection(balance).name())
+            or ('selection' not in balance and balance['acceptance'] not in PROFILES.values())):
         raise ValueError('expected a sample balance with a supported activity and acceptance')
     size, tunes = balance['events_per_tune'], balance['tunes']
     if (type(size) is not int or size < 1 or not isinstance(tunes, dict) or not tunes

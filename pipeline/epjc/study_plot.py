@@ -5,11 +5,12 @@ from pathlib import Path
 import tempfile
 import textwrap
 
-from matplotlib import rc_context
+from matplotlib import rc_context, rcParams
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 
 from .presentation import CLASSES
+from .selection import selection
 
 
 ACCEPTANCE = {
@@ -47,11 +48,29 @@ def draw(ax, points):
         ax.plot(absent, [.07]*len(absent), '|', color='#a97815',
                 transform=ax.get_xaxis_transform(), ms=4)
     ax.grid(axis='y', color='#dbe0e3', linewidth=.6)
-    ax.spines[['top', 'right']].set_visible(False)
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
     ax.tick_params(labelsize=8)
 
 
-def class_ticks(ax, edges, fixed):
+def describe(document):
+    cuts = selection(document)
+    if 'selection' not in document:
+        return ACCEPTANCE.get(document.get('acceptance', 'both_eta4'))
+
+    def region(pair):
+        if pair is None:
+            return 'any η'
+        lo, hi = pair
+        return f'|η| ≤ {hi:g}' if lo == -hi else f'{lo:g} ≤ η ≤ {hi:g}'
+    return f'Trigger {region(cuts.trigger)}, associate {region(cuts.associate)}'
+
+
+def literal(name):
+    return name if 'text.parse_math' in rcParams else name.replace('$', r'\$')
+
+
+def class_ticks(ax, edges, fixed, activity):
     labels = ['All']
     for i in range(1, len(CLASSES)):
         low = edges[i-1]+1 if i <= len(edges) else 0
@@ -59,9 +78,10 @@ def class_ticks(ax, edges, fixed):
         interval = (f'≥{low}' if high is None else '∅' if high < low else
                     str(low) if low == high else f'{low}–{high}')
         labels.append(interval if fixed else f'{CLASSES[i]}%\n{interval}')
-    ax.set_xticks(range(len(labels)), labels, rotation=40, ha='right')
-    ax.set_xlabel('Fixed charged-primary count, |η| ≤ 4' if fixed else
-                  'Tune-local nominal percentile / charged-primary count, |η| ≤ 4')
+    ax.set_xticks(range(len(labels)))
+    ax.set_xticklabels(labels, rotation=40, ha='right')
+    ax.set_xlabel(f'Fixed charged-primary count, |η| ≤ {activity}' if fixed else
+                  f'Tune-local nominal percentile / charged-primary count, |η| ≤ {activity}')
 
 
 def pages(pdf, tune, size, heading, detail, panels, plot):
@@ -69,7 +89,7 @@ def pages(pdf, tune, size, heading, detail, panels, plot):
         fig = Figure(figsize=(12, 8.5))
         fig.subplots_adjust(left=.085, right=.97, top=.79, bottom=.15, hspace=.85, wspace=.27)
         fig.text(.06, .945, heading, fontsize=19, weight='bold', color='#172e3b')
-        name = textwrap.fill(tune, width=100)
+        name = textwrap.fill(literal(tune), width=100)
         fig.text(.06, .90, f'{name}   ·   {size:,} successful events', fontsize=12, va='top')
         fig.text(.06, .822, detail, fontsize=10)
         for i, panel in enumerate(panels[start:start+4]):
@@ -88,19 +108,19 @@ def balance_pages(pdf, document, tune):
 
     def plot(ax, trigger):
         draw(ax, groups[trigger])
-        class_ticks(ax, data['thresholds'][0], document['fixed_nch'] is not None)
+        class_ticks(ax, data['thresholds'][0], document['fixed_nch'] is not None, selection(document).activity)
         ax.set_title(f'Trigger PDG {trigger}', loc='left')
         ax.set_ylabel('Integrated balance S')
         ax.axhline(1, color='#8997a0', lw=.7, ls='--')
 
     pages(pdf, tune, document['events_per_tune'], 'Integrated heavy-flavour balance',
-          ACCEPTANCE[document['acceptance']] + '   ·   ' + ACTIVITY,
+          describe(document) + '   ·   ' + ACTIVITY,
           sorted(groups), plot)
 
 
 def projection_pages(pdf, document, tune):
     data = document['tunes'][tune]
-    panels = {}
+    panels, tails = {}, {}
     for row in data['multiplicity']:
         eta = {'a15_eta1': 1, 'a15_eta4': 4}[row['activity']]
         key = (f'Charged primaries, |η| ≤ {eta}', 'Charged-primary count', 'Probability per event')
@@ -111,7 +131,12 @@ def projection_pages(pdf, document, tune):
             i = row['bin']
             key = (f'Direct final spectrum, PDG {row["pdg"]}', 'Pseudorapidity η',
                    'Fraction of species per bin')
-            panels.setdefault(key, []).append(((edges[i]+edges[i+1])/2, row))
+            if i >= len(edges)-1:
+                bound = 'η < −4' if i == len(edges)-1 else 'η > 4'
+                fraction = '—' if row['center'] is None else f"{row['center']:.3g}"
+                tails.setdefault(key, []).append(f'{bound}  {fraction}')
+            else:
+                panels.setdefault(key, []).append(((edges[i]+edges[i+1])/2, row))
     for row in data['correlations']:
         if row['component'] == 'OS_MINUS_SS' and row['os_associate'] == 0:
             edges = document['axes']['dphi']
@@ -129,13 +154,15 @@ def projection_pages(pdf, document, tune):
         draw(ax, panels[key])
         ax.set_title(title, loc='left', fontsize=11)
         ax.set_ylabel(ylabel)
+        if key in tails:
+            xlabel += '    ·    ' + '    '.join(tails[key])
         if xlabel == 'class':
-            class_ticks(ax, data['thresholds'][0], document.get('fixed_nch') is not None)
+            class_ticks(ax, data['thresholds'][0], document.get('fixed_nch') is not None, selection(document).activity)
         else:
             ax.set_xlabel(xlabel)
 
     pages(pdf, tune, document['events_per_tune'], 'Multiplicity, spectra and pair projections',
-          ACTIVITY + '   ·   Net pair yields subtract same-sign from opposite-sign counts.',
+          describe(document) + '   ·   ' + ACTIVITY,
           list(panels), plot)
 
 
@@ -154,8 +181,9 @@ def compare_pages(pdf, document, names):
         fig = Figure(figsize=(12, 8.5))
         fig.subplots_adjust(left=.09, right=.97, top=.78, bottom=.15, hspace=.73, wspace=.26)
         fig.text(.06,.94, 'Tune comparison', fontsize=20, weight='bold')
-        fig.text(.06,.895, ACCEPTANCE[document['acceptance']] + '   ·   ' +
-                 ('Common charged counts' if cuts is not None else 'Tune-local activity percentiles'))
+        fig.text(.06,.895, describe(document) + '   ·   ' +
+                 ('Common charged counts' if cuts is not None else 'Tune-local activity percentiles')
+                 + f', |η| ≤ {selection(document).activity}')
         for index, (trigger, baryon) in enumerate(((421,4122),(521,5122))):
             for ratio in (False, True):
                 ax = fig.add_subplot(2,2,1+index+2*ratio)
@@ -180,10 +208,12 @@ def compare_pages(pdf, document, names):
                         ax.errorbar(c+offset, estimate['center'], yerr=se, color=colors[j],
                                     marker='o', ms=4, mfc='white' if se is None else colors[j], capsize=2)
                     if index == 0 and not ratio:
-                        ax.plot([], [], 'o', color=colors[j], label=name)
-                ax.set_xticks(range(len(labels)), labels, rotation=35, ha='right', fontsize=8)
+                        ax.plot([], [], 'o', color=colors[j], label=literal(name))
+                ax.set_xticks(range(len(labels)))
+                ax.set_xticklabels(labels, rotation=35, ha='right', fontsize=8)
                 ax.grid(axis='y', color='#e1e6ea')
-                ax.spines[['top', 'right']].set_visible(False)
+                ax.spines['top'].set_visible(False)
+                ax.spines['right'].set_visible(False)
         fig.legend(loc='upper left', bbox_to_anchor=(.05,.88), ncol=3, frameon=False, fontsize=9)
         fig.text(.06,.04,'Filled points show one jackknife standard error. Open points have withheld errors. Undefined centers are omitted.',fontsize=9)
         pdf.savefig(fig)
@@ -198,7 +228,7 @@ def render(directory, record, output):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         staged = Path(tmp)/'study.pdf'
         with rc_context({'font.family': 'DejaVu Sans', 'pdf.fonttype': 42,
-                         'text.parse_math': False}), PdfPages(staged) as pdf:
+                         **({'text.parse_math': False} if 'text.parse_math' in rcParams else {})}), PdfPages(staged) as pdf:
             for profile in record['profiles']:
                 document = json.loads((directory/f'balance-{profile}.json').read_bytes())
                 if len(record['tunes']) > 1:

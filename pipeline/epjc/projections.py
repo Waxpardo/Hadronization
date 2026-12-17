@@ -13,6 +13,7 @@ from pipeline.reduce import baryon_meson_comparison as original
 from pipeline.reduce.family import CATALOG_SHA256
 from .estimator import K, Series, ratio, result
 from .sample import boundaries, boundary_reasons, classify, fixed_edges
+from .selection import check_recipes, Selection, read_header
 from .workflow import ROOT, digest
 
 HEADER = ['tune', 'block', 'kind', 'trigger', 'associate', 'bin', 'count']
@@ -38,12 +39,12 @@ BLOCKS = range(1, K+1)
 ZERO = (0,) * K
 
 
-def admissible(kind, trigger, associate, bin_id):
+def admissible(kind, trigger, associate, bin_id, windows=Selection()):
     if kind in ('eta1', 'eta4'):
         return trigger == associate == 0 and 0 <= bin_id < 4096
     if kind in ('pt', 'eta', 'phi'):
         return (trigger == 0 and associate in SPECTRA and
-                0 <= bin_id < len(AXES[kind]) - (kind != 'pt'))
+                0 <= bin_id < bin_count(kind, windows))
     if trigger not in REFERENCES:
         return False
     if kind == 'trigger':
@@ -57,14 +58,19 @@ def admissible(kind, trigger, associate, bin_id):
     return False
 
 
-def read_cells(rows):
+def bin_count(axis, windows):
+    # The two explicit tails preserve the published 100 finite bins.
+    return len(AXES[axis])-1 + (axis=='pt') + 2*(axis=='eta' and windows.eta_flow)
+
+
+def read_cells(rows, windows=Selection()):
     cells = defaultdict(lambda: [0]*K)
     for row in rows:
         if len(row) != len(HEADER):
             raise ValueError('invalid projection row width')
         _, block, kind, trigger, associate, bin_id, count = row
         b, t, a, i, n = map(int, (block, trigger, associate, bin_id, count))
-        if b not in BLOCKS or not 0 < n < 2**64 or not admissible(kind, t, a, i):
+        if b not in BLOCKS or not 0 < n < 2**64 or not admissible(kind, t, a, i, windows):
             raise ValueError('invalid projection cell')
         values = cells[kind, t, a, i]
         if values[b-1]:
@@ -95,7 +101,7 @@ def estimate(numerator, denominator, support, reasons, width=1.):
                 'CANCELLED' if numerator[0] == 0 else 'OBSERVED', **result(r))
 
 
-def reduce_tune(cells, cuts=None):
+def reduce_tune(cells, cuts=None, windows=Selection()):
     def vector(kind, trigger=0, associate=0, bin_id=0):
         return cells.get((kind, trigger, associate, bin_id), ZERO)
 
@@ -107,7 +113,7 @@ def reduce_tune(cells, cuts=None):
     if not sum(exposure) or total('eta1') != exposure:
         raise ValueError('activity marginals disagree or exposure missing')
     events = {(b, i): v[b-1] for (k, _, _, i), v in cells.items()
-              if k == 'eta4' for b in BLOCKS if v[b-1]}
+              if k == 'eta'+str(windows.activity) for b in BLOCKS if v[b-1]}
     for (kind, t, _, i), values in cells.items():
         for b, n in zip(BLOCKS, values):
             if n and (not exposure[b-1] or
@@ -129,7 +135,7 @@ def reduce_tune(cells, cuts=None):
         for axis in ('pt', 'eta', 'phi'):
             if total(axis, a) != counts:
                 raise ValueError('signed spectrum marginals disagree')
-            for i in range(len(AXES[axis]) - (axis != 'pt')):
+            for i in range(bin_count(axis, windows)):
                 v = complements(vector(axis, associate=a, bin_id=i))
                 output['spectra'].append(dict(pdg=a, axis=axis, bin=i,
                     **estimate(v, complements(counts), v[0], reasons)))
@@ -206,18 +212,20 @@ def reduce_tune(cells, cuts=None):
 
 
 def write_document(stream, output, pin, cuts=None):
+    check_recipes()
     reader = csv.reader(stream, delimiter='\t', quoting=csv.QUOTE_NONE)
-    if next(reader, None) != HEADER:
-        raise ValueError('invalid projection sidecar header')
+    windows = read_header(reader, HEADER)
     header = dict(schema='hadronization_sample_projections_v1', projections_sha256=pin,
                   axes=AXES, fixed_nch=cuts)
+    if windows != Selection():
+        header['selection'] = windows.metadata()
     output.write(json.dumps(header, separators=(',', ':'))[:-1] + ',"tunes":{')
     seen = set()
     size = None
     for tune, rows in groupby(reader, key=lambda r: r[0] if r else ''):
         if not tune.strip() or tune in seen:
             raise ValueError('invalid or noncontiguous projection tune')
-        data = reduce_tune(read_cells(rows), cuts)
+        data = reduce_tune(read_cells(rows, windows), cuts, windows)
         total = sum(data['block_events'])
         if size is not None and total != size:
             raise ValueError('unequal tune exposure')

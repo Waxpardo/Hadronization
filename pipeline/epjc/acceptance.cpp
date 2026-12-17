@@ -36,6 +36,8 @@ class Rows {
     tree_->SetBranchStatus("*", false);
   }
 
+  bool has(const char* name) const { return tree_->GetBranch(name) != nullptr; }
+
   template<class T>
   void bind(const char* name, T& value) {
     auto* branch = tree_->GetBranch(name);
@@ -71,11 +73,31 @@ struct Range {
   UInt_t source;
 };
 
+constexpr double pi = 3.14159265358979323846;
+
 struct Particle {
   Int_t index, pdg, status;
   UChar_t final, open;
   Double_t eta, pt = 0, phi = 0;
   UChar_t selected = 0;
+  Hadronization::HeavyContent content;
+
+  void validate(bool has_selected) {
+    if (index < 0 || !pdg || pdg == std::numeric_limits<Int_t>::min() ||
+        status == std::numeric_limits<Int_t>::min() || final > 1)
+      throw std::runtime_error("invalid heavy index, PDG, status or final flag");
+    if (!std::isfinite(eta) || !std::isfinite(pt) || pt < 0 ||
+        !std::isfinite(phi) || std::abs(phi) > pi)
+      throw std::runtime_error("invalid heavy coordinates");
+    // Hidden states carry heavy constituents with zero net flavour.
+    const bool baryon = (std::abs(pdg) / 1000) % 10 != 0;
+    content = Hadronization::DecodeHeavyContent(pdg, !baryon, baryon);
+    if ((!content.hasCharm() && !content.hasBeauty()) ||
+        open != (content.qc() != 0 || content.qb() != 0))
+      throw std::runtime_error("heavy flavour content or open flag differs from PDG");
+    if (has_selected && selected != (Hadronization::FindSelectedState(pdg) != nullptr))
+      throw std::runtime_error("heavy selected flag differs from registry");
+  }
 };
 
 bool is_trigger(int pdg) {
@@ -87,18 +109,29 @@ bool is_trigger(int pdg) {
   }
 }
 
+struct Window {
+  double lo = -4., hi = 4.;
+  bool contains(double x) const { return lo <= x && x <= hi; }
+};
+
+struct Selection {
+  Window trigger, associate;
+  bool central = false;
+  int activity(int eta1, int eta4) const { return central ? eta1 : eta4; }
+};
+
 void count_event(Counts& counts, UInt_t tune, UInt_t block, int nch,
-                 const std::vector<Particle>& particles) {
+                 const std::vector<Particle>& particles, const Selection& cuts) {
   for (int profile = 0; profile < 3; ++profile) {
     increment(counts[{tune, block, profile, nch, 0, 0}]);
     for (const auto& trigger : particles) {
-      if (!is_trigger(trigger.pdg) || (profile < 2 && std::abs(trigger.eta) > 4))
+      if (!is_trigger(trigger.pdg) || (profile < 2 && !cuts.trigger.contains(trigger.eta)))
         continue;
       increment(counts[{tune, block, profile, nch, trigger.pdg, 0}]);
       for (const auto& associate : particles) {
         if (associate.index == trigger.index || !associate.open ||
             associate.status < 81 || associate.status > 89 ||
-            (profile == 0 && std::abs(associate.eta) > 4))
+            (profile == 0 && !cuts.associate.contains(associate.eta)))
           continue;
         increment(counts[{tune, block, profile, nch, trigger.pdg, associate.pdg}]);
       }
@@ -113,7 +146,6 @@ constexpr const char* kind_names[] = {
     "eta1", "eta4", "pt", "eta", "phi", "trigger", "os", "ss", "ratio_pair", "fine_pair"};
 using ProjectionKey = std::tuple<UInt_t, UInt_t, Kind, int, int, int>;
 using Projections = std::map<ProjectionKey, Id>;
-constexpr double pi = 3.14159265358979323846;
 
 int uniform_bin(double value, double low, double high, bool angular = false) {
   // Match the serialized ROOT marginal edges and the single-rounding
@@ -136,7 +168,7 @@ int pt_bin(double pt) {
 }
 
 void project_event(Projections& out, UInt_t tune, UInt_t block, int eta1, int eta4,
-                   const std::vector<Particle>& particles) {
+                   const std::vector<Particle>& particles, const Selection& cuts) {
   if (eta1 < 0 || eta1 > eta4 || eta4 >= 4096)
     throw std::runtime_error("activity outside paper axis");
   auto add = [&](Kind kind, int trigger, int associate, int bin) {
@@ -145,12 +177,12 @@ void project_event(Projections& out, UInt_t tune, UInt_t block, int eta1, int et
   add(Kind::eta1, 0, 0, eta1);
   add(Kind::eta4, 0, 0, eta4);
   for (const auto& t : particles) {
-    if (std::abs(t.eta)>4) continue;
+    if (!cuts.trigger.contains(t.eta)) continue;
     const int id = std::abs(t.pdg);
     if (t.selected && Hadronization::IsDirectPrimaryStatus(t.status) &&
         (id==421 || id==521 || id==4122 || id==5122 || id==5212)) {
       add(Kind::pt, 0, t.pdg, pt_bin(t.pt));
-      add(Kind::eta, 0, t.pdg, uniform_bin(t.eta, -4, 4));
+      add(Kind::eta, 0, t.pdg, t.eta < -4 ? 100 : t.eta > 4 ? 101 : uniform_bin(t.eta, -4, 4));
       add(Kind::phi, 0, t.pdg, uniform_bin(t.phi, -pi, pi));
     }
     if (!is_trigger(t.pdg)) continue;
@@ -158,11 +190,10 @@ void project_event(Projections& out, UInt_t tune, UInt_t block, int eta1, int et
     const auto* trigger = Hadronization::FindSelectedState(t.pdg);
     const int ref = (id==421 || id==4122) ? -421 : (id==521 ? -521 : 521);
     for (const auto& a : particles) {
-      if (a.index==t.index || !a.open || std::abs(a.eta)>4 ||
+      if (a.index==t.index || !a.open || !cuts.associate.contains(a.eta) ||
           !Hadronization::IsDirectPrimaryStatus(a.status)) continue;
       // The original signed registry assigns mixed states to beauty only.
-      const bool baryon = (std::abs(a.pdg)/1000)%10 != 0;
-      const auto content = Hadronization::DecodeHeavyContent(a.pdg, !baryon, baryon);
+      const auto& content = a.content;
       const bool charm = trigger->sector == "charm";
       if (charm && content.hasBeauty()) continue;
       const int product = charm ? trigger->qc*content.qc() : trigger->qb*content.qb();
@@ -182,7 +213,7 @@ void project_event(Projections& out, UInt_t tune, UInt_t block, int eta1, int et
       const bool paper_baryon = state && state->kind == "baryon" &&
                                 species != 4332 && species != 5332;
       if (os_id == ref || paper_baryon)
-        add(Kind::ratio_pair, t.pdg, a.pdg, eta4);
+        add(Kind::ratio_pair, t.pdg, a.pdg, cuts.activity(eta1, eta4));
     }
   }
 }
@@ -199,7 +230,7 @@ void add_interval(Coverage& coverage, Id first, Id last, const char* error) {
 
 void scan(const std::string& path, Counts& counts, Coverage& coverage,
           std::vector<Id>& exposure, Id expected, std::vector<Coverage>& ordinals,
-          Projections* projection) {
+          Projections* projection, const Selection& cuts) {
   TFile file(path.c_str(), "READ");
   if (file.IsZombie()) throw std::runtime_error("cannot open analyzed input");
 
@@ -265,6 +296,7 @@ void scan(const std::string& path, Counts& counts, Coverage& coverage,
   events.bind("event_id", event_id);
   events.bind("weight", weight);
   events.bind("a15_eta4", nch);
+  if (projection || cuts.central) events.bind("a15_eta1", eta1);
   Rows heavy(file, "heavy");
   heavy.bind("event_id", heavy_event);
   heavy.bind("heavy_index", particle.index);
@@ -273,12 +305,11 @@ void scan(const std::string& path, Counts& counts, Coverage& coverage,
   heavy.bind("final", particle.final);
   heavy.bind("open", particle.open);
   heavy.bind("eta", particle.eta);
-
+  const bool has_selected = projection || heavy.has("selected");
+  if (has_selected) heavy.bind("selected", particle.selected);
   if (projection) {
-    events.bind("a15_eta1", eta1);
     heavy.bind("pt", particle.pt);
     heavy.bind("phi", particle.phi);
-    heavy.bind("selected", particle.selected);
   }
 
   bool have_heavy = heavy.next();
@@ -289,20 +320,18 @@ void scan(const std::string& path, Counts& counts, Coverage& coverage,
     for (Id offset = 0; offset < range.count; ++offset) {
       if (!events.next() || event_id != range.first + offset)
         throw std::runtime_error("events do not match event ranges");
-      if (weight != 1.0 || nch < 0)
-        throw std::runtime_error("expected unit weights and nonnegative a15_eta4");
+      if (weight != 1.0) throw std::runtime_error("expected unit weights");
+      if (nch < 0 || eta1 < 0 || eta1 > nch)
+        throw std::runtime_error("invalid charged multiplicities");
       if (have_heavy && heavy_event < event_id)
         throw std::runtime_error("heavy row has no matching ordered event");
 
       particles.clear();
       indices.clear();
       while (have_heavy && heavy_event == event_id) {
-        if (!indices.insert(particle.index).second || !particle.pdg ||
-            std::isnan(particle.eta))
-          throw std::runtime_error("invalid or duplicate heavy row");
-        if (projection && particle.final && (!std::isfinite(particle.pt) || particle.pt < 0 ||
-            !std::isfinite(particle.phi) || std::abs(particle.phi)>pi || particle.selected>1))
-          throw std::runtime_error("invalid final heavy projection coordinates");
+        particle.validate(has_selected);
+        if (!indices.insert(particle.index).second)
+          throw std::runtime_error("duplicate heavy index");
         if (particle.final) particles.push_back(particle);
         have_heavy = heavy.next();
       }
@@ -311,8 +340,8 @@ void scan(const std::string& path, Counts& counts, Coverage& coverage,
       increment(source.seen);
       const UInt_t event_block = source.assignment ? 1 + (source.assignment - 1 + offset) % 10
                                                     : source.block;
-      if (projection) project_event(*projection, source.tune, event_block, eta1, nch, particles);
-      count_event(counts, source.tune, event_block, nch, particles);
+      if (projection) project_event(*projection, source.tune, event_block, eta1, nch, particles, cuts);
+      count_event(counts, source.tune, event_block, cuts.activity(eta1, nch), particles, cuts);
     }
   }
   if (events.next() || have_heavy) throw std::runtime_error("trailing exact rows");
@@ -348,6 +377,22 @@ int main(int argc, char** argv) {
         throw std::runtime_error("expected separate projection path and inputs");
       first_input = 4;
     }
+    Selection cuts;
+    std::string metadata;
+    if (std::string(argv[first_input]) == "--windows") {
+      if (argc < first_input + 7) throw std::runtime_error("missing window arguments");
+      const auto v = argv + first_input + 1;
+      cuts.trigger = {std::stod(v[0]), std::stod(v[1])};
+      cuts.associate = {std::stod(v[2]), std::stod(v[3])};
+      cuts.central = std::string(v[4]) == "1";
+      if (!(cuts.trigger.lo < cuts.trigger.hi && cuts.associate.lo < cuts.associate.hi)
+          || (!cuts.central && std::string(v[4]) != "4"))
+        throw std::runtime_error("invalid eta windows");
+      metadata = "#windows";
+      for (int i=0; i<5; ++i) metadata += std::string("\t") + v[i];
+      metadata += "\n";
+      first_input += 6;
+    }
     const bool custom = std::string(argv[first_input]) == "--input-list";
     if (custom) {
       if (argc != first_input+2) throw std::runtime_error("expected exactly one input list");
@@ -377,7 +422,7 @@ int main(int argc, char** argv) {
     std::vector<Coverage> ordinals(event_ordinal ? tunes.size() : 0);
     auto scan_path = [&](const std::string& path) {
       try {
-        scan(path, counts, coverage, exposure, expected, ordinals, projecting ? &projection : nullptr);
+        scan(path, counts, coverage, exposure, expected, ordinals, projecting ? &projection : nullptr, cuts);
       } catch (const std::exception& error) {
         throw std::runtime_error(path + ": " + error.what());
       }
@@ -395,7 +440,7 @@ int main(int argc, char** argv) {
     }
 
     std::ofstream output(argv[1]);
-    output << "tune\tblock\tprofile\tnch\ttrigger\tassociate\tcount\n";
+    output << metadata << "tune\tblock\tprofile\tnch\ttrigger\tassociate\tcount\n";
     for (const auto& [key, count] : counts) {
       const auto& [tune, block, profile, nch, trigger, associate] = key;
       output << tunes[tune] << '\t' << block << '\t' << profile << '\t' << nch << '\t'
@@ -405,7 +450,7 @@ int main(int argc, char** argv) {
     if (!output) throw std::runtime_error("cannot write TSV output");
     if (projecting) {
       std::ofstream sidecar(argv[3]);
-      sidecar << "tune\tblock\tkind\ttrigger\tassociate\tbin\tcount\n";
+      sidecar << metadata << "tune\tblock\tkind\ttrigger\tassociate\tbin\tcount\n";
       for (const auto& [key, value] : projection) {
         const auto& [tune, block, kind, trigger, associate, bin] = key;
         sidecar << tunes[tune] << '\t' << block << '\t' << kind_names[static_cast<int>(kind)]

@@ -19,10 +19,11 @@ import subprocess
 import tempfile
 
 from pipeline.dataset import unique_mapping
+from .selection import check_recipes, Selection, options
 from .workflow import ROOT, digest
 
 
-def inputs(base, pilot):
+def published_shards():
     inventory = ROOT/'data/analyzed-inventory.json'
     pins = json.loads((ROOT/'data/bulk-storage.json').read_text())['inventory_pins']
     if digest(inventory) != pins['data/analyzed-inventory.json']:
@@ -30,6 +31,11 @@ def inputs(base, pilot):
     records = json.loads(inventory.read_text())['files']
     if [s['ordinal'] for s in records] != list(range(323)):
         raise ValueError('Shard coverage differs')
+    return records
+
+
+def inputs(base, pilot):
+    records = published_shards()
     paths = []
     for shard in (records[:1] if pilot else records):
         for role in ('receipt','root'):
@@ -102,11 +108,16 @@ def main(argv=None):
     parser.add_argument('--pilot', action='store_true', help='First shard only, for technical checks')
     parser.add_argument('--manifest', type=Path, help='Custom analyzed input JSON manifest')
     parser.add_argument('--manifest-sha', help='SHA-256 of the exact manifest bytes')
+    options(parser)
     args = parser.parse_args(argv)
     if (args.manifest is None) != (args.manifest_sha is None):
         parser.error('--manifest and --manifest-sha must be supplied together')
     if args.pilot and args.manifest is not None:
         parser.error('--pilot is only available for the pinned inventory')
+    try:
+        check_recipes()
+    except ValueError as error:
+        parser.error(str(error))
     output = args.output.absolute()
     outputs = [output]
     if args.projections is not None:
@@ -132,6 +143,8 @@ def main(argv=None):
         command = [binary, str(staged[0])]
         if args.projections is not None:
             command.extend(['--projections', str(staged[1])])
+        cuts = Selection.from_args(args)
+        command.extend(cuts.scanner())
         if args.manifest is None:
             paths = inputs(args.analyzed, args.pilot)
             subprocess.run([*command, *paths], check=True)
@@ -147,7 +160,7 @@ def main(argv=None):
                 os.link(source, target)
                 rollback.callback(target.unlink)
             rollback.pop_all()
-        receipt = dict(pilot=args.pilot, shards=len(paths), sha256=digest(output))
+        receipt = dict(selection=cuts.metadata(), pilot=args.pilot, shards=len(paths), sha256=digest(output))
         if args.projections is not None:
             receipt['projections_sha256'] = digest(outputs[1])
         if args.manifest is not None:

@@ -8,6 +8,7 @@ import tempfile
 
 from .estimator import K, Series, ratio, variance
 from .projections import AXES, RATIOS, REFERENCES, SPECTRA, ZERO, complements, estimate
+from .selection import selection
 from .workflow import ROOT
 
 IDENTITIES = {
@@ -94,7 +95,7 @@ def _comparison(a, b, operation, screen=None):
     return value, se, 'AVAILABLE' if se else 'AVAILABLE_ZERO_DISPERSION', '|'.join(reasons)
 
 
-def _index(data, size):
+def _index(data, size, windows):
     blocks = data['block_events']
     if len(blocks) != K or any(type(n) is not int or n < 0 for n in blocks) or sum(blocks) != size:
         raise ValueError('invalid projection block exposures')
@@ -109,7 +110,10 @@ def _index(data, size):
             if key in indexed:
                 raise ValueError('duplicate projection identity')
             indexed[key] = row
-        if table in DOMAIN and indexed.keys() != DOMAIN[table]:
+        expected = DOMAIN.get(table)
+        if table == 'spectra' and windows.eta_flow:
+            expected = expected | {(p,'eta',i) for p in SPECTRA for i in (100,101)}
+        if expected is not None and indexed.keys() != expected:
             raise ValueError('inconsistent '+table+' domain')
         by_table[table] = indexed
     hist = by_table['multiplicity']
@@ -142,16 +146,20 @@ def export(document, reference, path):
     tunes, size = document['tunes'], document['events_per_tune']
     if reference not in tunes or type(size) is not int or size < 1:
         raise ValueError('invalid reference or exposure')
-    ref, ref_zero = _index(tunes[reference], size)
+    windows = selection(document)
+    ref, ref_zero = _index(tunes[reference], size, windows)
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         staged = Path(directory)/'comparison.csv'
         with staged.open('w', newline='', encoding='utf8') as stream:
-            writer = csv.DictWriter(stream, fieldnames=FIELDS)
+            extra = dict(acceptance=windows.name(), activity_estimator=windows.field,
+                         projection_counts_sha256=document.get('projections_sha256'))
+            writer = csv.DictWriter(stream, fieldnames=[*FIELDS, *extra, 'nch_min', 'nch_max',
+                                                       'reference_nch_min', 'reference_nch_max'])
             writer.writeheader()
             for name, data in tunes.items():
                 if name == reference:
                     continue
-                current, zero = _index(data, size)
+                current, zero = _index(data, size, windows)
                 for table, fields in IDENTITIES.items():
                     for key in sorted(ref[table].keys() | current[table].keys()):
                         a = current[table].get(key, zero)
@@ -169,6 +177,12 @@ def export(document, reference, path):
                             values = _comparison(left, ref_value, operation,
                                                  _screen(b) if operation is ratio else None)
                             row.update(zip((label, label+'_se', label+'_status', label+'_reasons'), values))
-                        writer.writerow(row)
+                        if 'class_id' in row:
+                            c = row['class_id']
+                            for prefix, label in (('', name), ('reference_', reference)):
+                                edges = tunes[label]['thresholds'][0]
+                                row[prefix+'nch_min'] = edges[c-1]+1 if 1 <= c <= len(edges) else 0
+                                row[prefix+'nch_max'] = edges[c-2] if c >= 2 else None
+                        writer.writerow({**row, **extra})
         os.link(staged,path)
     return path
