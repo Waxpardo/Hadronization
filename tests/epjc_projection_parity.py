@@ -4,6 +4,7 @@ python tests/epjc_projection_parity.py FIGURES_DIR NUMERICS_ROOT PROJECTIONS_JSO
 Outputs a JSON coverage/error report. Exit 1 denotes a comparison failure.
 """
 import argparse
+import csv
 from collections import Counter, defaultdict
 import json
 import math
@@ -262,6 +263,45 @@ def divided(x, y):
     return None if x is None or y in (None, 0) else x/y
 
 
+def read_contrasts(path):
+    index = {}
+    with path.open() as stream:
+        for r in csv.DictReader(stream):
+            table, t, ref = r['table'], r['tune'], r['reference']
+            require(ref == 'MONASH' and t in TUNES - {ref}, 'unexpected contrast domain')
+            if table == 'spectra':
+                key = SPEC,t,int(r['pdg']),r['axis'],int(r['bin']),ref
+            elif table == 'multiplicity':
+                key = MULT,t,r['activity'],int(r['bin']),ref
+            elif table == 'baryon_meson':
+                key = P8,t,int(r['class_id']),int(r['trigger']),int(r['os_baryon']),int(r['os_meson']),ref
+            elif table == 'correlations':
+                trigger = int(r['trigger'])
+                key = sector_role(trigger),t,trigger,int(r['os_associate']),r['component'],int(r['bin']),ref
+            else:
+                require(table == 'summed_baryon_meson', 'unknown table')
+                continue
+            require(key not in index, 'duplicate contrast')
+            index[key] = r
+    return index
+
+
+def check_export(key, row, p, audit):
+    def number(field):
+        return None if not row[field] else float(row[field])
+    audit.number(key,'csv_ratio',number('ratio'),p['center'])
+    audit.number(key,'csv_ratio_se',number('ratio_se'),p['standard_error'])
+    status = row['ratio_status']
+    center = ('UNDEFINED' if not row['ratio'] else
+              'UNSTABLE_DENOMINATOR' if 'DENOMINATOR_STATISTICALLY_UNRESOLVED' in
+              row['ratio_reasons'].split('|') else 'AVAILABLE')
+    error = 'WITHHELD_UNCERTAINTY' if center == 'UNDEFINED' else status
+    for field, actual in [('center_status',center), ('uncertainty_status',error)]:
+        audit.status_pairs[key[0]][f'ratio {field} {actual} / {p[field]}'] += 1
+        if actual != p[field]:
+            audit.fail(key,'ratio_'+field,actual,p[field])
+
+
 def ratio_check(key, a, b, p, source_leaves, ref_leaves, audit):
     # Each tune is an independent family. Vary it while holding the other pooled.
     audit.number(key,'ratio_center',divided(a['center'],b['center']),p['center'])
@@ -271,7 +311,6 @@ def ratio_check(key, a, b, p, source_leaves, ref_leaves, audit):
         audit.leaves((*key,tune),candidate,saved)
     # This JSON contains absolute-point statuses only. Test a published ratio
     # error wherever released, without assigning a new ratio validity decision.
-    audit.coverage[key[0]]['derived_ratio_status_unavailable'] += 1
     if p['variance'] is not None or p['standard_error'] is not None:
         if any(x is None for f in families for x in f):
             audit.fail(key,'ratio_variance_missing_leaves',None,p['variance'])
@@ -308,7 +347,7 @@ def check_companion(figures, rows, audit, used):
     require(seen == wanted, 'missing original companion point')
 
 
-def check(original, doc, figures):
+def check(original, doc, figures, contrasts=None):
     checked_axes_and_classes(original,doc)
     activity = original['request_echo']['activity']['stored_field']
     require(activity in ('a15_eta1','a15_eta4'), 'unknown activity definition')
@@ -353,6 +392,20 @@ def check(original, doc, figures):
         else:
             used.add(reference_key)
             coverage['derived_ratio'] += 1
+            if contrasts is None:
+                coverage['derived_ratio_status_unavailable'] += 1
+            elif identifier in contrasts:
+                check_export(identifier, contrasts[identifier], p, audit)
+                coverage['csv_ratio_checked'] += 1
+            elif (role == MULT and all(key[-1] >= sum(r['activity'] == activity for r in doc['tunes'][t]['multiplicity'])
+                                      for t in (key[1],ref))):
+                # Both tails lie outside the sparse export. The ratio is 0/0.
+                require(p['center'] is None and p['center_status']=='UNDEFINED' and
+                        p['uncertainty_status']=='WITHHELD_UNCERTAINTY' and
+                        p['standard_error'] is None and p['variance'] is None, 'defined empty tail')
+                coverage['implicit_undefined_ratio'] += 1
+            else:
+                audit.fail(identifier,'missing_csv_ratio',None,'required')
             ratio_check(identifier,rows[key],rows[reference_key],p,leaves(key[1]),leaves(ref),audit)
     check_companion(figures,rows,audit,used)
     for key in rows.keys()-used:
@@ -368,10 +421,14 @@ def main():
     parser.add_argument('figures',type=Path)
     parser.add_argument('numerics',type=Path)
     parser.add_argument('projections',type=Path)
+    parser.add_argument('--contrasts', type=Path, help='MONASH reference projection CSV')
     args = parser.parse_args()
     try:
         doc = json.loads(args.projections.read_bytes())
-        report = check(read_root(args.numerics),doc,args.figures)
+        contrasts = read_contrasts(args.contrasts) if args.contrasts else None
+        report = check(read_root(args.numerics),doc,args.figures,contrasts)
+        if args.contrasts:
+            report['contrasts_sha256'] = digest(args.contrasts)
     except (ValueError, KeyError, IndexError, TypeError, OSError) as exc:
         parser.exit(2,f'ERROR: {exc}\n')
     report.update(projections_sha256=digest(args.projections),
