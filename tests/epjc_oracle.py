@@ -34,7 +34,7 @@ def numeric(actual, expected, label):
     if actual is None or expected is None:
         equal(actual, expected, label)
     elif isinstance(actual, bool) or not math.isclose(
-        float(actual), float(expected), rel_tol=2e-10, abs_tol=2e-13
+        float(actual), float(expected), rel_tol=1e-12, abs_tol=1e-14
     ):
         raise ValueError(f"{label}: got {actual!r}, expected {float(expected)!r}")
 
