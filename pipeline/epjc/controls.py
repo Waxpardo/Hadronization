@@ -215,7 +215,10 @@ def from_study(baseline, directory, pin):
     directory = Path(directory)
     record = verify(directory, pin)
     _stable_boundaries(baseline)
-    if (not record['published'] or record['counts_sha256'] !=
+    # The original v1 release identified the published raw ledger only by digest.
+    legacy = (record['schema'] == 'hadronization_study_v1' and record['input_sha256'] ==
+              '9329d211496bb4f1641d71b2410269b38289b130c2e7a72d6f2e819d81ffd3b4')
+    if (not (legacy or record.get('published')) or record['counts_sha256'] !=
             'be1581fe8a405fdb18b85c8233cb74d7564eb261ae2b56dcbb01bb15db4e4d24'
             or selection(record) != Selection() or record['fixed_nch'] is not None
             or set(record['profiles']) != set(PROFILES)):
