@@ -1,6 +1,6 @@
 # Heavy-flavour balancing
 
-For equal-size samples with configurable tune identities, see [the signed-pair analysis](docs/acceptance.md#equal-size-tune-samples).
+For equal-size samples with configurable tune identities, see [the tune study guide](docs/studies.md).
 
 See the [full-flavour paper workflow](docs/paper.md) for closure, displayed coverage, balancing fractions and trigger comparisons.
 

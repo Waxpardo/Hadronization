@@ -59,3 +59,41 @@ deletions in balance.json.gz support covariance reconstruction with factor
 Bonferroni lower limits are Student-reference diagnostics over 144 groups.
 The trigger-ratio figure labels the meson-trigger associate. In the 80–90%
 class the displayed Bc ratios for SJ and Monash have unstable denominators.
+
+## Reproduce from retained merged data
+
+Run from a clean committed checkout with the data location registry, the
+six original authenticated reducer inputs, their collection parent, merged
+files and exact support accessible at the attested locations. Use the ROOT
+and PDF tools in the [site guide](usage.md). This lengthy command belongs
+on a compute node. It never generates events.
+
+    ./hadronization paper reproduce --output "$NEW_RUN"
+
+The command verifies the original package and inputs, runs a new reduction,
+verifies the numerical archive, compares scientific identities and exports,
+renders and verifies the 71 figure pairs, then reconstructs the mixed states
+and A–D supplement from the same merge. It compares the drawing commands
+and reports exact image matches separately. A final replay.json records the
+digests. A run without this receipt is incomplete.
+
+For a split compute/TeX installation, add --compute-only and use paper build
+on the resulting balance.json with its recorded digest. To reuse a previous
+successful reduction, pass --numerical-dir and --numerical-sha together.
+Choose a new destination. The supplied archive must still pass verification.
+The replay needs the historical data layout. Portable custom samples are
+covered in the [study guide](studies.md).
+
+For an independent numerical comparison, run the following against the
+frozen figures and the newly built supplement.
+
+    python3 -B tests/epjc_original.py "$FIGURES" "$SUPPLEMENT/balance.json.gz"
+
+To reproduce the matched acceptance analysis, follow [the control scan](acceptance.md).
+Use the full-flavour baseline and verified control counts from the same
+source domain.
+
+    ./hadronization inference "$SUPPLEMENT/balance.json.gz" "$CONTROLS" "$NEW_CSV"
+
+The reported simultaneous Student-reference intervals are exploratory,
+conditional on the selected comparison family and the original ten blocks.
