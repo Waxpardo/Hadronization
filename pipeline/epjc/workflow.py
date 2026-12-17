@@ -1,5 +1,6 @@
 """Portable, standalone paper package. Only build needs plotting and TeX."""
 import argparse
+import csv
 import gzip
 import hashlib
 import json
@@ -53,6 +54,38 @@ def verify(root, pin):
         raise ValueError('Incorrect balance provenance')
 
 
+def diagnostics(product, data, args):
+    """Produce matched exploratory comparisons from the same signed counts."""
+    from .standardize import rows
+
+    def write(name, records):
+        with (product/'tables'/name).open('x', newline='') as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(records[0]))
+            writer.writeheader()
+            writer.writerows(records)
+
+    write('standardized.csv', rows(data))
+    if not (args.study or args.controls):
+        return
+    from .inference import infer
+    from .control_plot import write_controls
+    if args.study:
+        from .controls import from_study
+        controls = from_study(data, args.study, args.control_sha)
+    else:
+        if args.controls.is_symlink() or digest(args.controls) != args.control_sha:
+            raise ValueError('controls digest mismatch')
+        with gzip.open(args.controls, 'rt') as stream:
+            controls = json.load(stream)
+    write('inference.csv', list(infer(data, controls)))
+    with gzip.GzipFile(str(product/'controls.json.gz'), 'xb', mtime=0) as stream:
+        stream.write(json.dumps(controls, separators=(',', ':'), sort_keys=True,
+                                allow_nan=False).encode())
+    import matplotlib
+    matplotlib.use('Agg')
+    write_controls(product/'tables/inference.csv', product/'plots')
+
+
 def build(args):
     dest = args.output.absolute()
     if dest.exists() or dest.is_symlink() or ROOT in dest.resolve().parents:
@@ -78,6 +111,7 @@ def build(args):
         product = work/'product'
         subprocess.run([sys.executable, '-B', '-m', 'pipeline.epjc.presentation',
                         str(parent), str(product)], cwd=ROOT, check=True)
+        diagnostics(product, data, args)
         paper.build(product)
         with gzip.GzipFile(str(product/'balance.json.gz'), 'xb', mtime=0) as f:
             f.write(parent.read_bytes())
@@ -108,10 +142,21 @@ def main(argv=None):
     build_cmd.add_argument('--sha256', required=True)
     for command in (run,build_cmd):
         command.add_argument('--output', type=Path, required=True)
+    for command in (replay, run, build_cmd):
+        controls = command.add_mutually_exclusive_group()
+        controls.add_argument('--study', type=lambda s: Path(s).absolute(),
+                              help='verified default study with all three profiles')
+        controls.add_argument('--controls', type=lambda s: Path(s).absolute(),
+                              help='rebuild from a saved controls.json.gz')
+        command.add_argument('--control-sha', help='trusted study manifest or controls SHA256')
     check = sub.add_parser('verify')
     check.add_argument('directory', type=Path)
     check.add_argument('--manifest-sha', required=True)
     args = parser.parse_args(argv)
+    if args.action != 'verify':
+        supplied = bool(args.study or args.controls)
+        if supplied != bool(args.control_sha) or (supplied and getattr(args, 'compute_only', False)):
+            parser.error('pair --study or --controls with --control-sha for a rendered supplement')
     if args.action == 'reproduce':
         from .replay import reproduce
         reproduce(args)

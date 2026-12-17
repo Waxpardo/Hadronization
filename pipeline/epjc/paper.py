@@ -130,7 +130,7 @@ The central values use the complete sample. Independent tunes use
 separate blocks. No model or detector uncertainty is included.
 \clearpage\section*{Dependence on trigger species}
 Let $L$ and $M$ denote Lambda and meson triggers.
-For charm $a'=a$; for beauty $a'=\bar a$ because the triggers have
+For charm $a'=a$. For beauty $a'=\bar a$ because the triggers have
 opposite beauty signs. The plot labels refer to $M$.
 \[
 K^{\rm raw}_a=Y_{L,a}/Y_{M,a'},\qquad C=S_L/S_M,\qquad
@@ -162,6 +162,80 @@ in \texttt{partners.csv}.""")
         pages.append(table(['Tune',r'$a$',r"$a'$",r'$K^{\rm raw}$',r'$K^{\rm corr}$'],
             [[r['tune'], r['os_lambda_pdg'], r['os_meson_pdg'],
               ratio_cell(r,'K_raw',support),ratio_cell(r,'K_corrected',support)] for r in rows]))
+    from .presentation import ALIASES
+    common = read('standardized')
+
+    def measured(row, k, scale):
+        return r'$%.3f\pm %.3f$' % (scale*float(row[k]), scale*float(row[k+'_se']))
+
+    def comparison(labels, keys, scale=1):
+        return table(['Tune', 'Sector', *labels],
+                     [[ALIASES[r['tune']], r['sector']] +
+                      [measured(r, k, scale) for k in keys] for r in common])
+
+    pages.extend([r"""\clearpage\section*{Activity composition and trigger dependence}
+Write $F_{tm}=\sum_{a\,\mathrm{baryon}} b^{(m)}_{t,a}$ for the signed
+baryon share. A trigger's integrated share is an average of the eleven
+class shares weighted by its net pair counts $W_{tm}=N_{tm} S_{tm}$.
+We compare the triggers under a common distribution of net pair counts,
+separately for each tune and flavour,
+\[
+ w_{tm}=W_{tm}/\sum_j W_{tj},\qquad u_m=(w_{Lm}+w_{Mm})/2,
+ \quad \Delta_{\rm common}=\sum_m u_m(F_{Lm}-F_{Mm}).
+\]
+All weights are positive in these data. The pooled difference
+$\Delta=F_L-F_M$ and both terms in its decomposition below are in
+percentage points. The remainder is $\Delta-\Delta_{\rm common}$.""",
+        comparison([r'$100\Delta$',r'$100\Delta_{\rm common}$','Remainder'],
+                   ('gap_pooled','gap_common','gap_composition'),100),
+        r"""The common-weight $K$ divides the two $u_m$-weighted means of the
+$\Lambda$ partner shares. The last column divides the pooled
+$K^{\rm corr}_{\Lambda}$ by $F_L/F_M$ and therefore compares the
+$\Lambda$ share within the baryonic component.""",
+        comparison([r'$K^{\rm corr}_{\Lambda}$','Common weights','Within baryons'],
+                   ('k_pooled','k_common','k_within_baryons')),
+        r"""These exploratory comparisons use the same joint deletions for the
+class weights and the shares. Standardization removes differences in the
+mixture of the eleven recorded classes. Differences within a class can
+remain, as can differences in the trigger kinematics. The beauty comparison
+also reverses the trigger flavour sign. These complete tune comparisons
+cannot isolate an individual hadronisation mechanism.
+\subsection*{Scope of the signed sums}
+Several particles may accompany a trigger. Subtraction of the same-sign
+yield leaves a signed excess that can be negative. The fractions do not
+identify a unique partner or measure light-sector baryon-number compensation.
+The set of displayed channels accounts for only a subset of the sum.
+The generator-level species include undecayed excitations. Combining spin
+states or including feed-down can change a comparison of individual states."""])
+    if (root/'tables/inference.csv').exists():
+        levels = read('inference')
+        recovery = [float(r['center']) for r in levels if r['metric']=='recovered_fraction']
+        if len(recovery) != 144:
+            raise ValueError('Incomplete profile inference')
+        pages.extend([r"""\clearpage\section*{Coverage in pseudorapidity}
+\includegraphics[width=\linewidth]{plots/acceptance-controls.pdf}
+The three selections retain both $|\eta|\le4$ cuts, release the associate
+cut, and release both cuts, respectively. All keep the original activity
+definition, including its finite $|\eta|\le4$ requirement. Opening the
+trigger interval changes the population of triggers.
+\subsection*{Closure check}
+Let $q_a$ be the net number of heavy quarks of the chosen flavour in
+the associate. When the associate acceptance is unrestricted we find
+$\sum_a|q_a|Y_{t,a}=1$ in each of the ten blocks for each tune, class and
+trigger. Thus $1-S_t=\sum_a(|q_a|-1)Y_{t,a}$ for these selections.
+The check applies to aggregated pair counts. It cannot exclude
+event-level cancellations.
+
+At fixed trigger acceptance we compute
+$(S_{t,\mathrm{open}}-S_{t,\mathrm{finite}})/(1-S_{t,\mathrm{finite}})$.
+The central estimates range from """,
+            r'$%.5f$ to $%.5f$.' % (min(recovery), max(recovery)),
+            r"""Signed subtraction permits values above unity. The matched
+deletions, standard errors, shifts between windows and nominal two-sided
+95\% Bonferroni intervals with their family sizes are supplied in
+\texttt{tables/inference.csv}. The one-sided limits on the first page
+address positivity. The tests use a Student reference with nine degrees of
+freedom. The plotted uncertainties show one jackknife standard error."""])
     pages.append(r'\end{document}')
     (root/'supplement.tex').write_text('\n'.join(pages))
     for _ in range(2):

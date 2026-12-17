@@ -208,6 +208,51 @@ def build(stream, baseline):
     }
 
 
+def from_study(baseline, directory, pin):
+    """Match a published three-profile study to the paper before pooling controls."""
+    from .selection import Selection, selection
+    from .study import verify, read
+    directory = Path(directory)
+    record = verify(directory, pin)
+    _stable_boundaries(baseline)
+    if (not record['published'] or record['counts_sha256'] !=
+            'be1581fe8a405fdb18b85c8233cb74d7564eb261ae2b56dcbb01bb15db4e4d24'
+            or selection(record) != Selection() or record['fixed_nch'] is not None
+            or set(record['profiles']) != set(PROFILES)):
+        raise ValueError('expected all three accepted profiles from the published sample')
+    reference = {(o['tune'], o['class_id'], o['trigger_pdg'], a['associate_pdg']):
+                 a['blocks_os_ss_trigger'] for o in baseline['observables'] for a in o['species']}
+    bounds = {(c['tune_id'], c['class_id']): c for c in baseline['class_boundaries']}
+    profiles = {}
+    for index, name in PROFILES.items():
+        member = f'balance-{index}.json'
+        data = read(directory/member, record['files'][member])
+        if (data['acceptance'] != name or data['activity'] != 'a15_eta4'
+                or data['counts_sha256'] != record['counts_sha256']
+                or set(data['tunes']) != set(TUNES)):
+            raise ValueError('unexpected paper study domain')
+        merged = dict(acceptance=name, observables=[], partners=[], comparisons=[])
+        for tune in TUNES:
+            item = data['tunes'][tune]
+            edges = [bounds[tune, c]['actual_integer_low']-1 for c in range(1, 11)]
+            if (item['block_events'] != [BLOCK_EVENTS]*K or item['thresholds'] != [edges]*(K+1)
+                    or any(item['boundary_reasons']) or
+                    item['class_events'] != [bounds[tune, c]['events'] for c in range(12)]):
+                raise ValueError('study activity classes or blocks differ from the paper')
+            for field in ('observables', 'partners', 'comparisons'):
+                merged[field].extend(item[field])
+        if index:
+            profiles[str(index)] = merged
+        else:
+            actual = {(r['tune'], r['class_id'], r['trigger_pdg'], r['associate_pdg']):
+                      r['blocks_os_ss_trigger'] for r in merged['partners']}
+            if len(actual) != len(merged['partners']) or actual != reference:
+                raise ValueError('study signed block counts differ from the paper')
+    return dict(schema='hadronization_epjc_controls_v1', activity='a15_eta4',
+                study_sha256=pin, profiles=profiles, class_boundaries=baseline['class_boundaries'],
+                class_boundary_deletions=baseline['class_boundary_deletions'])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('counts', type=Path)

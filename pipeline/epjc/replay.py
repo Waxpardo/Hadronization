@@ -123,7 +123,12 @@ def reproduce(args):
               '--merged-index', merge['locator'], '--merged-sha', merge['sha256'], '--output', balance)
         bsha = digest(balance)
         if not args.compute_only:
-            stage('paper', 'build', '--balance', balance, '--sha256', bsha, '--output', out/'supplement')
+            extra = []
+            if args.study or args.controls:
+                extra = ['--study' if args.study else '--controls', args.study or args.controls,
+                         '--control-sha', args.control_sha]
+            stage('paper', 'build', '--balance', balance, '--sha256', bsha,
+                  '--output', out/'supplement', *extra)
         receipt = dict(verified_package_sha256=psha, numerical_sha256=nsha, balance_sha256=bsha,
                        science_content_sha256=report['science_content_sha256'], points=report['points'],
                        identical_drawing_plans=71, byte_identical_images=images)
