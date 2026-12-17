@@ -29,7 +29,7 @@ def ratio_cell(row, field, support):
     if support[key] == 'no_pairs':
         if float(row[field]) != 0:
             raise ValueError('Nonzero ratio without numerator pairs')
-        return r'$0^{\ddagger}$'
+        return r'$0^{\dagger\ddagger}$' if status == 'unstable' else r'$0^{\ddagger}$'
     if status == 'unstable':
         return r'$%.3f^{\dagger}$' % float(row[field])
     return value(row, field)

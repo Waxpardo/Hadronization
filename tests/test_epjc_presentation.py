@@ -43,6 +43,8 @@ class PresentationTest(unittest.TestCase):
         row = dict(zip(('tune','class_id','lambda_pdg','os_lambda_pdg'), key),
                    K='0', K_se='0', K_status='valid')
         self.assertEqual(ratio_cell(row, 'K', {key:'no_pairs'}), r'$0^{\ddagger}$')
+        row['K_status'] = 'unstable'
+        self.assertEqual(ratio_cell(row, 'K', {key:'no_pairs'}), r'$0^{\dagger\ddagger}$')
         row['K_status'] = 'undefined'
         self.assertEqual(ratio_cell(row, 'K', {key:'no_pairs'}), '---')
         row.update(K='1', K_status='valid')
