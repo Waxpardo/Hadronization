@@ -12,6 +12,7 @@ from pipeline.dataset import unique_mapping
 from .controls import PROFILES, _catalog
 from .estimator import K
 from .presentation import CLASSES
+from .sample import fixed_edges
 from .workflow import ROOT, digest
 
 
@@ -23,8 +24,8 @@ GROUP_ESTIMATES = {
 RATIO_ESTIMATES = ('K_raw', 'K_corrected', 'K_raw_over_C')
 IDENTITY = ('table', 'observable', 'class_id', 'sector', 'trigger_pdg',
             'associate_pdg', 'meson_trigger_pdg', 'meson_associate_pdg')
-FIELDS = ('kind', 'tune', 'reference', *IDENTITY, 'percentile', 'activity', 'acceptance',
-          'events_per_tune', 'class_events', 'reference_class_events', 'center', 'standard_error',
+FIELDS = ('kind', 'tune', 'reference', *IDENTITY, 'percentile', 'nch_min', 'nch_max', 'activity', 'acceptance',
+          'events_per_tune', 'class_events', 'reference_class_events', 'reference_nch_min', 'reference_nch_max', 'center', 'standard_error',
           'center_status', 'uncertainty_status', 'reasons', 'support_status',
           'test_positive_t9_alpha_0_05', 'reference_center_status', 'reference_uncertainty_status', 'reference_reasons',
           'reference_support_status', 'balance_sha256')
@@ -163,9 +164,13 @@ def comparison_rows(balance, reference=None):
         raise ValueError(f'reference tune {reference!r} is absent from the sample')
     _, partners = _catalog()
     recipe = json.loads((ROOT / 'config/trigger-comparison.json').read_text(encoding='utf-8'))
+    cuts = balance.get('fixed_nch')
+    edges = fixed_edges(cuts) if cuts is not None else None
     estimates = {}
     for tune, data in sorted(tunes.items()):
         blocks, classes = data['block_events'], data['class_events']
+        if edges and list(map(tuple, data['thresholds'])) != [edges] * (K + 1):
+            raise ValueError('inconsistent common charged-count thresholds')
         if (not _counts(blocks, K, size) or not isinstance(classes, list)
                 or not classes or type(classes[0]) is not int or classes[0] != size
                 or not _counts(classes[1:], len(CLASSES) - 1, size)):
@@ -179,13 +184,20 @@ def comparison_rows(balance, reference=None):
         for key, estimate in sorted(rows.items()):
             row = dict(zip(IDENTITY, key))
             cls = row['class_id']
-            row.update(tune=tune, percentile=CLASSES[cls], activity=balance['activity'],
+            limits = tunes[tune]['thresholds'][0]
+            row.update(tune=tune, percentile=CLASSES[cls] if not edges else '',
+                       nch_min=limits[cls-1]+1 if 1 <= cls <= len(limits) else 0,
+                       nch_max=limits[cls-2] if cls >= 2 else None,
+                       activity=balance['activity'],
                        acceptance=balance['acceptance'], events_per_tune=size,
                        class_events=tunes[tune]['class_events'][cls])
             yield dict(row, kind='absolute', **estimate)
             if reference is not None and tune != reference:
                 contrast = _difference(estimate, estimates[reference][key])
+                limits = tunes[reference]['thresholds'][0]
                 yield dict(row, kind='difference', reference=reference,
+                           reference_nch_min=limits[cls-1]+1 if 1 <= cls <= len(limits) else 0,
+                           reference_nch_max=limits[cls-2] if cls >= 2 else None,
                            reference_class_events=tunes[reference]['class_events'][cls], **contrast)
 
 

@@ -58,11 +58,19 @@ def _read(rows, profile, allowed):
     return events, pairs
 
 
-def reduce_tune(tune, events, pairs, size, states, partners, display):
+def fixed_edges(cuts):
+    if (len(cuts) != 10 or any(type(x) is not int or x < 0 for x in cuts)
+            or list(cuts) != sorted(set(cuts))):
+        raise ValueError('supply ten strictly increasing nonnegative charged-count thresholds')
+    return tuple(reversed(cuts))
+
+
+def reduce_tune(tune, events, pairs, size, states, partners, display, cuts=None):
     exposure = [sum(n for (i, _), n in events.items() if i == b) for b in BLOCKS]
     if sum(exposure) != size:
         raise ValueError(f'{tune} has {sum(exposure)} events, expected {size}')
-    edges = [boundaries(events, b) for b in range(K + 1)]
+    edges = ([boundaries(events, b) for b in range(K + 1)] if cuts is None else
+             [fixed_edges(cuts)] * (K + 1))
     raw, deleted = Counter(), [Counter() for _ in BLOCKS]
     populations = Counter({0: size})
     membership = {n: [classify(n, e) if e else None for e in edges] for _, n in events}
@@ -99,7 +107,7 @@ def reduce_tune(tune, events, pairs, size, states, partners, display):
                 **data)
 
 
-def analyse(stream, tunes, size, profile=0):
+def analyse(stream, tunes, size, profile=0, cuts=None):
     if size < 1 or not tunes or len(set(tunes)) != len(tunes) or profile not in PROFILES:
         raise ValueError('require distinct tune IDs, positive event target and a valid profile')
     states, partners = _catalog()
@@ -116,11 +124,11 @@ def analyse(stream, tunes, size, profile=0):
         if not tune or tune not in tunes or tune in results:
             raise ValueError('unexpected or noncontiguous tune')
         events, pairs = _read(rows, profile, allowed)
-        results[tune] = reduce_tune(tune, events, pairs, size, states, partners, display)
+        results[tune] = reduce_tune(tune, events, pairs, size, states, partners, display, cuts)
         del events, pairs
     if set(results) != set(tunes):
         raise ValueError('missing tune')
-    return dict(schema='hadronization_sample_balance_v1', events_per_tune=size,
+    return dict(schema='hadronization_sample_balance_v1', events_per_tune=size, fixed_nch=cuts,
                 activity='a15_eta4', acceptance=PROFILES[profile], tunes=results)
 
 
@@ -131,6 +139,8 @@ def main(argv=None):
     parser.add_argument('--tunes', nargs='+', required=True)
     parser.add_argument('--events-per-tune', type=int, required=True)
     parser.add_argument('--profile', type=int, choices=PROFILES, default=0)
+    parser.add_argument('--fixed-nch', type=int, nargs=10, metavar='N',
+                        help='common increasing integer cuts instead of tune percentiles')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -139,7 +149,7 @@ def main(argv=None):
         if digest(args.counts) != args.sha256:
             raise ValueError('count digest mismatch')
         with args.counts.open(encoding='utf8', newline='') as stream:
-            data = analyse(stream, args.tunes, args.events_per_tune, args.profile)
+            data = analyse(stream, args.tunes, args.events_per_tune, args.profile, args.fixed_nch)
         data['counts_sha256'] = args.sha256
         with args.output.open('x') as output:
             json.dump(data, output, separators=(',', ':'), allow_nan=False)

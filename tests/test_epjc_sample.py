@@ -49,6 +49,17 @@ class SampleTests(unittest.TestCase):
         self.assertIsNone(group['total']['standard_error'])
         self.assertIn('MOVING_CLASS_BOUNDARY', group['total']['reasons'])
 
+    def test_fixed_common_activity(self):
+        from pipeline.epjc.compare import comparison_rows
+        cuts = list(range(10))
+        data = analyse(sample([1]*10), ['alpha'], 10, cuts=cuts)
+        self.assertEqual(data['tunes']['alpha']['class_events'], [10]+[1]*10+[0])
+        row = next(r for r in comparison_rows(data) if r['class_id'] == 2)
+        self.assertEqual((row['nch_min'],row['nch_max'],row['percentile']), (9,9,''))
+        for invalid in (cuts[::-1], cuts[:-1], [1]*10):
+            with self.assertRaises(ValueError):
+                analyse(sample([1]*10), ['alpha'], 10, cuts=invalid)
+
     def test_incomplete_or_wrong_exposure(self):
         for names, n in [(['alpha'],11), (['alpha','beta'],10), (['alpha','alpha'],10)]:
             with self.assertRaises(ValueError):
