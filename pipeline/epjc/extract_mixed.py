@@ -132,7 +132,8 @@ def _marginals(index_path=None, index_sha=None):
     require(ROOT.gInterpreter.Declare(src),'C++ compilation')
     for part in idx['partitions']:
         rec=part['root']
-        path=location('merged') / Path(rec['path']).name
+        base = index_path.parent if index_path is not None else location('merged')
+        path = base / Path(rec['path']).name
         require(Path(path).stat().st_size==rec['bytes'],'size')
         verify(path,rec['sha256'])
         u=idx['tune_ordinals'][part['tune']]

@@ -319,8 +319,11 @@ def validate(data, tables):
                         tables["ratios"], (*prefix, bp, mp), **metadata,
                         os_lambda_name=names[(*bk, bp)], os_meson_name=names[(*mk, mp)],
                         displayed=abs(mp) in DISPLAY[sector],
-                        identity="undefined" if corrected[0] is None else "equal_exact_rational",
                     )
+                    valid_labels = ({"undefined"} if corrected[0] is None else
+                                    {"equal_exact_rational", "equal_within_roundoff"})
+                    if row["identity"] not in valid_labels:
+                        raise ValueError(f"{label}: invalid identity label")
                     for name, estimate in (
                         ("C", correction), ("K_raw", screened(uncorrected, mn)),
                         ("K_corrected", screened(corrected, mn)),

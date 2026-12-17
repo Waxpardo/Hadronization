@@ -46,7 +46,7 @@ def main(argv=None):
                 if parent.resolve() in destination.parents:
                     raise ValueError('output is inside a protected fresh parent directory')
             data, value = read_fresh(args.numerical_dir, args.numerical_sha, args.merged_sha)
-            with TemporaryDirectory(prefix='epjc-balance-', dir='/tmp') as scratch:
+            with TemporaryDirectory(prefix='epjc-balance-') as scratch:
                 mixed = extract(Path(scratch), args.merged_index, args.merged_sha, value)
                 output = build(data, catalog, recipe, mixed, PIN)
             output['source'].update(numerical_package_manifest_sha256=args.numerical_sha,
