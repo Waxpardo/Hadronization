@@ -119,7 +119,29 @@ K^{\rm corr}_a=b_{L,a}/b_{M,a'}=K^{\rm raw}_a/C.
 Undefined ratios have no pooled denominator. Unstable ratios have a
 central estimate but no accepted uncertainty. A zero net yield can arise
 from cancellation or absence of observed pairs. See the support column
-in \texttt{partners.csv}.\end{document}""")
+in \texttt{partners.csv}.""")
+    def ratio_cell(row, field):
+        status = row[field+'_status']
+        if status == 'undefined':
+            return '---'
+        if status == 'unstable':
+            return r'$%.3f^{\dagger}$' % float(row[field])
+        return value(row, field)
+
+    for j in ('0','1','6','10'):
+        rows = [r for r in ratios if r['class_id']==j and r['displayed']=='True']
+        if len(rows) != 45:
+            raise ValueError('Incomplete displayed comparison')
+        interval = rows[0]['percentile'].replace('-','--')
+        pages.append(r'\clearpage\section*{Displayed trigger ratios, '+interval+r'\%}')
+        pages.append(r"""Signed PDG identifiers specify the opposite-flavour associates
+        for the Lambda and meson triggers, respectively. A dagger marks a
+        finite value without a reliable error. A dash indicates an undefined
+        ratio. The correction is common to each tune and sector.""")
+        pages.append(table(['Tune',r'$a$',r"$a'$",r'$K^{\rm raw}$',r'$K^{\rm corr}$'],
+            [[r['tune'], r['os_lambda_pdg'], r['os_meson_pdg'],
+              ratio_cell(r,'K_raw'),ratio_cell(r,'K_corrected')] for r in rows]))
+    pages.append(r'\end{document}')
     (root/'supplement.tex').write_text('\n'.join(pages))
     for _ in range(2):
         subprocess.run(['pdflatex','-no-shell-escape','-halt-on-error',
