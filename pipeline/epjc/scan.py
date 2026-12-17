@@ -1,12 +1,23 @@
-"""Build the acceptance counter and scan authenticated HF_RUN3_V1 shards."""
+"""Count acceptance profiles in authenticated analyzed ROOT shards.
+
+A custom JSON manifest contains an ordered "tunes" array of unique names (its
+indices are the ROOT tune IDs), "expected_events_per_tune" (a positive integer
+common to all tunes), and "files" (a list of objects with "path" and "sha256").
+File paths are relative to the analyzed directory. The manifest digest is the
+SHA-256 of its exact JSON bytes. Optional "block_rule" defaults to "fixed".
+Use "event_ordinal" for v2 analyzed inputs with tune-local ordinal assignments.
+"""
 import argparse
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
 import tempfile
 
+from pipeline.dataset import unique_mapping
 from .workflow import ROOT, digest
 
 
@@ -30,24 +41,98 @@ def inputs(base, pilot):
     return paths
 
 
-def main():
+def manifest_inputs(base, manifest, manifest_sha):
+    data = manifest.read_bytes()
+    if hashlib.sha256(data).hexdigest() != manifest_sha:
+        raise ValueError('Analyzed manifest digest differs')
+    document = json.loads(data, object_pairs_hook=unique_mapping)
+    if not isinstance(document, dict):
+        raise ValueError('Analyzed manifest must be an object')
+    tunes = document.get('tunes')
+    expected = document.get('expected_events_per_tune')
+    files = document.get('files')
+    rule = document.get('block_rule', 'fixed')
+    if (not isinstance(tunes, list) or not tunes
+            or any(not isinstance(name, str) or not name.strip()
+                   or any(ord(c) < 32 for c in name) for name in tunes)
+            or len(set(tunes)) != len(tunes)):
+        raise ValueError('Expected unique, nonempty tune names without control characters')
+    if type(expected) is not int or not 0 < expected < 2**64:
+        raise ValueError('Expected events per tune must be a positive unsigned 64-bit integer')
+    if rule not in ('fixed', 'event_ordinal'):
+        raise ValueError('Unknown block_rule')
+    if rule == 'event_ordinal' and expected > 1_000_000_000:
+        raise ValueError('Expected ordinal exposure exceeds analyzed schema limit')
+    if not isinstance(files, list) or not files:
+        raise ValueError('Expected a nonempty files list')
+
+    base = base.resolve()
+    if any(ord(c) < 32 for c in str(base)):
+        raise ValueError('Analyzed directory path contains a control character')
+    paths = []
+    seen = set()
+    for record in files:
+        if not isinstance(record, dict):
+            raise ValueError('Invalid analyzed file record')
+        name, pin = record.get('path'), record.get('sha256')
+        if (not isinstance(name, str) or any(ord(c) < 32 for c in name)
+                or not isinstance(pin, str) or not re.fullmatch(r'[a-f0-9]{64}', pin)):
+            raise ValueError('Invalid analyzed path or SHA-256')
+        relative = Path(name)
+        if relative.is_absolute() or '..' in relative.parts:
+            raise ValueError('Analyzed paths must stay within the input directory')
+        path = base / relative
+        resolved = path.resolve()
+        if (path.is_symlink() or base not in resolved.parents or resolved in seen
+                or not path.is_file() or any(ord(c) < 32 for c in str(resolved))):
+            raise ValueError('Unsafe, missing or duplicate analyzed path: ' + name)
+        if digest(path) != pin:
+            raise ValueError('Input digest differs: ' + name)
+        seen.add(resolved)
+        paths.append(str(resolved))
+    return tunes, expected, rule, paths
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('analyzed', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--pilot', action='store_true', help='First shard only, for technical checks')
-    args = parser.parse_args()
+    parser.add_argument('--manifest', type=Path, help='Custom analyzed input JSON manifest')
+    parser.add_argument('--manifest-sha', help='SHA-256 of the exact manifest bytes')
+    args = parser.parse_args(argv)
+    if (args.manifest is None) != (args.manifest_sha is None):
+        parser.error('--manifest and --manifest-sha must be supplied together')
+    if args.pilot and args.manifest is not None:
+        parser.error('--pilot is only available for the pinned inventory')
     output = args.output.absolute()
     if (output.is_symlink() or output.exists() or ROOT in output.resolve().parents
             or args.analyzed.resolve() in output.resolve().parents):
         parser.error('Output must be new and outside the checkout and input directory')
+    if args.manifest is not None:
+        try:
+            tunes, expected, rule, paths = manifest_inputs(args.analyzed, args.manifest, args.manifest_sha)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     with tempfile.TemporaryDirectory() as tmp:
         binary = str(Path(tmp)/'counter')
         flags = shlex.split(subprocess.check_output(['root-config','--cflags','--libs'],text=True))
         subprocess.run([os.environ.get('CXX','c++'),'-O2',str(ROOT/'pipeline/epjc/acceptance.cpp'),
                         *flags, '-o',binary],check=True)
-        paths = inputs(args.analyzed, args.pilot)
-        subprocess.run([binary,str(output),*paths],check=True)
-        print(json.dumps(dict(pilot=args.pilot, shards=len(paths),sha256=digest(output))))
+        if args.manifest is None:
+            paths = inputs(args.analyzed, args.pilot)
+            subprocess.run([binary, str(output), *paths], check=True)
+        else:
+            input_list = Path(tmp) / 'inputs'
+            input_list.write_text('\n'.join([str(expected), str(len(tunes)), rule, *tunes, *paths]) + '\n',
+                                  encoding='utf-8')
+            result = subprocess.run([binary, str(output), '--input-list', str(input_list)])
+            if result.returncode:
+                parser.exit(result.returncode)
+        receipt = dict(pilot=args.pilot, shards=len(paths), sha256=digest(output))
+        if args.manifest is not None:
+            receipt['manifest_sha256'] = args.manifest_sha
+        print(json.dumps(receipt))
 
 
 if __name__ == '__main__':

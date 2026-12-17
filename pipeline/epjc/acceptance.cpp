@@ -4,7 +4,6 @@
 #include "TTree.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -19,7 +18,8 @@
 
 namespace {
 using Id = ULong64_t;
-constexpr std::array<const char*, 3> tunes{"MONASH", "JUNCTIONS", "CLOSEPACKING"};
+constexpr Id max_tune_events = 1000000000;
+const std::vector<std::string> pinned_tunes{"MONASH", "JUNCTIONS", "CLOSEPACKING"};
 using Counts = std::map<std::tuple<UInt_t, UInt_t, int, int, int, int>, ULong64_t>;
 
 class Rows {
@@ -56,6 +56,7 @@ class Rows {
 struct Source {
   UInt_t tune, block = 0;
   Id events, seen = 0;
+  UInt_t assignment = 0;
 };
 
 struct Range {
@@ -99,8 +100,17 @@ void count_event(Counts& counts, UInt_t tune, UInt_t block, int nch,
 
 using Coverage = std::map<Id, Id>;  // First event ID to inclusive last event ID.
 
-void scan(const char* path, Counts& counts, Coverage& coverage) {
-  TFile file(path, "READ");
+void add_interval(Coverage& coverage, Id first, Id last, const char* error) {
+  const auto after = coverage.lower_bound(first);
+  if ((after != coverage.end() && after->first <= last) ||
+      (after != coverage.begin() && std::prev(after)->second >= first))
+    throw std::runtime_error(error);
+  coverage.emplace_hint(after, first, last);
+}
+
+void scan(const std::string& path, Counts& counts, Coverage& coverage,
+          std::vector<Id>& exposure, Id expected, std::vector<Coverage>& ordinals) {
+  TFile file(path.c_str(), "READ");
   if (file.IsZombie()) throw std::runtime_error("cannot open analyzed input");
 
   UInt_t sid, tune, assignment, block;
@@ -111,10 +121,11 @@ void scan(const char* path, Counts& counts, Coverage& coverage) {
   sources.bind("events", source_events);
   std::map<UInt_t, Source> source_map;
   while (sources.next()) {
-    if (tune >= tunes.size() ||
+    if (tune >= exposure.size() || (expected && !source_events) ||
         !source_map.emplace(sid, Source{tune, 0, source_events}).second)
       throw std::runtime_error("invalid or duplicate source");
   }
+  if (expected && source_map.empty()) throw std::runtime_error("missing analyzed sources");
 
   Rows blocks(file, "source_blocks");
   blocks.bind("source_id", sid);
@@ -122,9 +133,20 @@ void scan(const char* path, Counts& counts, Coverage& coverage) {
   blocks.bind("block", block);
   while (blocks.next()) {
     auto& source = source_map.at(sid);
-    if (source.block || assignment != 0 || block < 1 || block > 10)
-      throw std::runtime_error("invalid or duplicate fixed source block");
-    source.block = block;
+    if (ordinals.empty()) {
+      if (source.block || assignment || block < 1 || block > 10)
+        throw std::runtime_error("invalid or duplicate fixed source block");
+      source.block = block;
+    } else {
+      if (source.assignment || block || !assignment || assignment > max_tune_events)
+        throw std::runtime_error("invalid or duplicate event ordinal assignment");
+      const Id start = assignment - 1;
+      if (start >= expected || source.events > expected - start)
+        throw std::runtime_error("event ordinal interval exceeds expected tune exposure");
+      add_interval(ordinals[source.tune], start, start + source.events - 1,
+                   "overlapping event ordinal intervals");
+      source.assignment = assignment;
+    }
   }
 
   Id first, size;
@@ -137,12 +159,9 @@ void scan(const char* path, Counts& counts, Coverage& coverage) {
     if (!size || first > std::numeric_limits<Id>::max() - (size - 1) ||
         !source_map.count(sid))
       throw std::runtime_error("invalid event range");
-    const Id last = first + (size - 1);
-    const auto after = coverage.lower_bound(first);
-    if ((after != coverage.end() && after->first <= last) ||
-        (after != coverage.begin() && std::prev(after)->second >= first))
-      throw std::runtime_error("overlapping event ranges");
-    coverage.emplace_hint(after, first, last);
+    if (!ordinals.empty() && size != source_map.at(sid).events)
+      throw std::runtime_error("event range differs from assigned ordinal interval");
+    add_interval(coverage, first, first + (size - 1), "overlapping event ranges");
     intervals.push_back({first, size, sid});
   }
   std::sort(intervals.begin(), intervals.end(),
@@ -187,32 +206,83 @@ void scan(const char* path, Counts& counts, Coverage& coverage) {
         if (particle.final) particles.push_back(particle);
         have_heavy = heavy.next();
       }
-      if (!source.block || source.seen >= source.events)
+      if ((!source.block && !source.assignment) || source.seen >= source.events)
         throw std::runtime_error("event source accounting differs");
       ++source.seen;
-      count_event(counts, source.tune, source.block, nch, particles);
+      const UInt_t event_block = source.assignment ? 1 + (source.assignment - 1 + offset) % 10
+                                                    : source.block;
+      count_event(counts, source.tune, event_block, nch, particles);
     }
   }
   if (events.next() || have_heavy) throw std::runtime_error("trailing exact rows");
   for (const auto& entry : source_map) {
     const auto& source = entry.second;
-    if (!source.block || source.seen != source.events)
+    if ((!source.block && !source.assignment) || source.seen != source.events)
       throw std::runtime_error("incomplete event source accounting");
+    if (expected) {
+      auto& total = exposure[source.tune];
+      if (source.seen > expected - total)
+        throw std::runtime_error("tune exposure exceeds expected events");
+      total += source.seen;
+    }
   }
 }
 }  // namespace
 
 int main(int argc, char** argv) {
   try {
-    if (argc < 3) throw std::runtime_error("usage: acceptance OUTPUT.tsv INPUT.root ...");
+    if (argc < 3)
+      throw std::runtime_error("usage: acceptance OUTPUT.tsv INPUT.root ... | --input-list FILE");
     Counts counts;
     Coverage coverage;
-    for (int i = 2; i < argc; ++i) {
-      try {
-        scan(argv[i], counts, coverage);
-      } catch (const std::exception& error) {
-        throw std::runtime_error(std::string(argv[i]) + ": " + error.what());
+    std::vector<std::string> tunes = pinned_tunes;
+    Id expected = 0;
+    bool event_ordinal = false;
+    std::ifstream list;
+    const bool custom = std::string(argv[2]) == "--input-list";
+    if (custom) {
+      if (argc != 4) throw std::runtime_error("expected exactly one input list");
+      list.open(argv[3]);
+      std::size_t count;
+      if (!(list >> expected >> count) || !expected || !count ||
+          count > std::numeric_limits<UInt_t>::max())
+        throw std::runtime_error("invalid input list header");
+      list.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+      std::string rule;
+      if (!std::getline(list, rule) || (rule != "fixed" && rule != "event_ordinal"))
+        throw std::runtime_error("invalid input list block rule");
+      event_ordinal = rule == "event_ordinal";
+      if (event_ordinal && expected > max_tune_events)
+        throw std::runtime_error("expected ordinal exposure exceeds analyzed schema limit");
+      tunes.clear();
+      std::set<std::string> names;
+      for (std::size_t i = 0; i < count; ++i) {
+        std::string name;
+        if (!std::getline(list, name) || name.empty() ||
+            name.find('\t') != std::string::npos || !names.insert(name).second)
+          throw std::runtime_error("invalid or duplicate tune name");
+        tunes.push_back(name);
       }
+    }
+    std::vector<Id> exposure(tunes.size());
+    std::vector<Coverage> ordinals(event_ordinal ? tunes.size() : 0);
+    auto scan_path = [&](const std::string& path) {
+      try {
+        scan(path, counts, coverage, exposure, expected, ordinals);
+      } catch (const std::exception& error) {
+        throw std::runtime_error(path + ": " + error.what());
+      }
+    };
+    if (custom) {
+      std::string path;
+      while (std::getline(list, path)) scan_path(path);
+      // Disjoint ordinal intervals contained in the expected domain fill it
+      // exactly when their event exposure sums to the expected size.
+      if (!list.eof() || !std::all_of(exposure.begin(), exposure.end(),
+                                     [expected](Id count) { return count == expected; }))
+        throw std::runtime_error("incomplete tune exposure");
+    } else {
+      for (int i = 2; i < argc; ++i) scan_path(argv[i]);
     }
 
     std::ofstream output(argv[1]);

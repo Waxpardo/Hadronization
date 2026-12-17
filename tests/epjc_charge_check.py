@@ -1,9 +1,12 @@
 """Independent block closure check using PDG valence digits."""
 if not __debug__: raise RuntimeError("Assertions required")
-import gzip, json, math
+import gzip, json, math, argparse
 from collections import defaultdict
 
-data=json.load(gzip.open('controls.json.gz'))
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("controls", nargs="?", default="controls.json.gz")
+with gzip.open(parser.parse_args().controls) as stream:
+    data = json.load(stream)
 for mode in ('1','2'):
     rows=data['profiles'][mode]
     sums=defaultdict(list)

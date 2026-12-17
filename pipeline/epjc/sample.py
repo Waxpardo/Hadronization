@@ -108,7 +108,7 @@ def analyse(stream, tunes, size, profile=0):
     display = {sec[role]: [pair[i] for pair in sec['associate_pairs']]
                for sec in recipe['sectors']
                for i, role in enumerate(('numerator_trigger', 'denominator_trigger'))}
-    reader = csv.reader(stream, delimiter='\t')
+    reader = csv.reader(stream, delimiter='\t', quoting=csv.QUOTE_NONE)
     if next(reader, None) != HEADER:
         raise ValueError('invalid signed counts header')
     results = {}
@@ -125,7 +125,7 @@ def analyse(stream, tunes, size, profile=0):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="hadronization balance", description=__doc__)
     parser.add_argument('--counts', required=True, type=Path)
     parser.add_argument('--sha256', required=True)
     parser.add_argument('--tunes', nargs='+', required=True)

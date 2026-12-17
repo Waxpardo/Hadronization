@@ -199,6 +199,8 @@ def build_parser():
         prog="hadronization",
         description="Generate, analyze, reduce and render heavy-flavour ROOT data.")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("balance-scan", help="count signed pairs from analyzed ROOT shards", add_help=False)
+    sub.add_parser("compare", help="export tune observables and independent contrasts", add_help=False)
     sub.add_parser("balance", help="analyse equal-size samples from signed counts", add_help=False)
     sub.add_parser("paper", help="build and verify the full-flavour supplement", add_help=False)
     sub.add_parser("epjc-balance", help="compute published signed balancing-yield observables", add_help=False)
@@ -268,6 +270,12 @@ def main():
         return merge(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "condor":
         return condor(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "balance-scan":
+        from pipeline.epjc.scan import main as scan_main
+        return scan_main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "compare":
+        from pipeline.epjc.compare import main as compare_main
+        return compare_main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "balance":
         from pipeline.epjc.sample import main as balance_main
         return balance_main(sys.argv[2:])
