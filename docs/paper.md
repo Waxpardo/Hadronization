@@ -97,3 +97,32 @@ source domain.
 
 The reported simultaneous Student-reference intervals are exploratory,
 conditional on the selected comparison family and the original ten blocks.
+
+## Compare the portable study against the accepted numerical archive
+
+For this regression use the full published ledger, all three tunes, profile
+0, the original percentiles and MONASH as reference. Keep the printed study
+pin. Run these checks from the checkout on a compute node with PyROOT.
+
+    ./hadronization study verify "$OUT" --sha256 "$STUDY_SHA"
+    N=data/results/numerical/numerics.root
+    python3 -B tests/epjc_projection_parity.py data/results/figures "$N" \
+      "$OUT/projections.json" --balance "$OUT/balance-0.json" \
+      --contrasts "$OUT/projection-comparisons.csv"
+    python3 -B tests/epjc_accounting.py "$ANALYZED" "$N"
+
+The first numerical check covers 57,710 archived points and 48 companion
+values. This includes 12,120 signed-yield points and their ratios. The extra
+charm channels with beauty content, second activity window, integrated
+baryon-to-meson ratios and additional angular channels extend the archive.
+An empty common multiplicity tail has a defined probability of zero in
+each tune and an undefined ratio. Count those bins separately from explicit
+CSV rows.
+
+The second check reads the 323 retained analyzed shards for 3,150 inclusive
+accounting points. It includes every final heavy record, even outside the
+pair acceptance. Raw count and unit-weight sum have no assigned error.
+Only normalized yields receive a jackknife uncertainty. Together these
+checks cover the 60,860 numerical points. The percentile thresholds, block
+counts, statuses and deletion values are compared where applicable. Use
+the historical replay above for the full package and drawing records.
