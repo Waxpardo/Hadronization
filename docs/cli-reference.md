@@ -14,6 +14,17 @@ historical `generate` command requires `--submit` and a nonempty
 eligible plan for scheduler contact. The experimental `sample run`
 interface documents its separate Condor actions below.
 
+## Tune comparisons and publication
+
+| Command | Guide |
+|---|---|
+| `./hadronization study run`, `verify`, `inspect`, `contrasts`, `plot` | [Study configuration and examples](studies.md) |
+| `./hadronization intake` | [Raw projection and activity fields](intake.md) |
+| `./hadronization balance-scan`, `balance`, `compare` | [Signed counts, class boundaries and contrasts](acceptance.md) |
+| `./hadronization projections` | [Kinematic and species projections](projections.md) |
+| `./hadronization paper reproduce`, `run`, `build`, `verify` | [Accepted campaign and A–D supplement](paper.md) |
+| `./hadronization inference BASELINE CONTROLS OUTPUT` | [Paired acceptance comparisons](paper.md#matched-study-controls) |
+
 ## Command index
 
 Prefix each indexed command with `./hadronization`. Follow its link for
@@ -150,6 +161,7 @@ and 14,400 wall-second guards.
 
 | Policy field | Type and meaning |
 | --- | --- |
+| `store_activity_eta` | Optional boolean, default false. [Retain η](independent-samples.md#retain-charged-pseudorapidities) for later multiplicity definitions. |
 | `cpu_seconds` | Positive signed-32-bit integer. Each producer and validator separately gets this hard CPU-time limit. |
 | `wall_seconds` | Positive signed-32-bit integer. Each producer and validator separately gets this elapsed-time limit. |
 | `condor` | Optional object for local work, required for v2 Condor generation. |

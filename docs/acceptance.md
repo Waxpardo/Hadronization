@@ -1,55 +1,40 @@
 # Acceptance checks for HF_RUN3_V1
 
-Use the analyzed ROOT shards and receipts identified by the checked-in inventory.
-The scan reads all 323 shards and checks their digests before analysis. Run on
-a compute node with ROOT, a compatible C++ compiler and a fresh external work
-directory. Use the full-flavour balance.json.gz from a verified paper package.
+Use [study run](studies.md) for configurable tune comparisons. For the
+matched paper controls below, set `ANALYZED` to the directory holding the
+323 accepted ROOT shards and receipts, `BASELINE` to `balance.json.gz` from
+a verified [full-flavour supplement](paper.md), and `WORK` to fresh external
+scratch. Run on a compute node with ROOT and a compatible C++17 compiler.
 
-    python3 -B -m pipeline.epjc.scan "$ANALYZED" "$WORK/pilot.tsv" --pilot
-    python3 -B -m pipeline.epjc.scan "$ANALYZED" "$WORK/counts.tsv"
-    python3 -B -m pipeline.epjc.controls "$WORK/counts.tsv" "$BASELINE" "$WORK/controls.json"
-    python3 -B -m pipeline.epjc.contrast "$BASELINE" "$WORK/controls.json" "$WORK/changes.csv"
+```sh
+./hadronization balance-scan "$ANALYZED" "$WORK/pilot.tsv" --pilot
+./hadronization balance-scan "$ANALYZED" "$WORK/counts.tsv"
+python3 -B -m pipeline.epjc.controls "$WORK/counts.tsv" "$BASELINE" "$WORK/controls.json"
+python3 -B -m pipeline.epjc.contrast "$BASELINE" "$WORK/controls.json" "$WORK/changes.csv"
+```
 
-The first shard is a technical check only. The full scan keeps a15_eta4 fixed.
-Profile 0 selects both heavy hadrons within absolute eta 4. Profile 1 relaxes
-the associate restriction. Profile 2 also relaxes the trigger restriction,
-changing the population of triggers. All profiles preserve the original
-source blocks, final all-origin positive-PDG trigger convention, direct
-associate statuses 81–89 and self-pair exclusion. The scan keeps all signed
-open-heavy channels. The reducer selects the relevant sector for each trigger.
+The pilot checks only the first shard. The full scan verifies all shard
+and receipt hashes against the pinned inventory. Leave the windows at their
+defaults for these controls. Profile 0 uses |η| ≤ 4 for both particles.
+Profile 1 removes the associate restriction. Profile 2 removes both.
+All three preserve the original source blocks and `a15_eta4`.
 
-Require equal exposure, fixed boundaries after every deletion and exact profile
-0 agreement with the baseline OS, SS and trigger counts. A failed check
-invalidates the comparison. The charge-weighted sum uses the absolute net
-flavour of each associate in the selected sector; the paper counts each
-hadron once. Both use the same direct-associate selection. Even with no eta
-cut these selections can differ from an unrestricted event-level charge sum.
+Require equal exposure, fixed boundaries under every deletion and exact
+profile 0 agreement with the baseline OS, SS and trigger counts. The
+charge-weighted sum weights each associate by absolute net flavour in
+the trigger sector. The paper counts each hadron once. Even unrestricted
+η retains the particle and status selections.
 
-Columns marked i_minus_j use the difference of corresponding delete-one
-estimates. Only 1_minus_0 isolates the associate window at fixed triggers.
-Keep the input hashes, executable revision and scan log with each run.
+The `i_minus_j` columns subtract corresponding deletion estimates. Only
+`1_minus_0` isolates the associate window at fixed triggers. Keep the input
+hashes, executable revision and scan log.
 
 ## Equal-size tune samples
 
-Use the following workflow for unit-weight samples with the analyzed ROOT
-trees described in the data model. Each file must preserve event ranges,
-sources, source_blocks, events and heavy particles outside the paper
-acceptance. Supply the same study, cuts, particle catalogue and decay
-convention for every tune. The manifest authenticates the selected bytes.
-Check physical compatibility and independence of streams when preparing it.
-
-Default fixed blocks use the source_blocks assignment directly (1 through 10).
-For existing v2 analyzed inputs, set "block_rule" to "event_ordinal".
-The scanner then requires assignment_id = 1 + the first tune-local ordinal
-and block = 0, checks coverage and assigns event block 1 + ordinal modulo 10.
-This v2 schema supports up to one billion events per tune. Fixed source
-blocks use 64-bit event exposure. Both modes require globally disjoint
-event IDs.
-
-A custom input manifest has the following shape. Names map to zero-based
-tune indices in the sources tree. File paths are relative to the input
-directory. Set the expected number of successful events **per tune**.
-Replace the two example hashes with the actual SHA-256 digests.
+For a custom scan, set `INPUTS` to an analyzed manifest like this one and
+`INPUT_SHA` to its independently recorded SHA-256. Replace the placeholders
+with the file hashes. Each path resolves beneath `ANALYZED`. Tune names are
+unique and map to zero-based indices in list order.
 
 ```json
 {
@@ -62,47 +47,77 @@ Replace the two example hashes with the actual SHA-256 digests.
 }
 ```
 
-Run from the checkout. Set ANALYZED to the input directory, MANIFEST to
-the JSON path, PIN to its independently recorded digest, and OUT to an
-empty directory outside the checkout and inputs. Each stage reports the
-digest needed by the next. Record COUNTS_SHA and BALANCE_SHA from those
-receipts.
+Each tune needs the declared positive number of unit-weight successful
+events. Keep globally disjoint event IDs and all heavy rows needed for
+the widest selection. Verify compatible physics settings and independent
+streams before comparing tunes.
 
-    ./hadronization balance-scan "$ANALYZED" "$OUT/counts.tsv" \
-      --manifest "$MANIFEST" --manifest-sha "$PIN"
-    ./hadronization balance --counts "$OUT/counts.tsv" --sha256 "$COUNTS_SHA" \
-      --tunes run-a run-b --events-per-tune 1000000 --profile 0 \
-      --output "$OUT/finite.json"
-    ./hadronization compare --balance "$OUT/finite.json" --sha256 "$BALANCE_SHA" \
-      --reference run-a --output "$OUT/differences.csv"
+## Analyzed ROOT trees
 
-Omit both manifest options for the pinned paper inventory. For its second
-step specify MONASH JUNCTIONS CLOSEPACKING and 100000000 events each.
-For a single tune, omit the comparison reference. A comparison assumes
-independent simulated samples. Never use independent errors for changes
-of acceptance within the same events.
+Use [raw intake](intake.md) or provide compatible ROOT shards. The scanner
+reads scalar branches with the following types.
 
-The scan accumulates all three profiles in one pass after file verification.
-Repeat just the balance command with profile 1 or 2 and a new output to
-study acceptance. The counts file is sparse, grouped by tune, with one
-row per block, profile, integer multiplicity, signed trigger and signed
-associate. Zero in both particle columns denotes exposure. A zero associate
-with a nonzero trigger denotes trigger counts. Keep this file intact.
-An omitted sparse channel is interpreted as zero by construction.
+| Tree | Required fields for the default balance scan |
+|---|---|
+| `sources` | `source_id`, `tune` as UInt_t and `events` as ULong64_t |
+| `event_ranges` | `source_id` as UInt_t and `first_id`, `count` as ULong64_t |
+| `source_blocks` | `source_id`, `assignment_id`, `block` as UInt_t |
+| `events` | `event_id` as ULong64_t, `weight` as Double_t and `a15_eta4` as Int_t |
+| `heavy` | `event_id` as ULong64_t, `heavy_index`, `pdg`, `status` as Int_t, `final`, `open` as UChar_t and `eta` as Double_t |
 
-The reducer uses the fixed paper trigger and display definitions, full
-open-flavour catalogue and a15_eta4. It computes integer percentile cuts
-per tune, including all ten deletions. It returns signed centers even if
-uncertainty is withheld for an unequal block size, an empty block or a
-moving class boundary. Undefined ratios stay missing. For balanced samples
-use ten equal independent blocks. Inputs with fewer than ten events can
-support point estimates only. Inspect block_events, class_events, thresholds
-and each estimate's reasons before interpreting differences. The first
-threshold vector is pooled, followed by omissions 1 through 10.
-The raw block triples refer to the pooled class definition. Use the saved
-deletion values when class boundaries move.
+Order events by ID within each shard and group heavy rows in the same order.
+Heavy indices must be unique and nonnegative within an event. The scanner
+checks binary flags, open flavour against PDG content, and `selected`
+against the registry when present. [Projections](projections.md) require
+`heavy.selected` as UChar_t, `heavy.pt` and `heavy.phi` as Double_t, and
+`events.a15_eta1` as Int_t.
 
-Memory depends on occupied channels, activity bins, source ranges and
-the output domain. A large-count fixture tests 64-bit arithmetic. It does
-not establish throughput for a billion-event ROOT sample. For the exact
-published figure and supplement paths use the separate paper instructions.
+Any activity choice other than η4 also requires `a15_eta1`. Unrestricted
+charged activity adds `events.a15_all`. Other custom windows require
+`events.a15_custom` and file-level `TParameter<double>` objects
+`a15_custom_eta_low` and `a15_custom_eta_high` exactly matching the requested
+bounds. Both additional counters use Int_t. Counts must be nonnegative and
+consistent across nested windows.
+
+With the default `block_rule` of `fixed`, each source has `assignment_id=0`
+and `block` in 1–10. For `"block_rule":"event_ordinal"`, each source covers
+one range with `block=0` and `assignment_id` equal to one plus its first
+zero-based tune-local ordinal. Each event takes block 1 + (ordinal modulo 10).
+Ordinals must cover each tune exactly and support up to one billion events
+per tune. Fixed assignments use 64-bit exposure. Large-count arithmetic
+tests do not establish throughput.
+
+## Reduce saved counts
+
+Use fresh paths outside the checkout and input directory. This example
+uses a signed associate window. For the pinned inventory omit both manifest
+options and supply the three accepted tune names and 100000000 events each
+to `balance`. Save `COUNTS_SHA` from the scan receipt's `sha256` and
+`BALANCE_SHA` from the reducer output before the next step.
+
+```sh
+./hadronization balance-scan "$ANALYZED" "$WORK/custom.tsv" \
+  --manifest "$INPUTS" --manifest-sha "$INPUT_SHA" \
+  --trigger-eta 2 --associate-eta=-4:-1 --activity-eta 1
+./hadronization balance --counts "$WORK/custom.tsv" --sha256 "$COUNTS_SHA" \
+  --tunes run-a run-b --events-per-tune 1000000 --profile 0 \
+  --output "$WORK/balance.json"
+./hadronization compare --balance "$WORK/balance.json" --sha256 "$BALANCE_SHA" \
+  --reference run-a --output "$WORK/differences.csv"
+```
+
+Keep the sparse TSV intact, including the `#windows` line for nondefault
+selections. One scan supplies all three [balance profiles](studies.md#choose-windows-and-activity-classes).
+Repeat `balance` with another profile or new `--fixed-nch` cuts and a fresh
+output. Counts are grouped by tune, block, profile, integer activity, trigger
+and associate. Two zero particle IDs denote event exposure. A zero associate
+alone denotes trigger exposure. Omitted cells count as zero.
+
+Positive-PDG triggers include all final origins and triggers without partners.
+Distinct final open associates require status 81–89. OS and SS refer to
+opposite and same net flavour signs. Mixed charm–beauty states enter each
+applicable balance sector. Inspect block and class exposures, pooled and
+deleted thresholds, `uncertainty_status` and `reasons`. Empty or unequal
+blocks, moving or unresolved boundaries and unstable denominators can
+withhold errors. Undefined centers stay missing. Use saved deletions for
+paired changes when boundaries move. Raw block triples use pooled classes.

@@ -9,7 +9,7 @@ import tempfile
 from .estimator import K, Series, ratio, variance
 from .projections import AXES, RATIOS, REFERENCES, SPECTRA, ZERO, complements, estimate
 from .selection import selection
-from .workflow import ROOT
+from pipeline.dataset import ROOT
 
 IDENTITIES = {
     'multiplicity': ('activity', 'bin'),

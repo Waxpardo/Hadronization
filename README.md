@@ -1,6 +1,14 @@
 # Heavy-flavour balancing
 
-For equal-size samples with configurable tune identities, see [the tune study guide](docs/studies.md).
+Compare [equal-size samples](docs/studies.md) with any tune identifiers from an authenticated manifest. Choose independent trigger, associate and charged-activity pseudorapidity windows. To extend charged activity beyond the two stored windows, see [future samples](docs/independent-samples.md#retain-charged-pseudorapidities).
+
+```sh
+./hadronization study run --raw "$RAW" --manifest "$MANIFEST" --sha256 "$SHA" \
+  --reference "$BASELINE" --output "$RESULT"
+./hadronization study plot "$RESULT" --sha256 "$RESULT_SHA" --output "$PDF"
+```
+
+Use a new output directory and save the reported manifest digest as `RESULT_SHA`.
 
 See the [full-flavour paper workflow](docs/paper.md) for closure, displayed coverage, balancing fractions and trigger comparisons.
 

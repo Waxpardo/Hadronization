@@ -9,7 +9,7 @@ from pathlib import Path
 from .controls import BLOCKS, HEADER, PROFILES, TRIGGERS, _catalog, _evaluate
 from .estimator import K, Series, T9_TWO_SIDED_95
 from .selection import check_recipes, Selection, read_header
-from .workflow import ROOT, digest
+from pipeline.dataset import ROOT, sha as digest
 
 
 def boundaries(events, omit):

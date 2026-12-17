@@ -10,9 +10,8 @@ import shlex
 import subprocess
 import tempfile
 
-from pipeline.dataset import unique_mapping
 from pipeline.epjc.selection import activity_window
-from pipeline.epjc.workflow import ROOT, digest
+from pipeline.dataset import ROOT, sha as digest, unique_mapping
 
 
 def plan(document, raw, requested):

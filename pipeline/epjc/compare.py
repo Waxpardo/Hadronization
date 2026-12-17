@@ -7,14 +7,12 @@ import json
 import math
 from pathlib import Path
 
-from pipeline.dataset import unique_mapping
 
 from .controls import PROFILES, _catalog
 from .estimator import K
-from .presentation import CLASSES
 from .sample import fixed_edges
-from .selection import selection
-from .workflow import ROOT, digest
+from .selection import CLASSES, selection
+from pipeline.dataset import ROOT, sha as digest, unique_mapping
 
 
 GROUP_ESTIMATES = {

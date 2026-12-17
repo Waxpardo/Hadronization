@@ -92,6 +92,36 @@ distinguishes `available_figure_roles` from `shipped_figure_roles`. A render
 can select an available role, including one absent from the shipped pages.
 Use `--plot-config` to discover or draw roles with another supported style.
 
+## Retain charged pseudorapidities
+
+Future independent sample definitions can opt in to inclusive activity.
+Add `"store_activity_eta": true` to the JSON passed to
+`sample init --generation-policy` before freezing the definition. Keep the
+measured CPU and wall limits. The policy digest binds the choice and the
+worker selects the matching `independent-eta-v1` validator. The default
+leaves the original 110-branch interface intact. With storage enabled,
+budget for two additional branches and measure the disk and CPU costs on
+a pilot before scaling up. The historical storage extrapolation excludes them.
+
+Each event retains its original central and wide counts. The new vector
+`activityChargedEtaV1` holds double-precision signed η for all final charged
+particles without heavy constituents, with finite η and pT > 0.15 GeV/c.
+Its length must equal `multiplicity_primary_charged_all_v1`. The validator
+and intake check both finite counts. This supports changing η after generation
+while keeping the pT threshold and particle selection fixed.
+
+After generation, point `study run` at the **sample root** and provide
+the independent definition pin. Choose `4` to recover the original analysis,
+`1` for central activity, `all` for full η or a closed interval such as
+`--activity-eta=-3:1.2`. Each selection starts from the same raw files.
+
+```sh
+./hadronization study run --raw "$SAMPLE" --definition-sha "$DEFINITION_SHA" \
+  --activity-eta all --output "$WORK/full-activity"
+./hadronization study run --raw "$SAMPLE" --definition-sha "$DEFINITION_SHA" \
+  --activity-eta 4 --output "$WORK/paper-activity"
+```
+
 ## Prepare HTCondor generation
 
 For v2 generation, qualify the runtime in the target Linux environment.

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import math
 from typing import Optional, Tuple, Union
 
+CLASSES = ('0-100', '0-1', '1-10', *(f'{i}-{i+10}' for i in range(10, 100, 10)))
 Window = Optional[Tuple[float, float]]
 PAPER = (-4., 4.)
 
@@ -138,7 +139,7 @@ RECIPES = {
 
 
 def check_recipes():
-    from .workflow import ROOT, digest
+    from pipeline.dataset import ROOT, sha as digest
     for name, expected in RECIPES.items():
         if digest(ROOT/'config'/name) != expected:
             raise ValueError(f'{name} does not match the compiled observable definitions')

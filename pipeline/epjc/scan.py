@@ -18,9 +18,8 @@ import shlex
 import subprocess
 import tempfile
 
-from pipeline.dataset import unique_mapping
 from .selection import check_recipes, Selection, options
-from .workflow import ROOT, digest
+from pipeline.dataset import ROOT, sha as digest, unique_mapping
 
 
 def published_shards():

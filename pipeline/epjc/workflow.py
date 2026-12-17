@@ -2,28 +2,19 @@
 import argparse
 import csv
 import gzip
-import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
+from pipeline.dataset import ROOT, sha as digest
 from . import paper
 
-ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 'hf_paper_supplement_v1'
 REQUIRED = {'balance.json.gz', 'supplement.pdf', 'supplement.tex', 'suggested-results.tex',
             'plots/integrated.pdf', 'plots/baryon-evolution.pdf', 'plots/trigger-ratio.pdf',
             'tables/partners.csv', 'tables/closure.csv', 'tables/corrections.csv', 'tables/ratios.csv'}
-
-
-def digest(path):
-    h = hashlib.sha256()
-    with path.open('rb') as source:
-        for chunk in iter(lambda: source.read(1 << 20), b''):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def inventory(root):

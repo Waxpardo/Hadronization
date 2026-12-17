@@ -1,68 +1,74 @@
-# Equal-exposure paper projections
+# Equal-exposure projections
 
-The optional scanner sidecar collects block counts from the same authenticated
-analyzed ROOT files used for acceptance counts. Tune names and event totals
-come from the input manifest. Each tune must have the same positive total.
-The optional branches are event `a15_eta1`, heavy `selected`, `pt` and `phi`.
-For example, with the manifest SHA-256 in `PIN` and new external output paths:
+[Study runs](studies.md) produce projections by default. To save block counts
+for later reduction, add `--projections` to the [analyzed scan](acceptance.md#equal-size-tune-samples).
+Use its input manifest and digest, and an existing external `WORK` directory.
+This example selects all heavy η and central charged activity.
 
-    python -m pipeline.epjc.scan "$ANALYZED" "$COUNTS" \
-        --manifest "$MANIFEST" --manifest-sha "$PIN" --projections "$SIDECAR"
-    ./hadronization projections --input "$SIDECAR" --sha256 "$PROJECTIONS_SHA" \
-        --output "$RESULT"
+```sh
+./hadronization balance-scan "$ANALYZED" "$WORK/counts.tsv" \
+  --manifest "$INPUTS" --manifest-sha "$INPUT_SHA" \
+  --trigger-eta all --associate-eta all --activity-eta 1 \
+  --projections "$WORK/projections.tsv"
+```
 
-Use the scan receipt's `projections_sha256` for `PROJECTIONS_SHA`. The
-reducer prints the result digest. The JSON schema is
-`hadronization_sample_projections_v1`. Under `tunes`, each exact tune name
-maps to its block exposures, percentile thresholds and five tables.
+Set `PROJECTIONS_SHA` to the receipt's `projections_sha256`. Keep the entire
+TSV, including any `#windows` line. The reducer takes the selection from it.
+
+```sh
+./hadronization projections --input "$WORK/projections.tsv" \
+  --sha256 "$PROJECTIONS_SHA" --output "$WORK/projections.json"
+```
+
+The JSON schema is `hadronization_sample_projections_v1`. It records the
+count digest, axes, event total per tune, optional fixed cuts and nondefault
+selection. Each tune has block exposures, thresholds and five tables.
+Pair projections use the requested trigger and associate windows. Spectra
+use the **trigger** window. Balance profile numbers never override these cuts.
 
 | Table | Definition |
 |---|---|
-| `multiplicity` | Probability per integer bin of the stored charged activity in the eta1 and eta4 windows. The valid domain is 0–4095. Bins above the last observation in each marginal have exact zero count. |
-| `spectra` | Probability per bin for each of the ten configured signed G9 species. Final selected hadrons with primary status 81–89 and absolute eta at most 4 enter the species total. The pt, eta and phi probabilities each use this same total. |
-| `correlations` | Integrated OS, SS and OS-minus-SS ordered-pair densities per trigger per radian, for each of the four positive triggers. Both particles pass absolute eta at most 4. Triggers include all final origins and triggers without associates. Distinct final open associates must have primary status 81–89. |
-| `baryon_meson` | Net Lambda, Sigma and Xi counts divided by the signed reference-meson net count, for all four triggers (P8). Each of 32 channels has one pooled and eleven activity-class estimates. |
-| `summed_baryon_meson` | Integrated original-domain summed net baryon and meson yields per trigger, their ratio and the published difference `meson_minus_baryon`, equal to (net mesons minus net baryons) per trigger. |
+| `multiplicity` | Probability per integer bin for η1, η4 and any additional selected counter. Each must lie in 0–4095. Bins above the last observation in each marginal have zero count. |
+| `spectra` | Probability per bin for each of ten signed species. Final selected hadrons with status 81–89 enter the species denominator for pT, η and φ. |
+| `correlations` | OS, SS and OS−SS ordered-pair densities per trigger per radian. Each of four positive triggers includes all final origins and triggers without associates. Distinct final open associates require status 81–89. |
+| `baryon_meson` | Net Λ, Σ and Ξ counts divided by the signed reference-meson count for the same trigger. Each of 32 channels has a pooled estimate and eleven activity classes. |
+| `summed_baryon_meson` | Pooled net baryon and meson yields per trigger, their ratio and `meson_minus_baryon`, the net meson yield minus the net baryon yield. |
 
-The angular field `os_associate` identifies the OS partner. SS uses its
-charge conjugate. Zero selects the historical sum of 42 charm or 59 beauty
-OS species. Mixed charm–beauty states enter the beauty sector only in these
-original-domain tables. Correlations include the reference mesons and
-identified trigger antiparticles. The wrapped angle is trigger phi minus
-associate phi over 100 bins on [−π/2, 3π/2). The density integral multiplies
-each bin by its width. Numerator and denominator fields always contain the
-pooled counts before the angular width division. P8 divides two signed
-counts for the same trigger, so the common trigger exposure cancels.
+## Bins and normalization
 
-Axes are serialized as edges in `axes`. The first regular bin has index 0.
-Both physical endpoints of the spectra belong to regular bins. The pt
-overflow index equals the number of regular bins. Spectral probabilities
-include overflow. The three tables of binned distributions apply to pooled
-activity. Class 0 in P8 is pooled. Classes 1–11 follow
-`config/analysis.json` from highest to lowest activity, with ties assigned
-to the lower-activity interval. Supply `--fixed-nch` followed by ten
-strictly increasing nonnegative integer thresholds to use common absolute
-multiplicity intervals for every tune and deletion. The document records
-these inputs in `fixed_nch` and stores the thresholds in descending order
-in each tune's `thresholds` array.
+`axes` gives the regular edges. η bins 0–99 cover [−4, 4] including both
+endpoints. If the trigger window extends beyond these edges, bin 100
+contains accepted η < −4 and bin 101 accepted η > 4. The pT endpoint
+7000 GeV/c belongs to bin 109 and larger values enter bin 110. Include flow
+bins when summing spectral probabilities.
 
-Each estimate includes the pooled value, ten common-block leave-one values,
-finite-MC standard error, statuses, and numerator support. The reducer
-applies the signed denominator screens from the EPJC estimator. Missing
-pooled denominators produce null values. Unequal or empty blocks withhold
-errors. Each P8 deletion recomputes tune-local percentiles and marks moving
-or statistically unresolved bounds. For available estimates, reconstruct within-tune covariance as
-9/10 times the sum of paired deviations from their respective deletion
-means. Support distinguishes an absent numerator from signed cancellation.
-The output contains absolute tune-local projections. No reference tune is
-required.
+`os_associate` identifies the opposite-sign partner. SS uses its conjugate.
+Zero selects the historical sum of 42 charm or 59 beauty OS species. These
+pair tables assign mixed charm–beauty states to beauty only. Identified
+correlations include reference mesons and trigger antiparticles. Δφ is
+trigger φ minus associate φ wrapped over 100 bins on [−π/2, 3π/2). Multiply
+each density by its width before summing. Numerators and denominators are
+pooled counts before width division.
 
-For independent tune ratios, each point stores the ten additive numerator
-complements in `numerator_delete_one`. For a ratio (A/M)/(B/N) the reference
-net count B must be statistically resolved. Its variance as a total uses
-10/9 times the sum of squared deviations of its ten block counts. The
-reported ratio variance still uses 9/10 for each independent deletion
-family. For P8 the reference meson count N moves to the numerator. Its
-original ratio must still exist in the pooled sample and in every deletion.
-If an older projection lacks these counts, rebuild it from the scan before
-exporting new contrasts.
+Only `baryon_meson` uses activity classes. Class 0 pools all events. Classes
+1–11 run from highest to lowest activity. Each deletion recomputes tune-local
+percentiles unless `--fixed-nch` supplies ten common cuts. Use identical cuts
+when reducing matching balance tables.
+
+## Comparing tunes
+
+Each estimate includes a center, ten matched deletions, support and error
+status. Absent support differs from signed cancellation. Missing denominators
+give null centers. For available estimates, within-tune covariance is 9/10
+times the sum of products of paired deviations from the deletion means.
+
+The [contrast CSV](studies.md#verify-and-reuse-results) aligns multiplicity
+bins through each tune pair's larger observed maximum. It records acceptance,
+activity estimator, count digest and both tunes' class bounds where applicable.
+A custom estimator includes the exact interval. For differences and ratios,
+vary each independent tune while holding the other fixed and add the two
+jackknife variances. For (A/M)/(B/N), require a resolved reference numerator
+B. Its additive variance uses 10/9 times the sum of squared deviations of
+its ten block counts. The ratio variance uses 9/10 per deletion family.
+For activity ratios, B/N must exist in the pooled sample and every deletion.
+Rebuild older projections lacking `numerator_delete_one` before exporting ratios.

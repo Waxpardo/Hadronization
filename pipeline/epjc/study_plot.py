@@ -9,8 +9,7 @@ from matplotlib import rc_context, rcParams
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 
-from .presentation import CLASSES
-from .selection import selection
+from .selection import CLASSES, selection
 
 
 ACCEPTANCE = {

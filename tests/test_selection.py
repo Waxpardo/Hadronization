@@ -39,7 +39,7 @@ class SelectionValidation(unittest.TestCase):
             config.mkdir()
             for name in selection.RECIPES:
                 shutil.copyfile(workflow.ROOT/'config'/name, config/name)
-            with patch.object(workflow, 'ROOT', base):
+            with patch('pipeline.dataset.ROOT', base):
                 selection.check_recipes()
                 path = config/'analysis.json'
                 data = json.loads(path.read_bytes())

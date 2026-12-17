@@ -103,7 +103,8 @@ Y_{t,a}=\frac{N_{t,a}^{\rm OS}-N_{t,\bar a}^{\rm SS}}{N_t},
 \]
 Triggers without associates contribute to $N_t$. The full lists contain
 61 charm and 59 beauty candidates. The displayed sums $D_t$ use the
-seven charm or eight beauty species in Figs.~4--7.
+seven charm or eight beauty channels shown in the original integrated
+and activity panels.
 \subsection*{Integrated yields and displayed coverage}""",
              table(['Tune','Trigger',r'$S_t$',r'$\epsilon_t$',r'$D_t$',r'$D_t/S_t$'],
                    [[r['tune'],LABEL[r['trigger_pdg']]] +

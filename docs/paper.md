@@ -42,6 +42,32 @@ the statistics from the included integer blocks using rational arithmetic.
 To compare with frozen CSVs pass their directory as the second argument.
 Neither procedure independently validates event generation.
 
+## Matched study controls
+
+Run the default [tune study](studies.md) on the full published raw ledger
+or analyzed inventory with `--profiles 0 1 2`. Save its manifest digest
+as `STUDY_SHA`. Provide the study directly to `paper reproduce`, `paper run`
+or a separate rendering step.
+
+```sh
+./hadronization paper build --balance "$JSON" --sha256 "$SHA" \
+  --study "$STUDY" --control-sha "$STUDY_SHA" --output "$OUT"
+```
+
+The build matches all signed OS, SS and trigger triples, class populations
+and ten block boundaries to the paper. It checks charge-weighted closure
+under released acceptance and includes `controls.json.gz`, `tables/inference.csv`
+and an additional plot. The 1,188 matched estimates include paired shifts
+and the displayed fraction at each acceptance. For a portable rebuild,
+replace `--study` with `--controls "$OUT/controls.json.gz"` and pass that
+member's verified digest to `--control-sha` with a fresh output path.
+
+Every new build includes `tables/standardized.csv`. The common weights
+average the two trigger-specific class fractions of net pair counts.
+The baryon-share gap is in fractional units in the CSV and percentage
+points in the PDF. The decomposition is descriptive. Joint deletions
+recompute all shares, denominators and weights.
+
 ## Reading the results
 
 All-origin positive-PDG triggers include triggers without a partner.

@@ -14,7 +14,7 @@ from pipeline.reduce.family import CATALOG_SHA256
 from .estimator import K, Series, ratio, result
 from .sample import boundaries, boundary_reasons, classify, fixed_edges
 from .selection import check_recipes, Selection, read_header
-from .workflow import ROOT, digest
+from pipeline.dataset import ROOT, sha as digest
 
 HEADER = ['tune', 'block', 'kind', 'trigger', 'associate', 'bin', 'count']
 CONFIG = json.loads((ROOT/'config/analysis.json').read_text())

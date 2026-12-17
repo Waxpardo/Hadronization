@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+from .selection import CLASSES
 from .published import SCIENTIFIC_REQUEST, PUBLISHED_MERGE
 from pathlib import Path
 
@@ -22,7 +23,6 @@ SCIENCE = {
     'display_recipe_sha256': '5cab11e2b74038b5c166edae63221389a2d971ecadf74064f254d1a9f0c90bb8',
 }
 ALIASES = dict(zip(('MONASH', 'JUNCTIONS', 'CLOSEPACKING'), ('Monash', 'SJ', 'CP')))
-CLASSES = ('0-100', '0-1', '1-10', *(f'{i}-{i+10}' for i in range(10, 100, 10)))
 TRIGGER_NAMES = dict(zip(TRIGGERS, ('D0', 'Lambda_c+', 'B+', 'Lambda_b0')))
 COMPARISON_CLASSES = (0, 1, 6, 10, 2, 3, 4, 5, 7, 8, 9, 11)
 BONFERRONI_T9 = 5.045639667266529

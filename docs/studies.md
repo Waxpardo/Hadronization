@@ -1,103 +1,129 @@
 # Compare equal-size heavy-flavour samples
 
-The study commands consume existing unit-weight simulated events. They never
-generate, retry or replace events. Use Python 3.9+, CERN ROOT with its matching
-C++17 compiler and root-config. Plotting additionally needs Matplotlib. To
-recreate the original 71 figure pairs, use [paper reproduction](paper.md).
-A study produces separate numerical data, comparisons and summary plots.
+Use `study run` for existing simulations with unit weights and the same
+positive number of successful events per tune. Check beam energy, selection,
+decays, particle content and stream independence before combining tunes.
+For the original 71 figure pairs, use [paper reproduction](paper.md#reproduce-from-retained-merged-data).
 
-## One command from raw events
+Run from the checkout with Python 3.9+, CERN ROOT, `root-config` and a
+compatible C++17 compiler. Set `WORK` to an existing writable directory
+outside the checkout and inputs. Use fresh destinations for each run.
 
-Use a new output outside the source and data directories. Run on a compute
-node with enough scratch to hold one projected copy of the selected raw
-events. The parent directory must exist. With the accepted HF_RUN3_V1 files
-under RAW, a useful first check takes ten whole sources per tune.
+## Start from the accepted 300M events
 
-    ./hadronization study run --raw "$RAW" --published \
-      --events-per-tune 1000000 --reference MONASH --profiles 0 1 2 \
-      --output "$OUT"
+Set `ANALYZED` to the directory containing the 323 accepted ROOT shards.
+This example includes all heavy-hadron η values and classifies events by
+charged activity within |η| ≤ 4. It checks the shard hashes against the
+bundled inventory and uses 100 million events per tune.
 
-Omit the event limit to select the entire accepted ledger. The limit selects
-the first successful events in manifest order within each tune. The original
-source blocks are preserved, including in a partial study. Prefixes are
-engineering checks and may be unrepresentative. In particular, a single
-100,000-event original source cannot supply a ten-block error.
+```sh
+OUT="$WORK/all-heavy"
+./hadronization study run --analyzed "$ANALYZED" --published \
+  --trigger-eta all --associate-eta all --activity-eta 4 \
+  --reference MONASH --output "$OUT"
+```
 
-For other raw-v7 inputs supply an [input manifest](intake.md) with the
-trusted digest recorded by the producer. To add a tune, add its identifier
-to the ordered tune list and its raw file records to the manifest. Supply
-the producer's tune ordinal when different from the list index. The raw-v7
-format has two bits for the tune ordinal per campaign. Never relabel
-event IDs to fit this format. For other formats start with compatible
-analyzed records and unique event IDs.
+**HF_RUN3_V1 supports charged activity only within |η| ≤ 1 or 4.** All
+3,000 accepted raw files report `multiplicity_audit_events=0` and lack
+`multiplicity_primary_charged_all_v1`. Heavy-hadron records cannot supply the
+missing light charged particles. Both `--published` input routes reject other
+activity windows, including `--activity-eta all`.
 
-    ./hadronization study run --raw "$RAW" --manifest "$INPUTS" \
-      --sha256 "$INPUT_SHA" --reference run-a --output "$OUT"
+For a smaller technical check, set `RAW` to the accepted raw directory.
+This example uses the default heavy windows and compares three balance profiles.
 
-For previously analyzed ROOT shards, use the [analyzed manifest](acceptance.md#equal-size-tune-samples).
+```sh
+./hadronization study run --raw "$RAW" --published \
+  --events-per-tune 1000000 --profiles 0 1 2 --reference MONASH \
+  --output "$WORK/prefix"
+```
 
-    ./hadronization study run --analyzed "$ANALYZED" --manifest "$INPUTS" \
-      --sha256 "$INPUT_SHA" --output "$OUT"
+The event limit applies only to raw inputs. It selects each tune's first
+successful events in manifest order and preserves the original source blocks.
+Prefixes may be unrepresentative or lack enough blocks for errors. Omit the
+limit for the full ledger. Allow scratch space under `WORK` for the selected
+events' projected ROOT shards.
 
-Check beam energy, hard selection, decays, origin and particle content,
-weights and stream independence before combining data. Manifest and identity
-validation alone cannot establish physical compatibility. A single tune is
-supported. Omitting the reference gives absolute results. A named reference
-adds tune minus reference contrasts, with independent variances added.
-Shared-event selections require matched deletions instead.
+## Bring another sample
 
-## Choose observables and activity
+Set `INPUTS` to the [raw-v7 manifest](intake.md) or [analyzed manifest](acceptance.md#equal-size-tune-samples)
+and `INPUT_SHA` to its independently recorded SHA-256. Choose the matching
+command. Both examples request unrestricted heavy and charged η coverage
+and require complete input data for all three selections.
 
-- Profile 0 is the default finite paper selection. Profile 1 releases the
-  heavy associate window and profile 2 releases both heavy windows. The
-  activity estimator stays fixed in all three. Use --profiles 0 1 2 to
-  share the same event scan across them.
-- The [kinematic projections](projections.md) always use the finite paper
-  selection. Use --balance-only to omit them if the inputs lack the extra
-  branches. Inputs must still retain out-of-window particles for expanded
-  selections. No postprocessing can recover discarded rows.
-- By default each tune uses its own percentile classes. To use identical
-  absolute charged counts across tunes, add the following ten integer cuts.
+```sh
+./hadronization study run --raw "$RAW" --manifest "$INPUTS" --sha256 "$INPUT_SHA" \
+  --trigger-eta all --associate-eta all --activity-eta all \
+  --reference run-a --output "$WORK/raw-study"
 
-      --fixed-nch 0 10 20 30 40 50 60 80 100 150
+./hadronization study run --analyzed "$ANALYZED" --manifest "$INPUTS" --sha256 "$INPUT_SHA" \
+  --trigger-eta all --associate-eta all --activity-eta all \
+  --reference run-a --output "$WORK/analyzed-study"
+```
 
-  This gives the integrated class and eleven disjoint intervals from
-  151 or more down to zero. The cuts are upper bounds for the lower
-  activity interval. Tables report the actual integer edges and exposures.
-- Estimates use ten shared deletions within a tune, including recomputed
-  activity cuts. Check uncertainty_status and reasons. Unequal or missing
-  blocks, unresolved percentile margins, moving boundaries, and unstable
-  denominators can withhold uncertainties. A missing center is undefined.
-  Coverage, baryonic shares and K ratios use signed yields.
+Omit `--reference` for absolute results or a single tune. A reference requires
+at least two independent tunes. Names match the manifest exactly. Use
+`--reference=-shift` for a name beginning with a dash.
 
-## Verify and plot
+For a completed independent sample, use `--raw "$SAMPLE" --definition-sha "$PIN"`
+in place of a raw manifest. This verifies the generation receipt and preserves
+the original raw tune ordinals even for a subset of the registered tunes.
+See [future activity support](independent-samples.md#retain-charged-pseudorapidities).
 
-Save the final manifest digest printed by the command independently. Use
-this pin after moving the product to a presentation machine.
+## Choose windows and activity classes
 
-    ./hadronization study verify "$OUT" --sha256 "$STUDY_SHA"
-    ./hadronization study inspect "$OUT" --sha256 "$STUDY_SHA"
-    ./hadronization study plot "$OUT" --sha256 "$STUDY_SHA" --output "$PDF"
+Each η option defaults to `4`. Supply a positive symmetric bound, a closed
+signed interval with increasing finite endpoints, or `all`. For example,
+`--trigger-eta=3.9:4 --associate-eta=-4:-3 --activity-eta=1` selects opposite
+η regions and uses central charged counts. Use `=` before a negative bound.
 
-With a reference, projection-comparisons.csv contains both differences
-and ratios for the five projection tables. Each independent ensemble is
-resampled with the other fixed at its pooled estimate. The two jackknife
-variances are added. To change the projection reference without a rescan,
-write a new CSV outside the product.
+| Balance profile | Trigger η | Associate η |
+|---|---|---|
+| 0 (default) | Requested | Requested |
+| 1 | Requested | All |
+| 2 | All | All |
 
-    ./hadronization study contrasts "$OUT" --sha256 "$STUDY_SHA" \
-      --reference "$OTHER_TUNE" --output "$CSV"
+All profiles share the chosen activity estimator. [Projections](projections.md)
+always use the requested windows, even with `--profiles 2`. Set both heavy
+options to `all` to extend projections too. Use `--balance-only` to omit them.
 
-Choose a new PDF path outside the product. Each balance-N.json includes the
-pooled estimators, signed counts, and deletion values. The corresponding CSV
-contains the full A–D tables and optional contrasts. Projections are stored
-in projections.json with axis definitions. Integrity verification compares
-every result file with the supplied manifest. Retain the original input
-definition, version of the software and run command to reproduce a study.
+By default each tune has its own percentile boundaries. For common integer
+classes, add `--fixed-nch 0 10 20 30 40 50 60 80 100 150`. The ten cuts
+give eleven intervals, from 151 or more down to zero, plus the pooled class.
+Ties go to the lower-activity interval. Changing windows requires a new scan.
+To reuse counts for other class boundaries or profiles, run the
+[stages separately](acceptance.md#reduce-saved-counts).
 
-The one-command workflow publishes the product only after all stages pass.
-For expensive runs where you want restart points, run intake, balance-scan,
-projections, balance and compare separately. Preserve the receipts and reuse
-the last verified stage after interruptions. Start a new output for a changed
-selection. One authenticated scan supplies all three heavy profiles and
-all activity choices. No raw regeneration is needed.
+## Verify and reuse results
+
+Save the final printed manifest digest separately as `STUDY_SHA`. Set `OUT`
+to the study directory. Plotting requires Matplotlib.
+
+```sh
+./hadronization study verify "$OUT" --sha256 "$STUDY_SHA"
+./hadronization study inspect "$OUT" --sha256 "$STUDY_SHA"
+./hadronization study plot "$OUT" --sha256 "$STUDY_SHA" --output "$WORK/study.pdf"
+```
+
+The `hadronization_tune_study_v2` manifest records the selection, requested
+and actual exposure, source and recipe hashes, Python and ROOT versions,
+count digests and file inventory. The product retains
+`input.json` and, for raw runs, `analyzed.json`. Keep the original data,
+checkout and command for replay. The command removes temporary shards
+and count tables. Verification checks product integrity against the supplied pin.
+
+Each `balance-N.json` stores signed counts, estimates and deletions. Its CSV
+includes absolute A–D results and optional tune-minus-reference differences.
+`projections.json` stores the five projection tables. With a reference,
+`projection-comparisons.csv` includes both differences and ratios. Use
+`study contrasts` only when projections are present.
+
+To change the reference for the first example without rescanning, set
+`BALANCE_SHA` from the verified manifest's `files` entry for `balance-0.json`.
+
+```sh
+./hadronization study contrasts "$OUT" --sha256 "$STUDY_SHA" \
+  --reference JUNCTIONS --output "$WORK/new-projections.csv"
+./hadronization compare --balance "$OUT/balance-0.json" --sha256 "$BALANCE_SHA" \
+  --reference JUNCTIONS --output "$WORK/new-balance.csv"
+```

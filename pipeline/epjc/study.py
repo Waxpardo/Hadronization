@@ -8,10 +8,9 @@ import subprocess
 import sys
 import tempfile
 
-from pipeline.dataset import unique_mapping
 from .selection import Selection, options, selection, check_recipes, RECIPES
 from .sample import analyse, fixed_edges
-from .workflow import ROOT, digest
+from pipeline.dataset import ROOT, sha as digest, unique_mapping
 from .controls import PROFILES
 
 SCHEMA = 'hadronization_tune_study_v2'

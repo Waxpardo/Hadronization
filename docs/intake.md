@@ -1,70 +1,89 @@
-# Raw-v7 intake for the EPJC scans
+# Raw-v7 intake for tune studies
 
-Use a Python 3 and C++17 environment with CERN ROOT and root-config on PATH.
-Pin the exact raw manifest bytes. Paths in the manifest resolve beneath the raw
-directory. For example, a two-tune manifest has this structure (replace the
-hash placeholders with the 64 lowercase hexadecimal SHA-256 digits).
+[Study runs](studies.md) handle intake automatically. Use `intake` separately
+to keep ROOT shards for later scans. It requires ROOT, `root-config` and a
+matching C++17 compiler.
+
+## Raw input manifest
+
+Set `RAW` to the input directory and `INPUTS` to a JSON file like this one.
+Use paths relative to `RAW`, full successful event counts and 64 lowercase
+hexadecimal SHA-256 digits per file. Set `INPUT_SHA` to the independently
+recorded digest of the exact JSON bytes.
 
 ```json
 {
-  "tunes": ["tune A", "tune B"],
+  "tunes": ["run-a", "run-b"],
   "files": [
-    {"tune":"tune A","path":"a/part.root","sha256":"<digest>","events":1000},
-    {"tune":"tune B","path":"b/part.root","sha256":"<digest>","events":1000}
+    {"tune":"run-a","path":"a/part.root","sha256":"<digest>","events":1000},
+    {"tune":"run-b","path":"b/part.root","sha256":"<digest>","events":1000}
   ]
 }
 ```
 
+Choose a fresh `ANALYZED` directory outside the raw directory and checkout.
+This example selects the first 100 successful events per tune.
+
 ```sh
-./hadronization intake --raw /data/raw --manifest /data/inputs.json \
-  --manifest-sha "$raw_manifest_sha" --output /results/analyzed --events-per-tune 100
+./hadronization intake --raw "$RAW" --manifest "$INPUTS" \
+  --manifest-sha "$INPUT_SHA" --events-per-tune 100 --output "$ANALYZED"
 ```
 
-With no event limit, every tune must have the same positive total. With a
-limit, each tune contributes its first requested number of successful events in
-manifest order, including a prefix of the last needed file. Intake checks the
-digest of every consumed file and cross-checks its v7 job metadata against its
-declared tune, full successful event count, completion flag and physical tree
-entry count. Selected entries retain their canonical contiguous raw event IDs.
-Duplicate input digests, overlapping selected ID ranges and multiple selected
-attempts for one campaign/tune/logical source fail the run.
+Without a limit, each tune must have the same positive total. A limit takes
+events in manifest order and may split the last file. Intake verifies each
+consumed file's digest, completion, tune, full successful count and tree size.
+It checks canonical event IDs and rejects repeated digests, overlapping IDs
+and repeated attempts for a selected logical source.
 
-By default the scan block cycles from 1 to 10 by tune-local selected event
-ordinal. For fixed source assignments, include an integer `block` in 1..10 on
-**every** file record. These assignments also apply when selecting prefixes.
-The historical replay uses fixed assignments supplied by its inventory.
-The scanner's ordinal schema supports up to one billion events per tune.
-Larger samples use fixed assignments.
+Raw-v7 IDs encode campaign, tune slot, logical source, attempt and successful
+event index. Each file holds at most 2²⁰ events. Each campaign has slots 0–3.
+The default slot is the tune's zero-based list index. Set `"tune_ordinal": 2`
+on a file from slot 2 if the list order differs. Preserve original IDs and
+consistent campaign and slot mappings. The analyzed tune index follows the list.
 
-The new output directory contains one ROOT shard per consumed raw file and
-`manifest.json`. The CLI prints the analyzed manifest path and SHA-256 for
-the scan's `--manifest` and `--manifest-sha`. The JSON records the raw manifest
-pin, selected count and parent digest of each shard. Tune IDs index the input
-tune list. Source ID 0 is local to each single-source shard.
+By default, blocks cycle from 1 to 10 by tune-local event ordinal, up to one
+billion events per tune. For fixed assignments, supply an integer `block`
+from 1 to 10 on every file. Prefixes preserve fixed assignments. Use these
+assignments for larger totals.
 
-| Tree | Columns |
-|---|---|
-| events | event_id, weight, a15_eta1, a15_eta4 |
-| heavy | event_id, heavy_index, pdg, status, final, open, selected, charge3, pt, eta, phi |
-| sources | source_id, tune, events |
-| event_ranges | source_id, first_id, count |
-| source_blocks | source_id, assignment_id, block |
+## Charged activity
 
-The projection retains each raw heavy record with its stored kinematics and
-classification. The acceptance and diagnostic scans perform their own cuts.
-The historical lossless translator remains the entry point for the complete
-16-tree scientific shard.
+Intake always copies the η1 and η4 counters and checks
+0 ≤ `a15_eta1` ≤ `a15_eta4`. Add `--activity-eta all` or, for example,
+`--activity-eta=-5.125:-2.25` to prepare an additional counter. Pass the same
+window to [the scan](acceptance.md#reduce-saved-counts).
 
-The v7 event ID packs campaign ordinal, raw tune ordinal, logical source,
-attempt and local successful-event index. Intake reconstructs the expected ID
-from the source metadata and authenticated manifest for each selected entry.
-By default the raw tune ordinal is the tune's zero-based position in `tunes`.
-Set `"tune_ordinal": 2`, for example, on a file whose encoded raw tune slot is 2
-when selecting or reordering tunes. The raw format supports slots 0 through 3
-per campaign. The output tune index always follows the input tune list.
-Selected files must agree on campaign names and ordinals and on tune names
-and slots within each campaign.
+| Requested window | Raw requirement | Additional event branch |
+|---|---|---|
+| `1` or `4` | Standard η1 and η4 counters | None |
+| `all` | Complete `Int_t` branch `multiplicity_primary_charged_all_v1`, or complete audit coverage if absent | `a15_all` |
+| Other finite window | Complete activity vector or complete audit coverage | `a15_custom` |
 
-Intake checks the two charged-primary counts satisfy
-0 ≤ a15_eta1 ≤ a15_eta4. It validates selected-state membership from the PDG
-registry and open-flavour membership from decoded charm and beauty content.
+The [independent sample option](independent-samples.md#retain-charged-pseudorapidities)
+adds a signed `vector<double>` named `activityChargedEtaV1` alongside the
+all-η count. Intake checks vector length, finite values and exact reproduction
+of both stored windows. Each new interval counts vector entries between
+its inclusive endpoints. Reuse the original raw files for another definition.
+
+A stored all-η count must be at least the η4 count in every selected event.
+An invalid stored branch fails intake. An all-η total alone cannot determine
+a signed interval.
+
+Audit coverage requires `job_metadata.multiplicity_audit_events` to cover the
+selected prefix of **each** file. The tree must contain `multAuditParticleIndex`,
+`multAuditPdg`, `multAuditStatus`, `multAuditIsHeavy`, `multAuditPt` and
+`multAuditEta`. Intake checks aligned vectors, particle ordering, flags and
+kinematics, then requires exact reproduction of η1 and η4 for every selected
+event. The audit lists final charged particles. Count those without charm or
+beauty, with pT > 0.15 GeV/c and η inside the closed window. The accepted
+300M sample lacks this audit coverage and the all-η counter.
+
+## Output
+
+The CLI prints the path and SHA-256 of `manifest.json`. Each consumed file
+produces one [analyzed shard](acceptance.md#analyzed-root-trees) with local
+source ID 0, all heavy rows and their stored kinematics. The manifest records
+the raw manifest pin, parent and shard hashes, selected counts and block rule.
+For extra activity it also records `activity_eta` and each file's
+`activity_source`. Custom bounds travel with the shard. Use the separate
+[lossless campaign workflow](workflow.md) for the complete 16-tree analysis.
