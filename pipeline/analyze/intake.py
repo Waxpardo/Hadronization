@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from pipeline.dataset import unique_mapping
+from pipeline.epjc.selection import activity_window
 from pipeline.epjc.workflow import ROOT, digest
 
 
@@ -56,6 +57,14 @@ def plan(document, raw, requested):
 
 
 def convert(args):
+    activity = getattr(args, 'activity_eta', 4)
+    extra = []
+    if activity == 'all':
+        extra = ['all']
+    elif isinstance(activity, tuple) and len(activity) == 2:
+        extra = list(map(str, activity))
+    elif activity not in (1, 4):
+        raise ValueError('Invalid charged activity window')
     data = args.manifest.read_bytes()
     if hashlib.sha256(data).hexdigest() != args.manifest_sha:
         raise ValueError('Raw manifest digest differs')
@@ -87,13 +96,16 @@ def convert(args):
             name = f'shard-{len(files):06}.root'
             result = subprocess.check_output([
                 str(binary), str(path), str(stage/name), tune, str(record['events']), str(count),
-                str(tune_index), str(0 if fixed else start+1), str(record.get('block', 0)), str(ordinal)
+                str(tune_index), str(0 if fixed else start+1), str(record.get('block', 0)), str(ordinal),
+                *extra
             ], text=True)
             after = path.stat()
             if (before.st_dev, before.st_ino, before.st_ctime_ns) != (
                     after.st_dev, after.st_ino, after.st_ctime_ns):
                 raise ValueError('Raw source changed during intake')
-            first, logical, campaign = result.rstrip('\n').split('\n')
+            values = result.rstrip('\n').split('\n')
+            source = values.pop() if extra else None
+            first, logical, campaign = values
             campaign_ordinal = int(first) >> 48
             if (campaigns.setdefault(campaign_ordinal, campaign) != campaign
                     or campaign_ordinals.setdefault(campaign, campaign_ordinal) != campaign_ordinal):
@@ -108,9 +120,13 @@ def convert(args):
             first_ids.add(first)
             files.append(dict(path=name, sha256=digest(stage/name), raw_sha256=record['sha256'],
                               selected_events=count))
+            if extra:
+                files[-1]['activity_source'] = source
         manifest = dict(tunes=tunes, expected_events_per_tune=target, files=files,
                         block_rule='fixed' if fixed else 'event_ordinal',
                         raw_manifest_sha256=args.manifest_sha)
+        if extra:
+            manifest['activity_eta'] = ':'.join(extra)
         (stage/'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         pin = digest(stage/'manifest.json')
         stage.rename(output)
@@ -124,6 +140,8 @@ def main(argv=None):
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--manifest-sha', required=True)
     parser.add_argument('--events-per-tune', type=int)
+    parser.add_argument('--activity-eta', type=activity_window, default=4, metavar='MAX|LOW:HIGH|all',
+                        help='charged activity window, requires stored counts or complete audit rows')
     try:
         convert(parser.parse_args(argv))
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:

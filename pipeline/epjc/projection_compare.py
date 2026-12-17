@@ -117,9 +117,10 @@ def _index(data, size, windows):
             raise ValueError('inconsistent '+table+' domain')
         by_table[table] = indexed
     hist = by_table['multiplicity']
-    if {k[0] for k in hist} != {'a15_eta1','a15_eta4'}:
+    expected_activity = {'a15_'+k for k in windows.marginals}
+    if {k[0] for k in hist} != expected_activity:
         raise ValueError('inconsistent activity domain')
-    for activity in ('a15_eta1','a15_eta4'):
+    for activity in expected_activity:
         bins = sorted(i for a,i in hist if a == activity)
         if (any(type(i) is not int for i in bins) or bins[-1] >= 4096
                 or bins != list(range(bins[-1]+1))):
@@ -151,7 +152,7 @@ def export(document, reference, path):
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         staged = Path(directory)/'comparison.csv'
         with staged.open('w', newline='', encoding='utf8') as stream:
-            extra = dict(acceptance=windows.name(), activity_estimator=windows.field,
+            extra = dict(acceptance=windows.name(), activity_estimator=windows.estimator,
                          projection_counts_sha256=document.get('projections_sha256'))
             writer = csv.DictWriter(stream, fieldnames=[*FIELDS, *extra, 'nch_min', 'nch_max',
                                                        'reference_nch_min', 'reference_nch_max'])

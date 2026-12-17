@@ -2,6 +2,7 @@
 #include "../generate/physics.hpp"
 #include "TFile.h"
 #include "TLeaf.h"
+#include "TParameter.h"
 #include "TTree.h"
 
 #include <algorithm>
@@ -116,8 +117,36 @@ struct Window {
 
 struct Selection {
   Window trigger, associate;
-  bool central = false;
-  int activity(int eta1, int eta4) const { return central ? eta1 : eta4; }
+  enum class Activity { central, wide, inclusive, custom } activity = Activity::wide;
+  Window charged;
+  void set_activity(const std::string& text) {
+    if (text == "1") activity = Activity::central;
+    else if (text == "4") activity = Activity::wide;
+    else if (text == "all") activity = Activity::inclusive;
+    else {
+      const auto sep = text.find(':');
+      if (sep == std::string::npos) throw std::runtime_error("invalid activity window");
+      charged = {std::stod(text.substr(0, sep)), std::stod(text.substr(sep+1))};
+      if (!std::isfinite(charged.lo) || !std::isfinite(charged.hi) || charged.lo >= charged.hi)
+        throw std::runtime_error("invalid activity window");
+      activity = Activity::custom;
+    }
+  }
+
+  int count(int central, int wide, int extra) const {
+    if (central < 0 || central > wide || extra < 0 ||
+        (activity == Activity::inclusive && extra < wide))
+      throw std::runtime_error("invalid charged multiplicities");
+    if (activity == Activity::custom) {
+      for (const auto& [limit, n] : {std::pair{1., central}, std::pair{4., wide}}) {
+        if ((charged.lo >= -limit && charged.hi <= limit && extra > n) ||
+            (charged.lo <= -limit && charged.hi >= limit && extra < n))
+          throw std::runtime_error("inconsistent nested charged multiplicities");
+      }
+    }
+    if (activity == Activity::central) return central;
+    return activity == Activity::wide ? wide : extra;
+  }
 };
 
 void count_event(Counts& counts, UInt_t tune, UInt_t block, int nch,
@@ -141,9 +170,10 @@ void count_event(Counts& counts, UInt_t tune, UInt_t block, int nch,
 
 // A compact, integer, block-resolved sidecar. Angular and spectral cells
 // are integrated over activity. Only the two P8 ratios need activity here.
-enum class Kind { eta1, eta4, pt, eta, phi, trigger, os, ss, ratio_pair, fine_pair };
+using Activity = Selection::Activity;
+enum class Kind { eta1, eta4, inclusive, custom, pt, eta, phi, trigger, os, ss, ratio_pair, fine_pair };
 constexpr const char* kind_names[] = {
-    "eta1", "eta4", "pt", "eta", "phi", "trigger", "os", "ss", "ratio_pair", "fine_pair"};
+    "eta1", "eta4", "all", "custom", "pt", "eta", "phi", "trigger", "os", "ss", "ratio_pair", "fine_pair"};
 using ProjectionKey = std::tuple<UInt_t, UInt_t, Kind, int, int, int>;
 using Projections = std::map<ProjectionKey, Id>;
 
@@ -167,15 +197,17 @@ int pt_bin(double pt) {
                              std::upper_bound(std::begin(upper), std::end(upper), pt));
 }
 
-void project_event(Projections& out, UInt_t tune, UInt_t block, int eta1, int eta4,
+void project_event(Projections& out, UInt_t tune, UInt_t block, int eta1, int eta4, int activity,
                    const std::vector<Particle>& particles, const Selection& cuts) {
-  if (eta1 < 0 || eta1 > eta4 || eta4 >= 4096)
+  if (eta1 < 0 || eta1 > eta4 || eta4 >= 4096 || activity >= 4096)
     throw std::runtime_error("activity outside paper axis");
   auto add = [&](Kind kind, int trigger, int associate, int bin) {
     increment(out[{tune, block, kind, trigger, associate, bin}]);
   };
   add(Kind::eta1, 0, 0, eta1);
   add(Kind::eta4, 0, 0, eta4);
+  if (cuts.activity == Activity::inclusive) add(Kind::inclusive, 0, 0, activity);
+  if (cuts.activity == Activity::custom) add(Kind::custom, 0, 0, activity);
   for (const auto& t : particles) {
     if (!cuts.trigger.contains(t.eta)) continue;
     const int id = std::abs(t.pdg);
@@ -213,7 +245,7 @@ void project_event(Projections& out, UInt_t tune, UInt_t block, int eta1, int et
       const bool paper_baryon = state && state->kind == "baryon" &&
                                 species != 4332 && species != 5332;
       if (os_id == ref || paper_baryon)
-        add(Kind::ratio_pair, t.pdg, a.pdg, cuts.activity(eta1, eta4));
+        add(Kind::ratio_pair, t.pdg, a.pdg, activity);
     }
   }
 }
@@ -290,13 +322,21 @@ void scan(const std::string& path, Counts& counts, Coverage& coverage,
 
   Id event_id, heavy_event;
   Double_t weight;
-  Int_t nch, eta1 = 0;
+  Int_t nch, eta1 = 0, extra = 0;
   Particle particle;
   Rows events(file, "events");
   events.bind("event_id", event_id);
   events.bind("weight", weight);
   events.bind("a15_eta4", nch);
-  if (projection || cuts.central) events.bind("a15_eta1", eta1);
+  if (projection || cuts.activity != Activity::wide) events.bind("a15_eta1", eta1);
+  if (cuts.activity == Activity::inclusive) events.bind("a15_all", extra);
+  if (cuts.activity == Activity::custom) {
+    auto* low = file.Get<TParameter<double>>("a15_custom_eta_low");
+    auto* high = file.Get<TParameter<double>>("a15_custom_eta_high");
+    if (!low || !high || low->GetVal() != cuts.charged.lo || high->GetVal() != cuts.charged.hi)
+      throw std::runtime_error("charged activity window missing or mismatched");
+    events.bind("a15_custom", extra);
+  }
   Rows heavy(file, "heavy");
   heavy.bind("event_id", heavy_event);
   heavy.bind("heavy_index", particle.index);
@@ -321,8 +361,7 @@ void scan(const std::string& path, Counts& counts, Coverage& coverage,
       if (!events.next() || event_id != range.first + offset)
         throw std::runtime_error("events do not match event ranges");
       if (weight != 1.0) throw std::runtime_error("expected unit weights");
-      if (nch < 0 || eta1 < 0 || eta1 > nch)
-        throw std::runtime_error("invalid charged multiplicities");
+      const int activity = cuts.count(eta1, nch, extra);
       if (have_heavy && heavy_event < event_id)
         throw std::runtime_error("heavy row has no matching ordered event");
 
@@ -340,8 +379,8 @@ void scan(const std::string& path, Counts& counts, Coverage& coverage,
       increment(source.seen);
       const UInt_t event_block = source.assignment ? 1 + (source.assignment - 1 + offset) % 10
                                                     : source.block;
-      if (projection) project_event(*projection, source.tune, event_block, eta1, nch, particles, cuts);
-      count_event(counts, source.tune, event_block, cuts.activity(eta1, nch), particles, cuts);
+      if (projection) project_event(*projection, source.tune, event_block, eta1, nch, activity, particles, cuts);
+      count_event(counts, source.tune, event_block, activity, particles, cuts);
     }
   }
   if (events.next() || have_heavy) throw std::runtime_error("trailing exact rows");
@@ -384,9 +423,8 @@ int main(int argc, char** argv) {
       const auto v = argv + first_input + 1;
       cuts.trigger = {std::stod(v[0]), std::stod(v[1])};
       cuts.associate = {std::stod(v[2]), std::stod(v[3])};
-      cuts.central = std::string(v[4]) == "1";
-      if (!(cuts.trigger.lo < cuts.trigger.hi && cuts.associate.lo < cuts.associate.hi)
-          || (!cuts.central && std::string(v[4]) != "4"))
+      cuts.set_activity(v[4]);
+      if (!(cuts.trigger.lo < cuts.trigger.hi && cuts.associate.lo < cuts.associate.hi))
         throw std::runtime_error("invalid eta windows");
       metadata = "#windows";
       for (int i=0; i<5; ++i) metadata += std::string("\t") + v[i];

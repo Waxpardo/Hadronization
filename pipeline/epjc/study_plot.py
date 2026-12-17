@@ -70,6 +70,14 @@ def literal(name):
     return name if 'text.parse_math' in rcParams else name.replace('$', r'\$')
 
 
+def activity_region(activity):
+    if activity == 'all':
+        return 'all η'
+    if isinstance(activity, tuple):
+        return f'{activity[0]:g} ≤ η ≤ {activity[1]:g}'
+    return f'|η| ≤ {activity}'
+
+
 def class_ticks(ax, edges, fixed, activity):
     labels = ['All']
     for i in range(1, len(CLASSES)):
@@ -80,8 +88,8 @@ def class_ticks(ax, edges, fixed, activity):
         labels.append(interval if fixed else f'{CLASSES[i]}%\n{interval}')
     ax.set_xticks(range(len(labels)))
     ax.set_xticklabels(labels, rotation=40, ha='right')
-    ax.set_xlabel(f'Fixed charged-primary count, |η| ≤ {activity}' if fixed else
-                  f'Tune-local nominal percentile / charged-primary count, |η| ≤ {activity}')
+    ax.set_xlabel(f'Fixed charged-primary count, {activity_region(activity)}' if fixed else
+                  f'Tune-local nominal percentile / charged-primary count, {activity_region(activity)}')
 
 
 def pages(pdf, tune, size, heading, detail, panels, plot):
@@ -122,8 +130,8 @@ def projection_pages(pdf, document, tune):
     data = document['tunes'][tune]
     panels, tails = {}, {}
     for row in data['multiplicity']:
-        eta = {'a15_eta1': 1, 'a15_eta4': 4}[row['activity']]
-        key = (f'Charged primaries, |η| ≤ {eta}', 'Charged-primary count', 'Probability per event')
+        eta = {'a15_eta1': 1, 'a15_eta4': 4}.get(row['activity'], selection(document).activity)
+        key = (f'Charged primaries, {activity_region(eta)}', 'Charged-primary count', 'Probability per event')
         panels.setdefault(key, []).append((row['bin'], row))
     for row in data['spectra']:
         if row['axis'] == 'eta':
@@ -183,7 +191,7 @@ def compare_pages(pdf, document, names):
         fig.text(.06,.94, 'Tune comparison', fontsize=20, weight='bold')
         fig.text(.06,.895, describe(document) + '   ·   ' +
                  ('Common charged counts' if cuts is not None else 'Tune-local activity percentiles')
-                 + f', |η| ≤ {selection(document).activity}')
+                 + f', {activity_region(selection(document).activity)}')
         for index, (trigger, baryon) in enumerate(((421,4122),(521,5122))):
             for ratio in (False, True):
                 ax = fig.add_subplot(2,2,1+index+2*ratio)

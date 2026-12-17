@@ -1,11 +1,14 @@
 // Stream the raw-v7 projection used by the acceptance scan.
 #include "../generate/physics.hpp"
 #include <TFile.h>
+#include <TLeaf.h>
+#include <TParameter.h>
 #include <TTree.h>
 #include <TTreeReader.h>
 #include <TTreeReaderValue.h>
 #include <iostream>
 #include <limits>
+#include <optional>
 
 namespace {
 void require(bool ok, const char* message) {
@@ -19,7 +22,53 @@ template<class T> const T& read(TTreeReaderValue<T>& value) {
   return *pointer;
 }
 
-void convert(char** arg) {
+// The v7 producer records every final charged particle in the audited prefix.
+// Empty vectors outside that prefix carry no information about activity.
+struct MultiplicityAudit {
+  TTreeReaderValue<std::vector<int>> index, pdg, status, heavy;
+  TTreeReaderValue<std::vector<double>> pt, eta;
+
+  explicit MultiplicityAudit(TTreeReader& r)
+      : index(r, "multAuditParticleIndex"), pdg(r, "multAuditPdg"),
+        status(r, "multAuditStatus"), heavy(r, "multAuditIsHeavy"),
+        pt(r, "multAuditPt"), eta(r, "multAuditEta") {}
+
+  Int_t count(double low, double high, Int_t central, Int_t wide) {
+    const auto& ids = read(index);
+    const auto& codes = read(pdg);
+    const auto& states = read(status);
+    const auto& flags = read(heavy);
+    const auto& pts = read(pt);
+    const auto& etas = read(eta);
+    const auto n = ids.size();
+    require(n <= std::numeric_limits<Int_t>::max() && codes.size() == n && states.size() == n &&
+            flags.size() == n && pts.size() == n && etas.size() == n,
+            "multiplicity audit vector lengths differ");
+    Int_t eta1 = 0, eta4 = 0, selected = 0;
+    for (size_t j = 0; j < n; ++j) {
+      require(ids[j] >= 0 && (!j || ids[j] > ids[j-1]) && codes[j] &&
+              codes[j] != std::numeric_limits<int>::min() && states[j] > 0 &&
+              (flags[j] == 0 || flags[j] == 1) && std::isfinite(pts[j]) &&
+              pts[j] >= 0 && std::isfinite(etas[j]), "invalid multiplicity audit particle");
+      if (!Hadronization::CountsNchPrimaryChargedV1(true, true, flags[j], pts[j], etas[j],
+                                                    std::numeric_limits<double>::infinity()))
+        continue;
+      eta1 += std::abs(etas[j]) <= Hadronization::kMultiplicityEtaCentral;
+      eta4 += std::abs(etas[j]) <= Hadronization::kMultiplicityEtaWide;
+      selected += low <= etas[j] && etas[j] <= high;
+    }
+    require(eta1 == central && eta4 == wide, "multiplicity audit disagrees with stored eta1 or eta4");
+    return selected;
+  }
+};
+
+void convert(int argc, char** arg) {
+  const bool all = argc == 11;
+  const bool custom = argc == 12;
+  const double low = custom ? std::stod(arg[10]) : -std::numeric_limits<double>::infinity();
+  const double high = custom ? std::stod(arg[11]) : std::numeric_limits<double>::infinity();
+  require(!custom || (std::isfinite(low) && std::isfinite(high) && low < high),
+          "invalid charged activity eta bounds");
   TFile raw(arg[1], "READ");
   TTree *meta{}, *tree{};
   raw.GetObject("job_metadata", meta);
@@ -30,6 +79,15 @@ void convert(char** arg) {
   TTreeReaderValue<Int_t> complete(m,"complete"), logical(m,"logical_id"), attempt(m,"attempt");
   TTreeReaderValue<Int_t> campaignOrdinal(m,"campaign_ordinal");
   TTreeReaderValue<ULong64_t> total(m,"successful_events"), entries(m,"tree_entries");
+  constexpr const char* allName = "multiplicity_primary_charged_all_v1";
+  auto* stored = all ? tree->GetBranch(allName) : nullptr;
+  std::optional<TTreeReaderValue<ULong64_t>> audited;
+  if (custom || (all && !stored)) {
+    auto* branch = meta->GetBranch("multiplicity_audit_events");
+    require(branch && branch->GetEntries() == 1,
+            "requested charged activity requires multiplicity_audit_events metadata");
+    audited.emplace(m, "multiplicity_audit_events");
+  }
   ULong64_t count = std::stoull(arg[5]);
   const auto expected = std::stoull(arg[4]);
   require(m.Next() && read(schema) == Hadronization::kRawSchema && read(tune) == arg[3]
@@ -43,6 +101,27 @@ void convert(char** arg) {
     require(branch && branch->GetEntries() == tree->GetEntries(), "incomplete raw branch");
   }
   TTreeReader r(tree);
+  std::optional<TTreeReaderValue<Int_t>> storedAll;
+  std::optional<MultiplicityAudit> audit;
+  if (stored) {
+    const auto* leaf = stored->GetLeaf(allName);
+    require(stored->GetEntries() == tree->GetEntries() && leaf &&
+            !leaf->GetLeafCount() && leaf->GetLenStatic() == 1 &&
+            std::string(leaf->GetTypeName()) == "Int_t",
+            "incomplete or incompatible multiplicity_primary_charged_all_v1");
+    storedAll.emplace(r, allName);
+  } else if (audited) {
+    const auto available = read(*audited);
+    require(available >= count && available <= expected,
+            "multiplicity audit does not cover the selected event prefix");
+    for (const char* name : {"multAuditParticleIndex", "multAuditPdg", "multAuditStatus",
+                             "multAuditIsHeavy", "multAuditPt", "multAuditEta"}) {
+      auto* branch = tree->GetBranch(name);
+      require(branch && branch->GetEntries() == tree->GetEntries(),
+              "missing or incomplete multiplicity audit branch");
+    }
+    audit.emplace(r);
+  }
   TTreeReaderValue<ULong64_t> id(r,"event_id");
   TTreeReaderValue<Double_t> weight(r,"event_weight");
   TTreeReaderValue<Int_t> nch(r,Hadronization::kRawMultiplicityEta40Branch.data()),
@@ -61,9 +140,17 @@ void convert(char** arg) {
   UInt_t sid=0, tuneIndex=std::stoul(arg[6]), assignment=std::stoul(arg[7]), block=std::stoul(arg[8]);
   Double_t w{}, hEta{}, hPhi{}, hPt{};
   Int_t mult{}, centralMult{}, hIndex{}, hPdg{}, hStatus{}, hCharge{};
+  Int_t activity{};
   UChar_t hFinal{}, hOpen{}, hSelected{};
   events.Branch("event_id",&eventId); events.Branch("weight",&w); events.Branch("a15_eta4",&mult);
   events.Branch("a15_eta1",&centralMult); heavy.Branch("pt",&hPt); heavy.Branch("selected",&hSelected);
+  if (all) events.Branch("a15_all", &activity);
+  if (custom) {
+    events.Branch("a15_custom", &activity);
+    require(TParameter<double>("a15_custom_eta_low", low).Write() > 0 &&
+            TParameter<double>("a15_custom_eta_high", high).Write() > 0,
+            "cannot write charged activity eta bounds");
+  }
   heavy.Branch("event_id",&eventId); heavy.Branch("heavy_index",&hIndex); heavy.Branch("pdg",&hPdg);
   heavy.Branch("status",&hStatus); heavy.Branch("charge3",&hCharge); heavy.Branch("eta",&hEta);
   heavy.Branch("phi",&hPhi); heavy.Branch("final",&hFinal); heavy.Branch("open",&hOpen);
@@ -76,6 +163,12 @@ void convert(char** arg) {
     require(eventId==first+i,"noncanonical raw event ID");
     w=read(weight); mult=read(nch); centralMult=read(central);
     require(w==1 && centralMult>=0 && centralMult<=mult,"invalid event weight or multiplicity");
+    if (storedAll) {
+      activity = read(*storedAll);
+      require(activity >= mult, "stored all-eta multiplicity is below eta4");
+    } else if (audit) {
+      activity = audit->count(low, high, centralMult, mult);
+    }
     require(events.Fill()>=0,"cannot write event");
     const auto& sel=read(selected); const auto& pts=read(pt);
     const auto& isMeson=read(meson); const auto& isBaryon=read(baryon);
@@ -105,12 +198,14 @@ void convert(char** arg) {
   require(sources.Fill()>=0 && blocks.Fill()>=0 && ranges.Fill()>=0 && out.Write()>0
           && !out.TestBit(TFile::kWriteError),"cannot write shard");
   std::cout << first << '\n' << read(logical) << '\n' << read(campaign) << '\n';
+  if (all || custom) std::cout << (stored ? allName : "multAudit") << '\n';
 }
 }
 int main(int argc,char** argv) {
   try {
-    require(argc==10,"invalid converter arguments");
-    convert(argv);
+    require(argc == 10 || (argc == 11 && std::string(argv[10]) == "all") || argc == 12,
+            "invalid converter arguments");
+    convert(argc, argv);
     return 0;
   } catch (const std::exception& ex) {
     std::cerr << ex.what() << '\n';

@@ -20,7 +20,7 @@ except ImportError:
     ROOT = None
 
 
-def fixture(path):
+def fixture(path, extra_activity=False):
     def tree(name, schema, rows):
         t = ROOT.TTree(name, name)
         buffers = [array(code, [0]) for _, code, _ in schema]
@@ -43,8 +43,14 @@ def fixture(path):
              [(i,1,0) for i in tunes])
         tree('event_ranges', [('first_id','Q','l'), ('count','Q','l'), sid],
              [(100*i,20,i) for i in tunes])
-        tree('events', [event, ('weight','d','D'), ('a15_eta4','i','I'), ('a15_eta1','i','I')],
-             [(100*i+j,1,5 if j<10 else 1,0) for i in tunes for j in range(20)])
+        fields = [event, ('weight','d','D'), ('a15_eta4','i','I'), ('a15_eta1','i','I')]
+        events = [(100*i+j,1,5 if j<10 else 1,0) for i in tunes for j in range(20)]
+        if extra_activity:
+            fields += [('a15_all','i','I'), ('a15_custom','i','I')]
+            events = [(*e, 7, 2) if e[2]==5 else (*e, 9, 0) for e in events]
+            ROOT.TParameter('double')('a15_custom_eta_low', -3.).Write()
+            ROOT.TParameter('double')('a15_custom_eta_high', 1.2).Write()
+        tree('events', fields, events)
         particles = [(421,91,4,0,-math.pi/2), (-421,81,-4,7000,0),
                      (-4122,89,0,7001,0), (-421,90,0,0,0),
                      (-4122,81,4.1,0,0), (-413,81,0,0,0),

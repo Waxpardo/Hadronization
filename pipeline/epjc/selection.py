@@ -1,7 +1,7 @@
 """Closed heavy-hadron eta intervals and stored charged-activity estimators."""
 from dataclasses import dataclass
 import math
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 
 Window = Optional[Tuple[float, float]]
 PAPER = (-4., 4.)
@@ -27,19 +27,29 @@ def label(bounds):
     return ':'.join(str(x) for x in bounds)
 
 
+def activity_window(text):
+    """Canonicalize the two stored estimators, full eta and audit intervals."""
+    bounds = window(text)
+    if bounds is None:
+        return 'all'
+    if bounds in ((-1., 1.), PAPER):
+        return int(bounds[1])
+    return bounds
+
+
 def options(parser):
     for name in ('trigger','associate'):
         parser.add_argument('--'+name+'-eta', default=PAPER, type=window, metavar='MAX|LOW:HIGH|all',
                             help='closed '+name+' η interval, default |η| ≤ 4')
-    parser.add_argument('--activity-eta', type=int, choices=(1,4), default=4,
-                        help='stored charged multiplicity |η| bound, default 4')
+    parser.add_argument('--activity-eta', type=activity_window, default=4, metavar='MAX|LOW:HIGH|all',
+                        help='charged multiplicity window, 1 and 4 stored, others need full coverage')
 
 
 @dataclass(frozen=True)
 class Selection:
     trigger: Window = PAPER
     associate: Window = PAPER
-    activity: int = 4
+    activity: Union[int, str, Tuple[float,float]] = 4
 
     @classmethod
     def from_args(cls, args):
@@ -47,7 +57,25 @@ class Selection:
 
     @property
     def field(self):
+        if self.activity == 'all':
+            return 'a15_all'
+        if isinstance(self.activity, tuple):
+            return 'a15_custom'
         return 'a15_eta'+str(self.activity)
+
+    @property
+    def activity_label(self):
+        return label(self.activity) if isinstance(self.activity, tuple) else str(self.activity)
+
+    @property
+    def marginals(self):
+        return tuple(dict.fromkeys(('eta1', 'eta4', self.field[4:])))
+
+    @property
+    def estimator(self):
+        if self.field == 'a15_custom':
+            return f'{self.field}[{self.activity_label}]'
+        return self.field
 
     @property
     def eta_flow(self):
@@ -64,39 +92,39 @@ class Selection:
 
     def cli(self):
         return ['--trigger-eta='+label(self.trigger), '--associate-eta='+label(self.associate),
-                '--activity-eta', str(self.activity)]
+                '--activity-eta='+self.activity_label]
 
     def scanner(self):
         if self == Selection():
             return []
         bounds = [str(x) for pair in (self.trigger, self.associate)
                   for x in (pair or (-math.inf, math.inf))]
-        return ['--windows', *bounds, str(self.activity)]
+        return ['--windows', *bounds, self.activity_label]
 
     def metadata(self):
         return dict(trigger_eta=label(self.trigger), associate_eta=label(self.associate),
-                    activity_eta=self.activity)
+                    activity_eta=self.activity if type(self.activity) is int else self.activity_label)
 
 
 def selection(data):
     if 'selection' not in data:
         return Selection()
     s = data['selection']
-    if type(s['activity_eta']) is not int or s['activity_eta'] not in (1,4):
+    if type(s['activity_eta']) not in (int, str):
         raise ValueError('unsupported activity selection')
-    return Selection(window(s['trigger_eta']), window(s['associate_eta']), s['activity_eta'])
+    return Selection(window(s['trigger_eta']), window(s['associate_eta']), activity_window(str(s['activity_eta'])))
 
 
 def read_header(reader, header):
     row = next(reader, None)
     if row == header:
         return Selection()
-    if not row or len(row)!=6 or row[0]!='#windows' or row[-1] not in ('1','4') or next(reader,None)!=header:
+    if not row or len(row)!=6 or row[0]!='#windows' or next(reader,None)!=header:
         raise ValueError('invalid scan metadata or header')
 
     def decode(pair):
         return None if pair == ['-inf','inf'] else window(':'.join(pair))
-    return Selection(decode(row[1:3]), decode(row[3:5]), int(row[5]))
+    return Selection(decode(row[1:3]), decode(row[3:5]), activity_window(row[5]))
 
 
 # Fixed species and axes implemented in acceptance.cpp. A new tune requires

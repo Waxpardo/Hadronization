@@ -143,6 +143,9 @@ def run(args):
     if args.published:
         if args.manifest or args.sha256:
             raise ValueError('--published uses the accepted ledger or inventory')
+        if windows.activity not in (1, 4):
+            raise ValueError('accepted sample stores only |eta| <= 1 and 4 charged counts. '
+                             'Other activity windows require complete per-event charged inputs')
         definition = published_manifest() if args.raw else published_analyzed()
     else:
         if not args.manifest or not args.sha256:
@@ -170,7 +173,7 @@ def run(args):
             analyzed = work / 'analyzed'
             extra = ['--events-per-tune', args.events_per_tune] if args.events_per_tune else []
             stage('intake', '--raw', source, '--manifest', manifest, '--manifest-sha',
-                  initial_pin, '--output', analyzed, *extra)
+                  initial_pin, '--output', analyzed, '--activity-eta='+windows.activity_label, *extra)
             source, manifest = analyzed, analyzed / 'manifest.json'
             shutil.copyfile(manifest,product/'analyzed.json')
             print('Analyzed bytes', sum(p.stat().st_size for p in source.iterdir()), flush=True)

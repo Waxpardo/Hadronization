@@ -40,7 +40,7 @@ ZERO = (0,) * K
 
 
 def admissible(kind, trigger, associate, bin_id, windows=Selection()):
-    if kind in ('eta1', 'eta4'):
+    if kind in windows.marginals:
         return trigger == associate == 0 and 0 <= bin_id < 4096
     if kind in ('pt', 'eta', 'phi'):
         return (trigger == 0 and associate in SPECTRA and
@@ -110,10 +110,10 @@ def reduce_tune(cells, cuts=None, windows=Selection()):
         return tuple(map(sum, zip(*vectors))) if vectors else ZERO
 
     exposure = total('eta4')
-    if not sum(exposure) or total('eta1') != exposure:
+    if not sum(exposure) or any(total(k) != exposure for k in windows.marginals):
         raise ValueError('activity marginals disagree or exposure missing')
     events = {(b, i): v[b-1] for (k, _, _, i), v in cells.items()
-              if k == 'eta'+str(windows.activity) for b in BLOCKS if v[b-1]}
+              if k == windows.field[4:] for b in BLOCKS if v[b-1]}
     for (kind, t, _, i), values in cells.items():
         for b, n in zip(BLOCKS, values):
             if n and (not exposure[b-1] or
@@ -123,7 +123,7 @@ def reduce_tune(cells, cuts=None, windows=Selection()):
     reasons = ['UNEQUAL_OR_EMPTY_BLOCKS'] if len(set(exposure)) != 1 else []
     output = dict(block_events=exposure, multiplicity=[], spectra=[], correlations=[],
                   baryon_meson=[], summed_baryon_meson=[])
-    for kind in ('eta1', 'eta4'):
+    for kind in windows.marginals:
         # Integer bins above the last observation share the same exact zero count.
         last = max(i for k, _, _, i in cells if k == kind)
         for i in range(last+1):

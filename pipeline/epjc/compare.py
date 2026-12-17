@@ -191,7 +191,7 @@ def comparison_rows(balance, reference=None):
             row.update(tune=tune, percentile=CLASSES[cls] if not edges else '',
                        nch_min=limits[cls-1]+1 if 1 <= cls <= len(limits) else 0,
                        nch_max=limits[cls-2] if cls >= 2 else None,
-                       activity=balance['activity'],
+                       activity=selection(balance).estimator,
                        acceptance=balance['acceptance'], events_per_tune=size,
                        class_events=tunes[tune]['class_events'][cls])
             yield dict(row, kind='absolute', **estimate)
