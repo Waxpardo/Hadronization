@@ -80,9 +80,14 @@ void convert(int argc, char** arg) {
   TTreeReaderValue<Int_t> campaignOrdinal(m,"campaign_ordinal");
   TTreeReaderValue<ULong64_t> total(m,"successful_events"), entries(m,"tree_entries");
   constexpr const char* allName = "multiplicity_primary_charged_all_v1";
-  auto* stored = all ? tree->GetBranch(allName) : nullptr;
+  constexpr const char* etaName = "activityChargedEtaV1";
+  auto* packedEta = tree->GetBranch(etaName);
+  auto* stored = (all || packedEta) ? tree->GetBranch(allName) : nullptr;
+  if (packedEta)
+    require(stored && packedEta->GetEntries() == tree->GetEntries(),
+            "incomplete all-eta charged record");
   std::optional<TTreeReaderValue<ULong64_t>> audited;
-  if (custom || (all && !stored)) {
+  if (!packedEta && (custom || (all && !stored))) {
     auto* branch = meta->GetBranch("multiplicity_audit_events");
     require(branch && branch->GetEntries() == 1,
             "requested charged activity requires multiplicity_audit_events metadata");
@@ -103,6 +108,8 @@ void convert(int argc, char** arg) {
   TTreeReader r(tree);
   std::optional<TTreeReaderValue<Int_t>> storedAll;
   std::optional<MultiplicityAudit> audit;
+  std::optional<TTreeReaderValue<std::vector<double>>> charged;
+  if (packedEta) charged.emplace(r, etaName);
   if (stored) {
     const auto* leaf = stored->GetLeaf(allName);
     require(stored->GetEntries() == tree->GetEntries() && leaf &&
@@ -166,6 +173,19 @@ void convert(int argc, char** arg) {
     if (storedAll) {
       activity = read(*storedAll);
       require(activity >= mult, "stored all-eta multiplicity is below eta4");
+      if (charged) {
+        const auto& values = read(*charged);
+        require(values.size() == static_cast<size_t>(activity), "charged eta length differs");
+        Int_t n1 = 0, n4 = 0, selectedCount = 0;
+        for (double x : values) {
+          require(std::isfinite(x), "invalid charged eta");
+          n1 += std::abs(x) <= Hadronization::kMultiplicityEtaCentral;
+          n4 += std::abs(x) <= Hadronization::kMultiplicityEtaWide;
+          selectedCount += low <= x && x <= high;
+        }
+        require(n1 == centralMult && n4 == mult, "charged eta disagrees with finite counts");
+        if (custom) activity = selectedCount;
+      }
     } else if (audit) {
       activity = audit->count(low, high, centralMult, mult);
     }
@@ -198,7 +218,7 @@ void convert(int argc, char** arg) {
   require(sources.Fill()>=0 && blocks.Fill()>=0 && ranges.Fill()>=0 && out.Write()>0
           && !out.TestBit(TFile::kWriteError),"cannot write shard");
   std::cout << first << '\n' << read(logical) << '\n' << read(campaign) << '\n';
-  if (all || custom) std::cout << (stored ? allName : "multAudit") << '\n';
+  if (all || custom) std::cout << (charged ? etaName : stored ? allName : "multAudit") << '\n';
 }
 }
 int main(int argc,char** argv) {

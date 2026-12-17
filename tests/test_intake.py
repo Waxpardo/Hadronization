@@ -22,7 +22,7 @@ except ImportError:
 
 def fixture(path, tune, tune_id, *, campaign=1, encoded_campaign=None,
             central_mult=3, selected=1, is_open=1, index=6,
-            audit_events=None, audit=None, all_counts=None):
+            audit_events=None, audit=None, all_counts=None, charged=None):
     if encoded_campaign is None:
         encoded_campaign = campaign
     output = ROOT.TFile(str(path), 'CREATE')
@@ -59,6 +59,11 @@ def fixture(path, tune, tune_id, *, campaign=1, encoded_campaign=None,
         obj.push_back(val)
         keep.append(obj)
         tree.Branch('heavy' + name, obj)
+    if charged is not None:
+        activity = ROOT.std.vector('double')()
+        for x in charged:
+            activity.push_back(x)
+        tree.Branch('activityChargedEtaV1', activity)
     vectors = []
     for name, values in (audit or {}).items():
         obj = ROOT.std.vector('double' if name in ('Pt', 'Eta') else 'int')()
@@ -144,6 +149,21 @@ class IntakeTests(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn(message, proc.stderr)
 
+    def test_charged_eta_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            path = base/'charged.root'
+            fixture(path, 'a', 0, central_mult=1, charged=[-5., -4., 1., 4., 6.],
+                    all_counts=[5]*3)
+            for name, options, value in [('a15_eta4', [], 3), ('a15_all', ['all'], 5),
+                                         ('a15_custom', ['-5', '-4'], 2)]:
+                out = base/(name+'.root')
+                subprocess.run([self.binary, path, out, 'a', '3', '3', '0', '1', '0', '0',
+                                *options], capture_output=True, check=True)
+                with ROOT.TFile.Open(str(out)) as f:
+                    self.assertEqual([(e.a15_eta1, e.a15_eta4, getattr(e, name))
+                                      for e in f.Get('events')], [(1, 3, value)]*3)
+
     def test_optional_activity_sources_and_signed_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -195,6 +215,10 @@ class IntakeTests(unittest.TestCase):
             (dict(valid, central_mult=2), 'disagrees'),
             (dict(valid, audit=dict(audit, Eta=[1., -2.25, 4.01, -5.125, 9.5, -1.25, -4.])), 'disagrees'),
             (dict(valid, audit=dict(audit, Pt=audit['Pt'][:-1])), 'lengths differ'),
+            (dict(charged=[1, 2, 3]), 'incomplete all-eta'),
+            (dict(charged=[1, 2, 3], all_counts=[4]*3), 'charged eta length'),
+            (dict(charged=[1, 2, 3], all_counts=[3]*3), 'disagrees with finite counts'),
+            (dict(charged=[1, 2, float('nan')], all_counts=[3]*3), 'invalid charged eta'),
             (dict(all_counts=[6, 7]), 'incomplete or incompatible'),
             (dict(all_counts=[6., 7., 8.]), 'incomplete or incompatible'),
             (dict(valid, all_counts=[5, 2, 5]), 'below eta4'),

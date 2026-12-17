@@ -165,6 +165,32 @@ class GenerationPolicy(unittest.TestCase):
         (build_dir / "build.json").write_bytes(dataset.canonical(build))
         return producer, validator, build
 
+    def test_optional_activity_storage_is_pinned(self):
+        for invalid in (None, 1, "false"):
+            with self.assertRaises(ValueError):
+                dataset.checked_generation_policy(dict(self.policy, store_activity_eta=invalid))
+        policy = {"cpu_seconds": 19, "wall_seconds": 47, "store_activity_eta": True}
+        definition, pin = self.definition(policy, {"MONASH": 1})
+        producer, validator, build = self.make_build(False)
+        producer.write_text('#!/bin/sh\nset -eu\ntest "$HADRONIZATION_STORE_ACTIVITY_ETA" = 1\n'
+                            'printf "ROOT test data" > "$2"\n')
+        build["producer_sha256"] = dataset.sha(producer)
+        (self.sample / "generation-build/build.json").write_bytes(dataset.canonical(build))
+        with patch.object(independent, "frozen_inputs"), \
+                patch.object(independent, "generation_runtime", return_value={"environment": {}}), \
+                patch.object(independent, "generation_build", return_value=(producer, validator, build)):
+            independent.generate(self.sample, definition, pin)
+        attempt = independent.attempt_directory(self.sample, definition["sources"][0],
+                                               definition["tunes"][0])
+        cmd = dataset.read_json(attempt/"accepted.json")["commands"]["validator"]
+        self.assertEqual(cmd[-2:], ["--sample-contract", "independent-eta-v1"])
+        from pipeline.epjc.study import independent_manifest
+        manifest = independent_manifest(self.sample, pin)
+        self.assertEqual(manifest["tunes"], ["MONASH"])
+        self.assertEqual(manifest["files"][0]["events"], 1)
+        with self.assertRaises(ValueError):
+            independent_manifest(self.sample, "0"*64)
+
     def test_local_policy_guards_both_children(self):
         definition, pin = self.definition({"cpu_seconds": 19, "wall_seconds": 47}, {"MONASH": 1})
         build = self.make_build(False)

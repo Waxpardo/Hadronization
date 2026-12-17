@@ -1,4 +1,5 @@
-// Fail-closed validator for the frozen hf_primary_ground_raw_v7 interface.
+// Validate the frozen raw-v7 interface or the explicitly selected
+// independent-eta-v1 extension for independent samples.
 #include "physics.hpp"
 #include "sha256.hpp"
 #include "study_contract.hpp"
@@ -30,6 +31,9 @@
 #include <vector>
 
 namespace {
+
+constexpr const char* kActivityEta = "activityChargedEtaV1";
+constexpr const char* kActivityCount = "multiplicity_primary_charged_all_v1";
 
 struct StoredAncestor {
   int pdg = 0;
@@ -233,6 +237,7 @@ struct Authorization {
   unsigned long long events = 0;
   double pthatMin = -1.0;
   bool independentSample = false;
+  bool activityEta = false;
 };
 
 template <typename T>
@@ -356,8 +361,10 @@ Authorization Arguments(int argc, char** argv) {
   auth.pthatMin = std::stod(required("pthat-min"));
   const auto independent = values.find("sample-contract");
   auth.independentSample = independent != values.end();
+  auth.activityEta = auth.independentSample && independent->second == "independent-eta-v1";
   if (auth.independentSample &&
-      (independent->second != "independent-v1" || auth.campaignOrdinal < 1024 ||
+      ((!auth.activityEta && independent->second != "independent-v1") ||
+       auth.campaignOrdinal < 1024 ||
        auth.campaignOrdinal > 32767 || !std::regex_match(auth.campaign,
        std::regex("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"))))
     throw std::invalid_argument("independent sample authorization differs");
@@ -457,9 +464,6 @@ int Validate(const Authorization& auth) {
   const std::array<const char*, 4> hardDoubleVectors{{
       "hard_px", "hard_py", "hard_pz", "hard_e"}};
   Add(expectedTree, hardDoubleVectors);
-  if (expectedTree.size() != 110U || BranchNames(tree) != expectedTree) {
-    fail("event branch set is not the exact 110-branch raw-v7 interface");
-  }
   const std::array<std::tuple<const char*, const char*, int>, 22> scalarTypes{{
       {"event_id", "ULong64_t", 1}, {"process_code", "Int_t", 1},
       {"hard_channel", "Int_t", 1}, {"event_weight", "Double_t", 1},
@@ -498,6 +502,29 @@ int Validate(const Authorization& auth) {
     if (!branch || branch->GetClassName() != expected) {
       fail("incorrect vector type for " + name);
     }
+  }
+  TBranch* activityBranch = nullptr;
+  TBranch* countBranch = nullptr;
+  if (auth.activityEta) {
+    expectedTree.insert(kActivityEta);
+    expectedTree.insert(kActivityCount);
+    activityBranch = tree->GetBranch(kActivityEta);
+    countBranch = tree->GetBranch(kActivityCount);
+    TLeaf* countLeaf = countBranch ? countBranch->GetLeaf(kActivityCount) : nullptr;
+    if (!activityBranch || std::string(activityBranch->GetClassName()) != "vector<double>" ||
+        activityBranch->GetEntries() != tree->GetEntries() ||
+        !countLeaf || countBranch->GetNleaves() != 1 || countLeaf->GetLeafCount() ||
+        std::string(countBranch->GetClassName()) != "" ||
+        std::string(countLeaf->GetTypeName()) != "Int_t" || countLeaf->GetLenStatic() != 1 ||
+        countBranch->GetEntries() != tree->GetEntries()) {
+      fail("missing, incomplete or incorrectly typed charged activity branches");
+    }
+  }
+  const int expectedCount = auth.activityEta ? 112 : 110;
+  if (tree->GetListOfBranches()->GetEntries() != expectedCount ||
+      BranchNames(tree) != expectedTree) {
+    fail(auth.activityEta ? "expected the exact 112-branch independent-eta-v1 interface"
+                          : "event branch set is not the exact 110-branch raw-v7 interface");
   }
 
   const std::array<const char*, 26> metadataStrings{{
@@ -910,6 +937,16 @@ int Validate(const Authorization& auth) {
   Int_t processCode = 0, hardChannel = 0, nMpi = 0;
   Double_t weight = 0.0, pthat = 0.0, hardScale = 0.0;
   Int_t mult = 0, multWide = 0, multSpecies[6] = {0, 0, 0, 0, 0, 0};
+  Int_t multAll = 0;
+  std::vector<double> activityStorage;
+  std::vector<double>* activity = &activityStorage;
+  if (auth.activityEta &&
+      (tree->SetBranchAddress(kActivityEta, &activity) != TTree::kMatch ||
+       tree->SetBranchAddress(kActivityCount, &multAll) != TTree::kMatch)) {
+    fail("could not bind charged activity branches");
+    tree->ResetBranchAddresses();
+    return errors;
+  }
   Int_t legacyMult = 0, legacyProcess = 0;
   Int_t nCharm = 0, nBeauty = 0, nBc = 0;
   Int_t finalQc = 0, finalQb = 0;
@@ -975,7 +1012,12 @@ int Validate(const Authorization& auth) {
       static_cast<std::size_t>(multiplicityWide->GetNbinsX()) + 2U, 0.0);
   std::vector<double> wideBins2(wideBins.size(), 0.0);
   for (Long64_t row = 0; row < tree->GetEntries(); ++row) {
-    tree->GetEntry(row);
+    if (tree->GetEntry(row) <= 0 ||
+        (auth.activityEta && (!activity || activityBranch->GetReadEntry() != row ||
+                              countBranch->GetReadEntry() != row))) {
+      fail("incomplete event tree entry");
+      continue;
+    }
     const bool nullIntVector = std::any_of(
         intVectorValues.begin(), intVectorValues.end(),
         [](const auto& item) { return item.second == nullptr; });
@@ -1039,6 +1081,23 @@ int Validate(const Authorization& auth) {
     if (mult < 0 || multWide < 0 || mult > multWide ||
         componentSum != mult) {
       fail("invalid central/wide multiplicity physics");
+    }
+    if (auth.activityEta) {
+      if (multAll < 0 || activity->size() != static_cast<std::size_t>(multAll)) {
+        fail("charged activity vector length differs from multiplicity");
+        continue;
+      }
+      int central = 0, wide = 0;
+      for (double eta : *activity) {
+        if (!std::isfinite(eta)) {
+          fail("non-finite charged activity eta");
+          break;
+        }
+        if (std::abs(eta) <= Hadronization::kMultiplicityEtaCentral) ++central;
+        if (std::abs(eta) <= Hadronization::kMultiplicityEtaWide) ++wide;
+      }
+      if (central != mult || wide != multWide)
+        fail("charged activity eta does not reproduce central/wide multiplicities");
     }
     if (legacyMult != mult || legacyProcess != processCode) {
       fail("legacy scalar aliases disagree with canonical event fields");
@@ -1202,6 +1261,7 @@ int Validate(const Authorization& auth) {
                unsigneds["multiplicity_audit_events"]) {
       int auditCentral = 0;
       int auditWide = 0;
+      std::size_t auditAll = 0;
       std::array<int, Hadronization::kMultiplicitySpeciesBuckets>
           auditSpecies{{0, 0, 0, 0, 0, 0}};
       int previousParticleIndex = -1;
@@ -1216,6 +1276,14 @@ int Validate(const Authorization& auth) {
           continue;
         }
         previousParticleIndex = particleIndex;
+        if (auth.activityEta && Hadronization::CountsNchPrimaryChargedV1(
+                true, true, isHeavy != 0, reals("multAuditPt")[audit],
+                reals("multAuditEta")[audit], std::numeric_limits<double>::infinity())) {
+          if (auditAll >= activity->size() ||
+              activity->at(auditAll) != reals("multAuditEta")[audit])
+            fail("charged activity eta differs from ordered multiplicity audit");
+          ++auditAll;
+        }
         if (Hadronization::CountsNchPrimaryChargedV1(
                 true, true, isHeavy != 0, reals("multAuditPt")[audit],
                 reals("multAuditEta")[audit],
@@ -1236,6 +1304,8 @@ int Validate(const Authorization& auth) {
           !std::equal(auditSpecies.begin(), auditSpecies.end(), multSpecies)) {
         fail("multiplicity audit vectors do not reproduce stored counters");
       }
+      if (auth.activityEta && auditAll != activity->size())
+        fail("charged activity size differs from multiplicity audit");
     }
 
     std::map<int, StoredAncestor> ancestry;

@@ -159,6 +159,10 @@ def validate_generation(directory, definition, pin, receipt):
         identity = attempt_identity(definition, pin, source, tune, build, artifacts[build_name],
                                     artifacts[card.relative_to(directory).as_posix()])
         claim = verify_attempt(directory, source, tune, evidence, identity, artifacts)
+        expected = ("independent-eta-v1" if dataset.generation_policy(definition).get("store_activity_eta")
+                    else "independent-v1")
+        if claim["commands"]["validator"][-2:] != ["--sample-contract", expected]:
+            raise ValueError("validator command differs from frozen activity storage policy")
         totals[source["tune"]] += claim["accepted_successes"]
     if (receipt["accepted_successes"] != totals or
             totals != {name: tune["events"] for name, tune in tunes.items()}):
@@ -199,6 +203,10 @@ def raw_attempt(directory, definition, pin, source, tune, producer, validator, b
         "HADRONIZATION_REPOSITORY_COMMIT": identity["repository_commit"],
         "HADRONIZATION_REPOSITORY_DIRTY": "false",
     })
+    contract = "independent-v1"
+    if policy.get("store_activity_eta"):
+        environment["HADRONIZATION_STORE_ACTIVITY_ETA"] = "1"
+        contract = "independent-eta-v1"
     metadata = {
         "campaign": identity["campaign"], "seed": {"campaign_ordinal": campaign_ordinal},
         "successful_events_per_logical_job": source["successful_events"],
@@ -211,7 +219,7 @@ def raw_attempt(directory, definition, pin, source, tune, producer, validator, b
                identity["campaign"], str(campaign_ordinal), str(source["logical_id"]),
                "primary", str(source["attempt"])]
     commands = {"producer": command, "validator": submit.validator_command(
-        validator, partial_raw, metadata, args) + ["--sample-contract", "independent-v1"]}
+        validator, partial_raw, metadata, args) + ["--sample-contract", contract]}
     timings = {}
     try:
         for stage, command in commands.items():

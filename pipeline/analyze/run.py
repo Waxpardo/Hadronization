@@ -368,7 +368,8 @@ def success_ordinal_counts(start, count):
 def campaign_inputs(campaign_path, manifest_path, attempts_path):
     """Normalize a pinned independent receipt or use the historical reader."""
     campaign = json_file(campaign_path)
-    if campaign.get("schema") != "hadronization_independent_sample_v1":
+    if campaign.get("schema") not in ("hadronization_independent_sample_v1",
+                                      "hadronization_independent_sample_v2"):
         adapter = campaign_adapter(campaign)
         manifest = load_manifest(manifest_path, campaign, adapter)
         attempts, digest = load_attempts(attempts_path)
@@ -432,6 +433,8 @@ def campaign_inputs(campaign_path, manifest_path, attempts_path):
         "generation_receipt_sha256": dataset.sha(raw_receipt),
         "generation_build_sha256": generation["artifacts"]["generation-build/build.json"],
     }
+    if dataset.generation_policy(definition).get("store_activity_eta"):
+        accepted["activity_eta"] = True
     campaign = {
         "campaign": definition["campaign_uuid"],
         "seed": {"campaign_ordinal": definition["packed_campaign_ordinal"],
@@ -1026,7 +1029,9 @@ def validate_raw(validator, environment, path, row, campaign, metadata):
         "--pythia-version", campaign["runtime"]["pythia_version"],
     ]
     if ordinal_assignment(campaign["blocks"]):
-        command.extend(["--sample-contract", "independent-v1"])
+        contract = ("independent-eta-v1" if campaign["accepted_source"].get("activity_eta")
+                    else "independent-v1")
+        command.extend(["--sample-contract", contract])
     completed = subprocess.run(command, env=environment, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if completed.returncode:

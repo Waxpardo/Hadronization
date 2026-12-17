@@ -177,8 +177,11 @@ def condor_job_category(seconds):
 
 def checked_generation_policy(value):
     required = {"cpu_seconds", "wall_seconds"}
-    if not isinstance(value, dict) or set(value) not in (required, required | {"condor"}):
-        raise ValueError("generation policy requires cpu_seconds, wall_seconds and optional condor")
+    if (not isinstance(value, dict) or not required <= value.keys() or
+            set(value) - required - {"condor", "store_activity_eta"}):
+        raise ValueError("expected CPU and wall limits, optional condor and store_activity_eta")
+    if type(value.get("store_activity_eta", False)) is not bool:
+        raise ValueError("store_activity_eta must be boolean")
     limit = (1 << 31) - 1
     for name in sorted(required):
         checked_int(value[name], 1, limit, name)
@@ -237,7 +240,9 @@ def resource_requirements(definition):
             "events": planned_events, "root_bytes": projected,
             "subtotal_root_bytes": sum(projected.values()),
             "excludes": ["numerics", "figures", "packages", "temporary copies",
-                         "failed attempts", "retention replicas"],
+                         "failed attempts", "retention replicas"] +
+                        (["additional charged eta vectors and counts"]
+                         if policy.get("store_activity_eta") else []),
         },
         "qualification": "pending",
         "measure": ["wall time", "user/system CPU", "peak RSS", "query occupancy",

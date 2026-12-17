@@ -18,7 +18,9 @@ SCHEMA = 'hadronization_tune_study_v2'
 
 
 def provenance():
-    sources = [ROOT/'hadronization', ROOT/'pipeline/generate/physics.hpp']
+    sources = [ROOT/'hadronization', ROOT/'pipeline/generate/physics.hpp',
+               ROOT/'pipeline/generate/study_contract.hpp', ROOT/'pipeline/dataset.py',
+               ROOT/'pipeline/reduce/projection.py', ROOT/'pipeline/reduce/baryon_meson_comparison.py']
     for folder in ('epjc', 'analyze'):
         sources.extend(p for p in (ROOT/'pipeline'/folder).iterdir() if p.suffix in ('.py','.cpp'))
     return dict(python=platform.python_version(),
@@ -31,6 +33,22 @@ def read(path, pin):
     if path.is_symlink() or digest(path) != pin:
         raise ValueError(f'input digest mismatch for {path}')
     return json.loads(path.read_bytes(), object_pairs_hook=unique_mapping)
+
+
+def independent_manifest(source, pin):
+    """Bridge a completed, pinned independent sample to ordinary raw intake."""
+    from pipeline import dataset
+    definition, _ = dataset.read_definition(source, pin)
+    path = dataset.artifact_path(source, 'receipts/generate.json')
+    receipt_sha = digest(path)
+    if dataset.stage_status(source, pin, through='generate')['generate']['state'] != 'valid':
+        raise ValueError('expected complete verified independent generation')
+    receipt = read(path, receipt_sha)
+    ordinals = {r['name']: r['ordinal'] for r in definition['tunes']}
+    return dict(tunes=list(ordinals), definition_sha256=pin, generation_sha256=receipt_sha,
+                files=[dict(tune=s['tune'], tune_ordinal=ordinals[s['tune']], path=s['raw_path'],
+                            sha256=receipt['artifacts'][s['raw_path']], events=s['successful_events'])
+                       for s in definition['sources']])
 
 
 def published_manifest():
@@ -140,7 +158,11 @@ def run(args):
     if (not source.is_dir() or dest.exists() or dest.is_symlink()
             or ROOT in dest.resolve().parents or source in dest.resolve().parents):
         raise ValueError('choose a new output outside the checkout and input directory')
-    if args.published:
+    if args.definition_sha:
+        if not args.raw or args.manifest or args.sha256 or args.published:
+            raise ValueError('use --definition-sha with only --raw SAMPLE_DIRECTORY')
+        definition = independent_manifest(source, args.definition_sha)
+    elif args.published:
         if args.manifest or args.sha256:
             raise ValueError('--published uses the accepted ledger or inventory')
         if windows.activity not in (1, 4):
@@ -162,7 +184,7 @@ def run(args):
         product = work / 'product'
         product.mkdir()
         manifest = product / 'input.json'
-        if args.published:
+        if args.published or args.definition_sha:
             manifest.write_text(json.dumps(definition, sort_keys=True))
         else:
             manifest.write_bytes(args.manifest.read_bytes())
@@ -238,6 +260,7 @@ def main(argv=None):
     source.add_argument('--analyzed', type=Path)
     run_cmd.add_argument('--manifest', type=Path)
     run_cmd.add_argument('--sha256')
+    run_cmd.add_argument('--definition-sha', help='trusted definition SHA256 for --raw SAMPLE_DIRECTORY')
     run_cmd.add_argument('--published', action='store_true', help='use bundled accepted raw ledger or analyzed inventory')
     run_cmd.add_argument('--events-per-tune', type=int, help='equal raw prefix for a technical study')
     run_cmd.add_argument('--reference')
