@@ -309,8 +309,7 @@ def ratio_check(key, a, b, p, source_leaves, ref_leaves, audit):
                 [divided(a['center'],y) for y in b['delete_one']])
     for tune, candidate, saved in zip((key[1],key[-1]),families,(source_leaves,ref_leaves)):
         audit.leaves((*key,tune),candidate,saved)
-    # This JSON contains absolute-point statuses only. Test a published ratio
-    # error wherever released, without assigning a new ratio validity decision.
+    # Reconstruct released errors independently of the CSV or channel screen.
     if p['variance'] is not None or p['standard_error'] is not None:
         if any(x is None for f in families for x in f):
             audit.fail(key,'ratio_variance_missing_leaves',None,p['variance'])
@@ -347,13 +346,14 @@ def check_companion(figures, rows, audit, used):
     require(seen == wanted, 'missing original companion point')
 
 
-def check(original, doc, figures, contrasts=None):
+def check(original, doc, figures, contrasts=None, balance=None):
     checked_axes_and_classes(original,doc)
     activity = original['request_echo']['activity']['stored_field']
     require(activity in ('a15_eta1','a15_eta4'), 'unknown activity definition')
     rows = candidate_rows(doc)
     audit = Audit()
     extend_multiplicity(rows,doc,activity,audit)
+    lengths = {t:sum(r['activity']==activity for r in doc['tunes'][t]['multiplicity']) for t in TUNES}
     groups = [g for g in original['covariance'] if g['id']=='joint_requested_domain']
     require(len(groups) == 1, 'expected a single joint covariance group')
     group = groups[0]
@@ -368,6 +368,8 @@ def check(original, doc, figures, contrasts=None):
         c = p['key']['curve']
         role, q, ref = c['role_id'],c['quantity'],c['reference_tune_id']
         coverage = audit.coverage[role]
+        if balance is not None and role in published.ROLES:
+            continue
         if role not in ABS:
             coverage['original_outside_requested_roles'] += 1
             continue
@@ -397,8 +399,7 @@ def check(original, doc, figures, contrasts=None):
             elif identifier in contrasts:
                 check_export(identifier, contrasts[identifier], p, audit)
                 coverage['csv_ratio_checked'] += 1
-            elif (role == MULT and all(key[-1] >= sum(r['activity'] == activity for r in doc['tunes'][t]['multiplicity'])
-                                      for t in (key[1],ref))):
+            elif role == MULT and key[-1] >= max(lengths[key[1]],lengths[ref]):
                 # Both tails lie outside the sparse export. The ratio is 0/0.
                 require(p['center'] is None and p['center_status']=='UNDEFINED' and
                         p['uncertainty_status']=='WITHHELD_UNCERTAINTY' and
@@ -408,8 +409,22 @@ def check(original, doc, figures, contrasts=None):
                 audit.fail(identifier,'missing_csv_ratio',None,'required')
             ratio_check(identifier,rows[key],rows[reference_key],p,leaves(key[1]),leaves(ref),audit)
     check_companion(figures,rows,audit,used)
+    if balance is not None:
+        from epjc_channels import check_channels
+        check_channels(original, balance, audit, slots, families)
     for key in rows.keys()-used:
-        audit.coverage[key[0]]['candidate_unmatched'] += 1
+        role, tune = key[:2]
+        if role == MULT and key[2] != activity:
+            reason = 'additional_activity_window'
+        elif role == P8 and key[2] == 0:
+            reason = 'additional_integrated_class'
+        elif (role.startswith('correlations.') and tune != 'MONASH' and
+              (key[3] == 0 or (key[2] in (4122,5122) and key[3] == -key[2]))):
+            reason = 'additional_angular_channel'
+        else:
+            audit.fail(key, 'unexpected_projection', 'present', 'absent')
+            continue
+        audit.coverage[role][reason] += 1
     for role in (*ABS,SUM):
         if not audit.coverage[role]['direct']:
             audit.fail((role,),'empty_comparison',0,'one or more direct comparisons')
@@ -422,11 +437,15 @@ def main():
     parser.add_argument('numerics',type=Path)
     parser.add_argument('projections',type=Path)
     parser.add_argument('--contrasts', type=Path, help='MONASH reference projection CSV')
+    parser.add_argument('--balance', type=Path, help='full profile 0 signed-yield JSON')
     args = parser.parse_args()
     try:
         doc = json.loads(args.projections.read_bytes())
         contrasts = read_contrasts(args.contrasts) if args.contrasts else None
-        report = check(read_root(args.numerics),doc,args.figures,contrasts)
+        balance = json.loads(args.balance.read_bytes()) if args.balance else None
+        report = check(read_root(args.numerics),doc,args.figures,contrasts,balance)
+        if args.balance:
+            report['balance_sha256'] = digest(args.balance)
         if args.contrasts:
             report['contrasts_sha256'] = digest(args.contrasts)
     except (ValueError, KeyError, IndexError, TypeError, OSError) as exc:
