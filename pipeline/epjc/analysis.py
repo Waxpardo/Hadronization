@@ -111,7 +111,6 @@ def build(data, catalog_path, recipe_path, mixed_path=None, mixed_sha256=None):
     elif mixed_sha256 is not None:raise ValueError('mixed digest requires mixed input')
     recipe=json.loads(recipe_bytes);sector={x['id']:x for x in recipe['sectors']}
     display={421:{x[1] for x in sector['charm']['associate_pairs']},4122:{x[0] for x in sector['charm']['associate_pairs']},521:{x[1] for x in sector['beauty']['associate_pairs']},5122:{x[0] for x in sector['beauty']['associate_pairs']}}
-    out=[]; series={}; sums={}
     for key, group in sorted(groups.items()):
         tune,cls,trigger=key; counts=count_groups[key]; sector_name='charm' if trigger in (421,4122) else 'beauty'; expected=42 if sector_name=='charm' else 59
         flavour=0 if sector_name=='charm' else 1
@@ -130,6 +129,24 @@ def build(data, catalog_path, recipe_path, mixed_path=None, mixed_sha256=None):
                 group[a]=_supplement_series(mixed,tune,cls,trigger,a,template)
                 counts[a]=_count_series([mixed[tune,b,cls,trigger,a][0]-mixed[tune,b,cls,trigger,a][1] for b in range(1,11)],template)
                 raw_groups[key][a]=[list(mixed[tune,b,cls,trigger,a]) for b in range(1,11)]
+    out, comparisons = _observables(groups, count_groups, raw_groups, semantic_ids,
+                                    trigger_counts, display, bypdg)
+    return {'schema':'hadronization_epjc_balance_v1','mode':'full_flavour' if mixed is not None else 'published_beauty_first_legacy',
+            'source':{'root_sha256':data['root_sha256'],'science_content_sha256':data['science_content_sha256'],'request_sha256':data['request_sha256'],'mixed_sha256':mixed_sha256,'catalog_sha256':CATALOG_PIN,'display_recipe_sha256':'5cab11e2b74038b5c166edae63221389a2d971ecadf74064f254d1a9f0c90bb8'},
+            'units':{'yield':'per_trigger','normalized_fractions':'dimensionless','trigger_ratios':'dimensionless','raw_blocks':'weighted_counts'},
+            'scope_note':('full open charm and beauty, one hadron per identified associate' if mixed is not None else 'legacy beauty-first allocation: charm excludes mixed beauty-bearing species; epsilon is a subset diagnostic'),
+            'class_boundaries':data['class_boundaries'],'class_boundary_deletions':data['class_boundary_deletions'],
+            'observables':out,'comparisons':comparisons}
+
+
+def _observables(groups, count_groups, raw_groups, semantic_ids, trigger_counts,
+                 display, bypdg):
+    """Evaluate the common balance observables for one acceptance profile."""
+    out=[]; series={}; sums={}
+    for key, group in sorted(groups.items()):
+        tune, cls, trigger = key
+        counts = count_groups[key]
+        sector_name = 'charm' if trigger in (421, 4122) else 'beauty'
         if not display[trigger].issubset(group):raise ValueError('display domain not in full group')
         total_counts=combine([counts[a] for a in sorted(counts)])
         template=next(iter(group.values()))
@@ -163,9 +180,4 @@ def build(data, catalog_path, recipe_path, mixed_path=None, mixed_sha256=None):
                     differences=[None if a is None or b is None else a-b for a,b in zip(reconstructed.leaves,corr.leaves)]
                     comparisons.append({'agreement':{'center_difference':None if reconstructed.center is None or corr.center is None else reconstructed.center-corr.center,'delete_one_differences':differences},'tune':tune,'class_id':cls,'sector':sector_name,'baryon_associate_pdg':a,'meson_associate_pdg':factor*a,'K_raw':result(raw),'C':result(c),'K_corrected':result(corr),
                                         'K_raw_over_C':result(reconstructed)})
-    return {'schema':'hadronization_epjc_balance_v1','mode':'full_flavour' if mixed is not None else 'published_beauty_first_legacy',
-            'source':{'root_sha256':data['root_sha256'],'science_content_sha256':data['science_content_sha256'],'request_sha256':data['request_sha256'],'mixed_sha256':mixed_sha256,'catalog_sha256':CATALOG_PIN,'display_recipe_sha256':'5cab11e2b74038b5c166edae63221389a2d971ecadf74064f254d1a9f0c90bb8'},
-            'units':{'yield':'per_trigger','normalized_fractions':'dimensionless','trigger_ratios':'dimensionless','raw_blocks':'weighted_counts'},
-            'scope_note':('full open charm and beauty, one hadron per identified associate' if mixed is not None else 'legacy beauty-first allocation: charm excludes mixed beauty-bearing species; epsilon is a subset diagnostic'),
-            'class_boundaries':data['class_boundaries'],'class_boundary_deletions':data['class_boundary_deletions'],
-            'observables':out,'comparisons':comparisons}
+    return out, comparisons
