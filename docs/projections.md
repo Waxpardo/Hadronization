@@ -56,3 +56,13 @@ or statistically unresolved bounds. For available estimates, reconstruct within-
 means. Support distinguishes an absent numerator from signed cancellation.
 The output contains absolute tune-local projections. No reference tune is
 required.
+
+For independent tune ratios, each point stores the ten additive numerator
+complements in `numerator_delete_one`. For a ratio (A/M)/(B/N) the reference
+net count B must be statistically resolved. Its variance as a total uses
+10/9 times the sum of squared deviations of its ten block counts. The
+reported ratio variance still uses 9/10 for each independent deletion
+family. For P8 the reference meson count N moves to the numerator. Its
+original ratio must still exist in the pooled sample and in every deletion.
+If an older projection lacks these counts, rebuild it from the scan before
+exporting new contrasts.

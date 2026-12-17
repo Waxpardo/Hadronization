@@ -53,11 +53,35 @@ def _difference(a, b):
                   reasons=a.reasons+b.reasons)
 
 
-def _comparison(a, b, operation):
+def _screen(row):
+    """Reference numerator of (A/M)/(B/N), kept on the additive count scale."""
+    leaves = row.get('numerator_delete_one', ())
+    if len(leaves) != K or any(type(x) is not int for x in leaves):
+        raise ValueError('missing reference counts, rebuild projections from the scan')
+    return Series(row['numerator'], tuple(leaves))
+
+
+def _reference_ratio(b):
+    # In (A/M)/(B/N) the reference meson yield N moves upstairs.
+    # The original ratio must still exist at the center and in each deletion.
+    removable = {'DENOMINATOR_STATISTICALLY_UNRESOLVED', 'LEAVE_DENOMINATOR_SIGN_CHANGE'}
+    if (b.center is not None and None not in b.leaves and b.reasons
+            and set(b.reasons) <= removable):
+        return Series(b.center, b.leaves)
+    return b
+
+
+def _comparison(a, b, operation, screen=None):
     def frozen(s):
         return Series(s.center, (s.center,)*K, s.center_status, s.uncertainty_status, s.reasons)
-    left = operation(a, frozen(b))
-    right = operation(frozen(a), b)
+    if operation is ratio and screen is not None:
+        # The source deletion keeps the reference fixed. The independent
+        # reference deletion tests its numerator as an additive count.
+        left = ratio(a, frozen(b), frozen(screen))
+        right = ratio(frozen(a), b, screen)
+    else:
+        left = operation(a, frozen(b))
+        right = operation(frozen(a), b)
     reasons = sorted(set(a.reasons+b.reasons+left.reasons+right.reasons))
     variances = (variance(left), variance(right))
     value = left.center
@@ -140,7 +164,10 @@ def export(document, reference, path):
                                    tune_uncertainty_status=left.uncertainty_status,
                                    reference_uncertainty_status=right.uncertainty_status)
                         for label, operation in [('difference', _difference), ('ratio', ratio)]:
-                            values = _comparison(left, right, operation)
+                            ref_value = (_reference_ratio(right) if table == 'baryon_meson'
+                                         and operation is ratio else right)
+                            values = _comparison(left, ref_value, operation,
+                                                 _screen(b) if operation is ratio else None)
                             row.update(zip((label, label+'_se', label+'_status', label+'_reasons'), values))
                         writer.writerow(row)
         os.link(staged,path)

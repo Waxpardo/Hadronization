@@ -38,6 +38,24 @@ class ProjectionCompareTests(unittest.TestCase):
         zero = Series(0.,(0.,)*10)
         self.assertEqual(comparison._comparison(a,zero,ratio)[:3],(None,None,'POOLED_DENOMINATOR_ZERO'))
 
+    def test_reference_net_controls_ratio_precision(self):
+        # One block dominates the net reference signal. The normalized
+        # estimate alone cannot substitute for the additive screen.
+        a = Series(4., (4.,)*10)
+        b = Series(2., (2.,)*10)
+        ref = comparison._screen(dict(numerator=10, numerator_delete_one=[1]+[10]*8+[9]))
+        value,se,status,why = comparison._comparison(a,b,ratio,ref)
+        self.assertEqual((value,se,status),(2.,None,'WITHHELD_UNCERTAINTY'))
+        self.assertIn('DENOMINATOR_STATISTICALLY_UNRESOLVED',why)
+        unstable = Series(2., (2.,)*10, 'UNSTABLE_DENOMINATOR', 'WITHHELD_DENOMINATOR',
+                          ('DENOMINATOR_STATISTICALLY_UNRESOLVED',))
+        self.assertEqual(comparison._reference_ratio(unstable), b)
+        held = Series(2., (2.,)*10, uncertainty_status='WITHHELD_INPUT',
+                      reasons=('MOVING_CLASS_BOUNDARY',))
+        self.assertEqual(comparison._reference_ratio(held), held)
+        with self.assertRaisesRegex(ValueError,'rebuild projections'):
+            comparison._screen(dict(numerator=10))
+
     def test_complete_csv_and_sparse_tails(self):
         def data(nch):
             cells = {('eta1',0,0,nch):[1]*10, ('eta4',0,0,nch):[1]*10}

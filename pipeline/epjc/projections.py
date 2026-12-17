@@ -90,6 +90,7 @@ def estimate(numerator, denominator, support, reasons, width=1.):
                    tuple(None if x is None else x / width for x in r.leaves),
                    r.center_status, r.uncertainty_status, r.reasons)
     return dict(numerator=numerator[0], denominator=denominator[0],
+                numerator_delete_one=list(numerator[1:]),
                 support_count=support, support_status='ABSENT' if not support else
                 'CANCELLED' if numerator[0] == 0 else 'OBSERVED', **result(r))
 
