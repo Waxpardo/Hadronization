@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from .controls import BLOCKS, HEADER, PROFILES, TRIGGERS, _catalog, _evaluate
-from .estimator import K, Series
+from .estimator import K, Series, T9_TWO_SIDED_95
 from .workflow import ROOT, digest
 
 
@@ -58,6 +58,30 @@ def _read(rows, profile, allowed):
     return events, pairs
 
 
+def boundary_reasons(events, edges, cuts):
+    """Test both sides of each estimated cut as in AuditActivityThreshold."""
+    if cuts is not None:
+        return [()] * 12
+    bad = [set() for _ in range(12)]
+    for i, percentile in enumerate((1, 10, 20, 30, 40, 50, 60, 70, 80, 90)):
+        edge = edges[0][i]
+        if any(leaf is None or leaf[i] != edge for leaf in edges[1:]):
+            for cls in (i+1, i+2):
+                bad[cls].add('MOVING_CLASS_BOUNDARY')
+        # Scale by 100 so a zero margin stays exactly zero even for large counts.
+        below, through = [0]*K, [0]*K
+        for (block, nch), n in events.items():
+            below[block-1] += n*((100-percentile) - 100*(nch < edge))
+            through[block-1] += n*(100*(nch <= edge) - (100-percentile))
+        for margins in (below, through):
+            total = sum(margins)
+            variance = (K*sum(m*m for m in margins) - total*total)/(K-1)
+            if total <= 0 or total*total <= T9_TWO_SIDED_95**2 * variance:
+                for cls in (i+1, i+2):
+                    bad[cls].add('CLASS_BOUNDARY_UNRESOLVED')
+    return [tuple(sorted(reasons)) for reasons in bad]
+
+
 def fixed_edges(cuts):
     if (len(cuts) != 10 or any(type(x) is not int or x < 0 for x in cuts)
             or list(cuts) != sorted(set(cuts))):
@@ -71,6 +95,7 @@ def reduce_tune(tune, events, pairs, size, states, partners, display, cuts=None)
         raise ValueError(f'{tune} has {sum(exposure)} events, expected {size}')
     edges = ([boundaries(events, b) for b in range(K + 1)] if cuts is None else
              [fixed_edges(cuts)] * (K + 1))
+    flags = boundary_reasons(events, edges, cuts)
     raw, deleted = Counter(), [Counter() for _ in BLOCKS]
     populations = Counter({0: size})
     membership = {n: [classify(n, e) if e else None for e in edges] for _, n in events}
@@ -94,16 +119,14 @@ def reduce_tune(tune, events, pairs, size, states, partners, display, cuts=None)
         reasons = []
         if len(set(exposure)) != 1:
             reasons.append('UNEQUAL_OR_EMPTY_BLOCKS')
-        if c and any(e is None or e[max(0,c-2):c] != edges[0][max(0,c-2):c]
-                     for e in edges[1:]):
-            reasons.append('MOVING_CLASS_BOUNDARY')
+        reasons.extend(flags[c])
         return Series(center, leaves, uncertainty_status='WITHHELD_INPUT' if reasons else 'AVAILABLE',
                       reasons=tuple(reasons))
 
     domain = {(tune, c, t): {'displayed_associate_pdgs': display[t]}
               for c in range(12) for t in TRIGGERS}
     data = _evaluate(raw, domain, partners, states, series_for=additive)
-    return dict(block_events=exposure, thresholds=edges, class_events=[populations[c] for c in range(12)],
+    return dict(block_events=exposure, thresholds=edges, boundary_reasons=flags, class_events=[populations[c] for c in range(12)],
                 **data)
 
 

@@ -34,21 +34,27 @@ def pooled(blocks):
     return (total, *(total - b for b in blocks))
 
 
+def paired(left, right):
+    if len(left) != K + 1 or len(right) != K + 1:
+        raise ValueError('expected one center and ten matched deletions')
+    return zip(left, right)
+
+
 def quotient(numerator, denominator):
     if any(x <= 0 for x in denominator):
         raise ValueError('nonpositive denominator in resolved inference family')
-    return tuple(x/y for x, y in zip(numerator, denominator, strict=True))
+    return tuple(x/y for x, y in paired(numerator, denominator))
 
 
 def subtract(left, right):
-    return tuple(a-b for a, b in zip(left, right, strict=True))
+    return tuple(a-b for a, b in paired(left, right))
 
 
 def check_saved(values, saved):
     if (saved['center_status'] != 'AVAILABLE' or
             not saved['uncertainty_status'].startswith('AVAILABLE')):
         raise ValueError('input estimate withheld')
-    for a, b in zip(values, (saved['center'], *saved['delete_one']), strict=True):
+    for a, b in paired(values, (saved['center'], *saved['delete_one'])):
         if not math.isclose(a, b, rel_tol=1e-12, abs_tol=1e-14):
             raise ValueError('reconstructed estimate differs from accepted series')
 

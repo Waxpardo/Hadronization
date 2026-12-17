@@ -1,6 +1,5 @@
 """Run equal-exposure heavy-flavour analyses from authenticated samples."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -61,6 +60,36 @@ def stage(*args):
                    check=True, cwd=ROOT)
 
 
+def cross_check(balance, projections):
+    """Join independent projection and signed-count paths at common observables."""
+    if set(projections['tunes']) != set(balance['tunes']):
+        raise ValueError('projection tune domain differs')
+    for tune, data in balance['tunes'].items():
+        other = projections['tunes'][tune]
+        for field in ('block_events', 'thresholds', 'boundary_reasons'):
+            if data[field] != other[field]:
+                raise ValueError(f'{tune} projection {field} differs')
+        if sum(data['block_events']) != balance['events_per_tune']:
+            raise ValueError('wrong block exposure')
+        if balance['acceptance'] != PROFILES[0]:
+            continue
+        by_channel = {(p['trigger_pdg'], p['associate_pdg']): p['blocks_os_ss_trigger']
+                      for p in data['partners'] if p['class_id'] == 0}
+        angular = {}
+        for point in other['correlations']:
+            if not point['os_associate'] or point['component'] != 'OS_MINUS_SS':
+                continue
+            key = point['trigger'], point['os_associate']
+            if point['denominator'] != sum(b[2] for b in by_channel[key]):
+                raise ValueError(f'{tune} inconsistent angular exposure for {key}')
+            angular[key] = angular.get(key, 0) + point['numerator']
+        if not angular:
+            raise ValueError('missing identified angular projections')
+        for key, net in angular.items():
+            if net != sum(os - ss for os, ss, _ in by_channel[key]):
+                raise ValueError(f'{tune} integrated angular yield differs for {key}')
+
+
 def run(args):
     dest = args.output.absolute()
     source = (args.raw or args.analyzed).resolve(strict=True)
@@ -71,10 +100,6 @@ def run(args):
         if not args.raw or args.manifest or args.sha256:
             raise ValueError('--published requires --raw and uses the accepted ledger')
         definition = published_manifest()
-        if args.events_per_tune is not None:
-            # A prefix may contain fewer than ten independent sources.
-            for item in definition['files']:
-                del item['block']
     else:
         if not args.manifest or not args.sha256:
             raise ValueError('provide --manifest and its trusted --sha256')
@@ -103,6 +128,7 @@ def run(args):
             stage('intake', '--raw', source, '--manifest', manifest, '--manifest-sha',
                   initial_pin, '--output', analyzed, *extra)
             source, manifest = analyzed, analyzed / 'manifest.json'
+            print('Analyzed bytes', sum(p.stat().st_size for p in source.iterdir()), flush=True)
         info = read(manifest, digest(manifest))
         tunes, size = info['tunes'], info['expected_events_per_tune']
         if tunes != definition['tunes'] or (args.events_per_tune and args.events_per_tune != size):
@@ -114,12 +140,16 @@ def run(args):
         count_pin = digest(counts)
         if not args.balance_only:
             stage('projections', '--input', sidecar, '--sha256', digest(sidecar),
-                  '--output', product / 'projections.json')
+                  '--output', product / 'projections.json',
+                  *(['--fixed-nch', *args.fixed_nch] if args.fixed_nch else []))
+            projections = json.loads((product/'projections.json').read_bytes())
         for profile in args.profiles:
             parent = product / f'balance-{profile}.json'
             stage('balance', '--counts', counts, '--sha256', count_pin, '--tunes', *tunes,
                   '--events-per-tune', size, '--profile', profile, '--output', parent,
                   *(['--fixed-nch', *args.fixed_nch] if args.fixed_nch else []))
+            if not args.balance_only:
+                cross_check(json.loads(parent.read_bytes()), projections)
             stage('compare', '--balance', parent, '--sha256', digest(parent),
                   '--output', parent.with_suffix('.csv'),
                   *(['--reference', args.reference] if args.reference else []))

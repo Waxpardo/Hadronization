@@ -39,6 +39,20 @@ class SampleTests(unittest.TestCase):
             self.assertIsNone(total['standard_error'])
             self.assertIn('UNEQUAL_OR_EMPTY_BLOCKS', total['reasons'])
 
+    def test_exact_signed_aggregation(self):
+        from pipeline.epjc.estimator import _sum
+        self.assertEqual(_sum([2**53 + 1, -2**53]), 1)
+
+    def test_stable_median_with_zero_margin(self):
+        from pipeline.epjc.sample import boundary_reasons
+        events = {(b, n): 50 for b in range(1, 11) for n in (0, 1)}
+        edges = [boundaries(events, omit) for omit in range(11)]
+        self.assertEqual(len(set(edges)), 1)
+        flags = boundary_reasons(events, edges, None)
+        self.assertEqual([c for c, reasons in enumerate(flags) if reasons], [6, 7])
+        self.assertEqual(flags[6], ('CLASS_BOUNDARY_UNRESOLVED',))
+        self.assertFalse(any(boundary_reasons(events, edges, list(range(10)))))
+
     def test_moving_edges(self):
         hist = {(i,i):1 for i in range(1,11)}
         self.assertEqual(classify(10, boundaries(hist,0)), 2)

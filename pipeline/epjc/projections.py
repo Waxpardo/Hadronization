@@ -8,16 +8,28 @@ from collections import Counter, defaultdict
 from itertools import groupby
 from pathlib import Path
 
-from pipeline.reduce.projection import G9_PT_EDGES, root_uniform_edges, uniform_edges
+from pipeline.reduce.projection import G9_PT_EDGES, paper_baryon_meson_channels, root_uniform_edges, uniform_edges
+from pipeline.reduce import baryon_meson_comparison as original
+from pipeline.reduce.family import CATALOG_SHA256
 from .estimator import K, Series, ratio, result
-from .sample import boundaries, classify
+from .sample import boundaries, boundary_reasons, classify, fixed_edges
 from .workflow import ROOT, digest
 
 HEADER = ['tune', 'block', 'kind', 'trigger', 'associate', 'bin', 'count']
 CONFIG = json.loads((ROOT/'config/analysis.json').read_text())
 SPECTRA = CONFIG['g9_species_pdgs']
 REFERENCES = dict(CONFIG['correlations']['identities'])
-RATIOS = {421: (-4122, -421), 521: (5122, -521)}
+RATIOS = paper_baryon_meson_channels(CONFIG, CONFIG['paper_defaults']['charm_meson_pdg'])
+RATIO_SPECIES = {t: set() for t in REFERENCES}
+for trigger, baryon, meson in RATIOS:
+    RATIO_SPECIES[trigger].update((baryon, -baryon, meson, -meson))
+REGISTRY = json.loads((ROOT/'config/analysis-individual-species.json').read_text()
+                      )['pair_query_registry']['associate_pdgs']
+_, DOMAINS, MEMBERS, _, _ = original.membership(
+    dict(heavy_catalog_sha256=CATALOG_SHA256,
+         signed_fine_species=sorted(set(REGISTRY['charm'] + REGISTRY['beauty']))),
+    json.loads(original.RECIPE.read_text()))
+KINDS = {member['os_pdg']: member['kind'] for member in MEMBERS}
 AXES = dict(pt=G9_PT_EDGES)
 for axis in ('eta', 'phi', 'dphi'):
     edges = uniform_edges if axis == 'dphi' else root_uniform_edges
@@ -38,8 +50,10 @@ def admissible(kind, trigger, associate, bin_id):
         return associate == bin_id == 0
     if kind in ('os', 'ss'):
         return associate in (0, REFERENCES[trigger], -trigger) and 0 <= bin_id < 100
-    if kind == 'ratio_pair' and trigger in RATIOS:
-        return abs(associate) in map(abs, RATIOS[trigger]) and 0 <= bin_id < 4096
+    if kind == 'fine_pair':
+        return bin_id == 0 and (associate in DOMAINS[trigger] or -associate in DOMAINS[trigger])
+    if kind == 'ratio_pair':
+        return associate in RATIO_SPECIES[trigger] and 0 <= bin_id < 4096
     return False
 
 
@@ -50,7 +64,7 @@ def read_cells(rows):
             raise ValueError('invalid projection row width')
         _, block, kind, trigger, associate, bin_id, count = row
         b, t, a, i, n = map(int, (block, trigger, associate, bin_id, count))
-        if b not in BLOCKS or n <= 0 or not admissible(kind, t, a, i):
+        if b not in BLOCKS or not 0 < n < 2**64 or not admissible(kind, t, a, i):
             raise ValueError('invalid projection cell')
         values = cells[kind, t, a, i]
         if values[b-1]:
@@ -80,7 +94,7 @@ def estimate(numerator, denominator, support, reasons, width=1.):
                 'CANCELLED' if numerator[0] == 0 else 'OBSERVED', **result(r))
 
 
-def reduce_tune(cells):
+def reduce_tune(cells, cuts=None):
     def vector(kind, trigger=0, associate=0, bin_id=0):
         return cells.get((kind, trigger, associate, bin_id), ZERO)
 
@@ -96,12 +110,12 @@ def reduce_tune(cells):
     for (kind, t, _, i), values in cells.items():
         for b, n in zip(BLOCKS, values):
             if n and (not exposure[b-1] or
-                      (kind in ('os', 'ss', 'ratio_pair') and not vector('trigger', t)[b-1]) or
+                      (kind in ('os', 'ss', 'ratio_pair', 'fine_pair') and not vector('trigger', t)[b-1]) or
                       (kind == 'ratio_pair' and not events.get((b, i)))):
                 raise ValueError('missing event or trigger exposure for projection')
     reasons = ['UNEQUAL_OR_EMPTY_BLOCKS'] if len(set(exposure)) != 1 else []
     output = dict(block_events=exposure, multiplicity=[], spectra=[], correlations=[],
-                  baryon_meson=[])
+                  baryon_meson=[], summed_baryon_meson=[])
     for kind in ('eta1', 'eta4'):
         # Integer bins above the last observation share the same exact zero count.
         last = max(i for k, _, _, i in cells if k == kind)
@@ -121,6 +135,11 @@ def reduce_tune(cells):
     for t, ref in REFERENCES.items():
         den = complements(vector('trigger', t))
         for a in sorted({0, ref, -t}):
+            if a:
+                for sign, pdg in [('os', a), ('ss', -a)]:
+                    marginal = tuple(map(sum, zip(*(vector(sign, t, a, i) for i in range(100)))))
+                    if marginal != tuple(vector('fine_pair', t, pdg)):
+                        raise ValueError('identified angular and fine-species counts disagree')
             for i, (low, high) in enumerate(zip(AXES['dphi'], AXES['dphi'][1:])):
                 os_counts = complements(vector('os', t, a, i))
                 ss_counts = complements(vector('ss', t, a, i))
@@ -131,7 +150,33 @@ def reduce_tune(cells):
                     output['correlations'].append(dict(trigger=t, os_associate=a, bin=i,
                         component=component, **estimate(v, den, support, reasons, high-low)))
 
-    edges = [boundaries(events, omit) for omit in range(K+1)]
+    for t, pdgs in DOMAINS.items():
+        parents = {}
+        for sign, multiplier in [('os', 1), ('ss', -1)]:
+            for kind in ('baryon', 'meson'):
+                by_species = [vector('fine_pair', t, multiplier*pdg)
+                              for pdg in pdgs if KINDS[pdg] == kind]
+                parents[kind, sign] = complements(tuple(map(sum, zip(*by_species))))
+            angular = tuple(map(sum, zip(*(vector(sign, t, 0, i) for i in range(100)))))
+            if any(x != y+z for x,y,z in zip(complements(angular),
+                    parents['baryon',sign], parents['meson',sign])):
+                raise ValueError('summed angular and signed fine-species counts disagree')
+
+        def signed(kind):
+            return tuple(o-s for o,s in zip(parents[kind,'os'], parents[kind,'ss']))
+        b, m = signed('baryon'), signed('meson')
+        triggers = complements(vector('trigger', t))
+        sb = parents['baryon','os'][0] + parents['baryon','ss'][0]
+        sm = parents['meson','os'][0] + parents['meson','ss'][0]
+        for quantity, num, den, support in (
+                ('baryon_yield', b, triggers, sb), ('meson_yield', m, triggers, sm),
+                ('baryon_to_meson', b, m, sb),
+                ('meson_minus_baryon', tuple(x-y for x,y in zip(m,b)), triggers, sb+sm)):
+            output['summed_baryon_meson'].append(dict(trigger=t, quantity=quantity,
+                **estimate(num, den, support, reasons)))
+
+    edges = ([boundaries(events, omit) for omit in range(K+1)] if cuts is None
+             else [fixed_edges(cuts)] * (K+1))
     output['thresholds'] = edges
     counts = [Counter() for _ in edges]
     for (kind, t, a, i), values in cells.items():
@@ -141,12 +186,16 @@ def reduce_tune(cells):
             if edges[omit] is not None:
                 counts[omit][0, t, a] += n
                 counts[omit][classify(i, edges[omit]), t, a] += n
-    for cls in range(12):
-        failures = list(reasons)
-        section = slice(max(0,cls-2), cls)
-        if cls and any(e is None or e[section] != edges[0][section] for e in edges[1:]):
-            failures.append('MOVING_CLASS_BOUNDARY')
-        for t, (a, ref) in RATIOS.items():
+    for t, species in RATIO_SPECIES.items():
+        for pdg in species:
+            fine = complements(vector('fine_pair', t, pdg))
+            if any(c[0, t, pdg] != n for c,n in zip(counts, fine)):
+                raise ValueError('P8 activity counts and fine-species counts disagree')
+    flags = boundary_reasons(events, edges, cuts)
+    output['boundary_reasons'] = flags
+    for cls, class_reasons in enumerate(flags):
+        failures = reasons + list(class_reasons)
+        for t, a, ref in RATIOS:
             def net(pdg):
                 return [c[cls,t,pdg]-c[cls,t,-pdg] for c in counts]
             support = counts[0][cls,t,a]+counts[0][cls,t,-a]
@@ -155,19 +204,19 @@ def reduce_tune(cells):
     return output
 
 
-def write_document(stream, output, pin):
+def write_document(stream, output, pin, cuts=None):
     reader = csv.reader(stream, delimiter='\t', quoting=csv.QUOTE_NONE)
     if next(reader, None) != HEADER:
         raise ValueError('invalid projection sidecar header')
     header = dict(schema='hadronization_sample_projections_v1', projections_sha256=pin,
-                  axes=AXES)
+                  axes=AXES, fixed_nch=cuts)
     output.write(json.dumps(header, separators=(',', ':'))[:-1] + ',"tunes":{')
     seen = set()
     size = None
     for tune, rows in groupby(reader, key=lambda r: r[0] if r else ''):
         if not tune.strip() or tune in seen:
             raise ValueError('invalid or noncontiguous projection tune')
-        data = reduce_tune(read_cells(rows))
+        data = reduce_tune(read_cells(rows), cuts)
         total = sum(data['block_events'])
         if size is not None and total != size:
             raise ValueError('unequal tune exposure')
@@ -187,6 +236,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='hadronization projections', description=__doc__)
     parser.add_argument('--input', required=True, type=Path)
     parser.add_argument('--sha256', required=True)
+    parser.add_argument('--fixed-nch', type=int, nargs=10, metavar='N',
+                        help='Ten common increasing charged-count thresholds for P8 classes')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -197,7 +248,7 @@ def main(argv=None):
         with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
             staged = Path(tmp)/'output'
             with args.input.open(encoding='utf8', newline='') as stream, staged.open('w') as out:
-                write_document(stream, out, args.sha256)
+                write_document(stream, out, args.sha256, args.fixed_nch)
             os.link(staged, args.output)
         print(digest(args.output), args.output)
     except (OSError, ValueError) as exc:

@@ -23,6 +23,12 @@ constexpr Id max_tune_events = 1000000000;
 const std::vector<std::string> pinned_tunes{"MONASH", "JUNCTIONS", "CLOSEPACKING"};
 using Counts = std::map<std::tuple<UInt_t, UInt_t, int, int, int, int>, ULong64_t>;
 
+void increment(Id& count) {
+  if (count == std::numeric_limits<Id>::max())
+    throw std::overflow_error("unsigned 64-bit count overflow");
+  ++count;
+}
+
 class Rows {
  public:
   Rows(TFile& file, const char* name) : tree_(file.Get<TTree>(name)) {
@@ -84,17 +90,17 @@ bool is_trigger(int pdg) {
 void count_event(Counts& counts, UInt_t tune, UInt_t block, int nch,
                  const std::vector<Particle>& particles) {
   for (int profile = 0; profile < 3; ++profile) {
-    ++counts[{tune, block, profile, nch, 0, 0}];
+    increment(counts[{tune, block, profile, nch, 0, 0}]);
     for (const auto& trigger : particles) {
       if (!is_trigger(trigger.pdg) || (profile < 2 && std::abs(trigger.eta) > 4))
         continue;
-      ++counts[{tune, block, profile, nch, trigger.pdg, 0}];
+      increment(counts[{tune, block, profile, nch, trigger.pdg, 0}]);
       for (const auto& associate : particles) {
         if (associate.index == trigger.index || !associate.open ||
             associate.status < 81 || associate.status > 89 ||
             (profile == 0 && std::abs(associate.eta) > 4))
           continue;
-        ++counts[{tune, block, profile, nch, trigger.pdg, associate.pdg}];
+        increment(counts[{tune, block, profile, nch, trigger.pdg, associate.pdg}]);
       }
     }
   }
@@ -102,9 +108,9 @@ void count_event(Counts& counts, UInt_t tune, UInt_t block, int nch,
 
 // A compact, integer, block-resolved sidecar. Angular and spectral cells
 // are integrated over activity. Only the two P8 ratios need activity here.
-enum class Kind { eta1, eta4, pt, eta, phi, trigger, os, ss, ratio_pair };
+enum class Kind { eta1, eta4, pt, eta, phi, trigger, os, ss, ratio_pair, fine_pair };
 constexpr const char* kind_names[] = {
-    "eta1", "eta4", "pt", "eta", "phi", "trigger", "os", "ss", "ratio_pair"};
+    "eta1", "eta4", "pt", "eta", "phi", "trigger", "os", "ss", "ratio_pair", "fine_pair"};
 using ProjectionKey = std::tuple<UInt_t, UInt_t, Kind, int, int, int>;
 using Projections = std::map<ProjectionKey, Id>;
 constexpr double pi = 3.14159265358979323846;
@@ -134,7 +140,7 @@ void project_event(Projections& out, UInt_t tune, UInt_t block, int eta1, int et
   if (eta1 < 0 || eta1 > eta4 || eta4 >= 4096)
     throw std::runtime_error("activity outside paper axis");
   auto add = [&](Kind kind, int trigger, int associate, int bin) {
-    ++out[{tune, block, kind, trigger, associate, bin}];
+    increment(out[{tune, block, kind, trigger, associate, bin}]);
   };
   add(Kind::eta1, 0, 0, eta1);
   add(Kind::eta4, 0, 0, eta4);
@@ -152,19 +158,30 @@ void project_event(Projections& out, UInt_t tune, UInt_t block, int eta1, int et
     const auto* trigger = Hadronization::FindSelectedState(t.pdg);
     const int ref = (id==421 || id==4122) ? -421 : (id==521 ? -521 : 521);
     for (const auto& a : particles) {
-      if (a.index==t.index || !a.selected || !a.open || std::abs(a.eta)>4 ||
+      if (a.index==t.index || !a.open || std::abs(a.eta)>4 ||
           !Hadronization::IsDirectPrimaryStatus(a.status)) continue;
-      const auto* partner = Hadronization::FindSelectedState(a.pdg);
-      if (!partner || trigger->sector != partner->sector) continue;
-      const bool opposite = trigger->qc*partner->qc + trigger->qb*partner->qb < 0;
+      // The original signed registry assigns mixed states to beauty only.
+      const bool baryon = (std::abs(a.pdg)/1000)%10 != 0;
+      const auto content = Hadronization::DecodeHeavyContent(a.pdg, !baryon, baryon);
+      const bool charm = trigger->sector == "charm";
+      if (charm && content.hasBeauty()) continue;
+      const int product = charm ? trigger->qc*content.qc() : trigger->qb*content.qb();
+      if (!product) continue;
+      const bool opposite = product < 0;
+      add(Kind::fine_pair, t.pdg, a.pdg, 0);
       const Kind kind = opposite ? Kind::os : Kind::ss;
       const int os_id = opposite ? a.pdg : -a.pdg;
       const double dphi = Hadronization::WrapDeltaPhi(t.phi, a.phi);
       const int bin = uniform_bin(dphi, -pi/2, 3*pi/2, true);
       add(kind, t.pdg, 0, bin);
       if (os_id == ref || os_id == -t.pdg) add(kind, t.pdg, os_id, bin);
-      if ((id==421 && (os_id==-4122 || os_id==ref)) ||
-          (id==521 && (os_id==5122 || os_id==ref)))
+      // P8 uses the reference meson and selected Lambda, Sigma and Xi
+      // channels. The original registry includes the primed Xi states.
+      const int species = std::abs(os_id);
+      const auto* state = Hadronization::FindSelectedState(os_id);
+      const bool paper_baryon = state && state->kind == "baryon" &&
+                                species != 4332 && species != 5332;
+      if (os_id == ref || paper_baryon)
         add(Kind::ratio_pair, t.pdg, a.pdg, eta4);
     }
   }
@@ -291,7 +308,7 @@ void scan(const std::string& path, Counts& counts, Coverage& coverage,
       }
       if ((!source.block && !source.assignment) || source.seen >= source.events)
         throw std::runtime_error("event source accounting differs");
-      ++source.seen;
+      increment(source.seen);
       const UInt_t event_block = source.assignment ? 1 + (source.assignment - 1 + offset) % 10
                                                     : source.block;
       if (projection) project_event(*projection, source.tune, event_block, eta1, nch, particles);

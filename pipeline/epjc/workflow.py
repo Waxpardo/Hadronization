@@ -93,6 +93,11 @@ def build(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='hadronization paper')
     sub = parser.add_subparsers(dest='action', required=True)
+    replay = sub.add_parser('reproduce', help='replay the retained paper and derive full A-D')
+    replay.add_argument('--output', required=True, type=Path)
+    replay.add_argument('--numerical-dir', type=lambda s: Path(s).absolute())
+    replay.add_argument('--numerical-sha')
+    replay.add_argument('--compute-only', action='store_true', help='leave TeX compilation for paper build')
     run = sub.add_parser('run', help='derive from an authenticated reduction and merge')
     for name in ('numerical-dir','merged-index'):
         run.add_argument('--'+name, type=lambda s: Path(s).absolute(), required=True)
@@ -107,7 +112,10 @@ def main(argv=None):
     check.add_argument('directory', type=Path)
     check.add_argument('--manifest-sha', required=True)
     args = parser.parse_args(argv)
-    if args.action == 'verify':
+    if args.action == 'reproduce':
+        from .replay import reproduce
+        reproduce(args)
+    elif args.action == 'verify':
         verify(args.directory, args.manifest_sha)
         print('Paper package verified')
     else:

@@ -30,7 +30,8 @@ class Series:
 
 def _sum(values):
     # Match the compensated summation used by the published statistics code.
-    total = correction = 0.0
+    # Keep signed integer counts exact through cancellation.
+    total = correction = 0
     for value in values:
         next_total = total + value
         correction += ((total - next_total) + value if abs(total) >= abs(value)

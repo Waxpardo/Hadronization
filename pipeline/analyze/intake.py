@@ -32,6 +32,9 @@ def plan(document, raw, requested):
                 or not isinstance(pin, str) or not re.fullmatch('[0-9a-f]{64}', pin)
                 or not isinstance(name, str) or any(ord(c) < 32 for c in name)):
             raise ValueError('Invalid raw file record')
+        ordinal = f.get('tune_ordinal', tunes.index(tune))
+        if type(ordinal) is not int or not 0 <= ordinal <= 3:
+            raise ValueError('Raw v7 tune_ordinal must be an integer in 0..3')
         path = raw / name
         if (Path(name).is_absolute() or '..' in Path(name).parts or path.is_symlink()
                 or raw not in path.resolve().parents or path.resolve() in seen_paths
@@ -71,22 +74,33 @@ def convert(args):
         stage = Path(tmp) / 'analyzed'
         stage.mkdir()
         files, sources, first_ids = [], set(), set()
+        campaigns, campaign_ordinals = {}, {}
+        raw_tunes, raw_ordinals = {}, {}
         for path, record, start in rows:
             before = path.stat()
             if not path.is_file() or digest(path) != record['sha256']:
                 raise ValueError('Raw input digest differs: ' + str(path))
             count = min(record['events'], target - start)
             tune = record['tune']
+            tune_index = tunes.index(tune)
+            ordinal = record.get('tune_ordinal', tune_index)
             name = f'shard-{len(files):06}.root'
             result = subprocess.check_output([
                 str(binary), str(path), str(stage/name), tune, str(record['events']), str(count),
-                str(tunes.index(tune)), str(0 if fixed else start+1), str(record.get('block', 0))
+                str(tune_index), str(0 if fixed else start+1), str(record.get('block', 0)), str(ordinal)
             ], text=True)
             after = path.stat()
             if (before.st_dev, before.st_ino, before.st_ctime_ns) != (
                     after.st_dev, after.st_ino, after.st_ctime_ns):
                 raise ValueError('Raw source changed during intake')
             first, logical, campaign = result.rstrip('\n').split('\n')
+            campaign_ordinal = int(first) >> 48
+            if (campaigns.setdefault(campaign_ordinal, campaign) != campaign
+                    or campaign_ordinals.setdefault(campaign, campaign_ordinal) != campaign_ordinal):
+                raise ValueError('Inconsistent raw campaign name and ordinal')
+            if (raw_tunes.setdefault((campaign, ordinal), tune) != tune
+                    or raw_ordinals.setdefault((campaign, tune), ordinal) != ordinal):
+                raise ValueError('Inconsistent raw tune name and ordinal within campaign')
             key = (campaign, tune, int(logical))
             if key in sources or first in first_ids:
                 raise ValueError('Overlapping event IDs or repeated logical source')

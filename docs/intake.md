@@ -54,3 +54,17 @@ The projection retains each raw heavy record with its stored kinematics and
 classification. The acceptance and diagnostic scans perform their own cuts.
 The historical lossless translator remains the entry point for the complete
 16-tree scientific shard.
+
+The v7 event ID packs campaign ordinal, raw tune ordinal, logical source,
+attempt and local successful-event index. Intake reconstructs the expected ID
+from the source metadata and authenticated manifest for each selected entry.
+By default the raw tune ordinal is the tune's zero-based position in `tunes`.
+Set `"tune_ordinal": 2`, for example, on a file whose encoded raw tune slot is 2
+when selecting or reordering tunes. The raw format supports slots 0 through 3
+per campaign. The output tune index always follows the input tune list.
+Selected files must agree on campaign names and ordinals and on tune names
+and slots within each campaign.
+
+Intake checks the two charged-primary counts satisfy
+0 ≤ a15_eta1 ≤ a15_eta4. It validates selected-state membership from the PDG
+registry and open-flavour membership from decoded charm and beauty content.
