@@ -5,6 +5,8 @@ import gzip
 import hashlib
 import json
 import math
+import re
+from .published import SCIENTIFIC_REQUEST, PUBLISHED_MERGE
 from pathlib import Path
 
 from pipeline.epjc.analysis import TRIGGERS, _count_series
@@ -29,7 +31,17 @@ BONFERRONI_T9 = 5.045639667266529
 def validate_source(data):
     if (data['schema'], data['mode']) != ('hadronization_epjc_balance_v1', 'full_flavour'):
         raise ValueError('expected a full-flavour EPJC balance')
-    for key, expected in SCIENCE.items():
+    expected_source = SCIENCE.copy()
+    source = data['source']
+    if 'scientific_request_sha256' in source:
+        # Execution and presentation bindings can change on a verified replay.
+        del expected_source['request_sha256']
+        expected_source.update(scientific_request_sha256=SCIENTIFIC_REQUEST,
+                               merged_index_sha256=PUBLISHED_MERGE)
+        for key in ('request_sha256','root_sha256','numerical_package_manifest_sha256'):
+            if not re.fullmatch('[0-9a-f]{64}', source.get(key,'')):
+                raise ValueError('Missing fresh provenance for '+key)
+    for key, expected in expected_source.items():
         if data['source'].get(key) != expected:
             raise ValueError(f'EPJC provenance differs for {key}')
 

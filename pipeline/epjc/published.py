@@ -8,6 +8,8 @@ from pipeline.reduce.archive_v4 import _decode_nodes
 
 PUBLISHED_ROOT_SHA256 = 'f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4'
 PUBLISHED_SCIENCE_SHA256 = '6d60b120ee9d650ce1e4bf0ddfab973a81e460eef122ba215a5533226167b007'
+SCIENTIFIC_REQUEST = '30825f5e41e33a4cd2b027f5e5ba1bdb2c2942162c979ebbe2ef9bdfc25eb83d'
+PUBLISHED_MERGE = '2ed126cfeb209207f3b5001b74f958023ee5874dd00600d9dd453ecc785c0844'
 TRIGGERS = {421, 4122, 521, 5122}
 ROLES = {'balancing.integrated.charm', 'balancing.activity.charm',
          'balancing.integrated.beauty', 'balancing.activity.beauty'}
@@ -55,6 +57,11 @@ def read_fresh(directory, numerical_sha, merged_sha):
         raise ValueError('fresh reduction science identity differs from published')
     if report['collection_index_sha256'] != merged_sha:
         raise ValueError('merged index digest differs from the verified reduction parent')
+    if (merged_sha != PUBLISHED_MERGE or
+            value['scientific_request_sha256'] != SCIENTIFIC_REQUEST or
+            report['scientific_request_sha256'] != SCIENTIFIC_REQUEST or
+            value['request_sha256'] != report['request_sha256']):
+        raise ValueError('fresh scientific request or collection identity differs')
     return _select(value, report['root']['root_sha256']), value
 
 

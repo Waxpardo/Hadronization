@@ -5,17 +5,19 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pipeline.epjc.cli import main
-from pipeline.epjc.published import PUBLISHED_SCIENCE_SHA256, read_fresh
+from pipeline.epjc.published import PUBLISHED_MERGE, SCIENTIFIC_REQUEST, PUBLISHED_SCIENCE_SHA256, read_fresh
 from pipeline.epjc.supplement import PIN
 
 
 class FreshParentTests(unittest.TestCase):
     def test_identity_and_collection_binding(self):
-        report = {'collection_index_sha256': 'merged', 'root': {'root_sha256': 'root'}}
+        report = {'collection_index_sha256': PUBLISHED_MERGE, 'root': {'root_sha256': 'root'}}
         value = {'science_content_sha256': PUBLISHED_SCIENCE_SHA256}
+        for item in (report, value):
+            item.update(scientific_request_sha256=SCIENTIFIC_REQUEST, request_sha256='rebuilt')
         with patch('pipeline.reduce.public_v4._verify', return_value=(report, value, None)) as verify:
             with patch('pipeline.epjc.published._select', return_value={'points': []}) as select:
-                self.assertEqual(read_fresh(Path('package'), 'package-sha', 'merged'),
+                self.assertEqual(read_fresh(Path('package'), 'package-sha', PUBLISHED_MERGE),
                                  ({'points': []}, value))
                 args, = verify.call_args.args
                 self.assertEqual((args.mode, args.package_dir, args.package_manifest_sha),
@@ -25,7 +27,7 @@ class FreshParentTests(unittest.TestCase):
                     read_fresh(Path('package'), 'package-sha', 'other')
                 value['science_content_sha256'] = 'other'
                 with self.assertRaisesRegex(ValueError, 'science identity'):
-                    read_fresh(Path('package'), 'package-sha', 'merged')
+                    read_fresh(Path('package'), 'package-sha', PUBLISHED_MERGE)
                 select.assert_called_once()
 
     def test_cli_assembles_fresh_parents_and_cleans_scratch(self):
@@ -34,7 +36,7 @@ class FreshParentTests(unittest.TestCase):
             output = base / 'balance.json'
             merged = base / 'merged' / 'index.json'
             numerical = base / 'numerical'
-            value = object()
+            value = {'scientific_request_sha256': SCIENTIFIC_REQUEST}
             data = {'points': []}
 
             def make_mixed(scratch, index, digest, parent):

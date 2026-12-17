@@ -85,7 +85,10 @@ The replay needs the historical data layout. Portable custom samples are
 covered in the [study guide](studies.md).
 
 For an independent numerical comparison, run the following against the
-frozen figures and the newly built supplement.
+figure companions and supplement from the same physical numerical ROOT file.
+For a fresh replay use FIGURES=$NEW_RUN/paper/figures. Mixing the archived
+companions with a fresh parent fails the provenance check even when all
+numerical values agree.
 
     python3 -B tests/epjc_original.py "$FIGURES" "$SUPPLEMENT/balance.json.gz"
 

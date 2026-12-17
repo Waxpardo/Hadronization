@@ -50,7 +50,8 @@ def main(argv=None):
                 mixed = extract(Path(scratch), args.merged_index, args.merged_sha, value)
                 output = build(data, catalog, recipe, mixed, PIN)
             output['source'].update(numerical_package_manifest_sha256=args.numerical_sha,
-                                    merged_index_sha256=args.merged_sha)
+                                    merged_index_sha256=args.merged_sha,
+                                    scientific_request_sha256=value['scientific_request_sha256'])
         else:
             saved = open_results(args.results if args.results is not None else 'published',
                                  args.result_manifest_sha256)
