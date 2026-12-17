@@ -2,10 +2,12 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from pipeline.reduce.archive_v4 import _decode_nodes
 
 PUBLISHED_ROOT_SHA256 = 'f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4'
+PUBLISHED_SCIENCE_SHA256 = '6d60b120ee9d650ce1e4bf0ddfab973a81e460eef122ba215a5533226167b007'
 TRIGGERS = {421, 4122, 521, 5122}
 ROLES = {'balancing.integrated.charm', 'balancing.activity.charm',
          'balancing.integrated.beauty', 'balancing.activity.beauty'}
@@ -40,6 +42,23 @@ def read_published(path):
     if (value['science_content_sha256'] != meta['science_content_sha256'] or
             value['request_sha256'] != meta['request_sha256']):
         raise ValueError('published archive metadata binding differs')
+    return _select(value, PUBLISHED_ROOT_SHA256)
+
+
+def read_fresh(directory, numerical_sha, merged_sha):
+    from pipeline.reduce.public_v4 import _verify
+
+    report, value, _ = _verify(SimpleNamespace(
+        mode='portable', package_dir=directory, package_manifest_sha=numerical_sha,
+        root=None, report=None, report_sha=None))
+    if value['science_content_sha256'] != PUBLISHED_SCIENCE_SHA256:
+        raise ValueError('fresh reduction science identity differs from published')
+    if report['collection_index_sha256'] != merged_sha:
+        raise ValueError('merged index digest differs from the verified reduction parent')
+    return _select(value, report['root']['root_sha256']), value
+
+
+def _select(value, root_sha):
     group, = (g for g in value['covariance'] if g['id'] == 'joint_requested_domain')
     slots = {_key(k): i for i, k in enumerate(group['ordered_point_keys'])}
     if len(slots) != len(group['ordered_point_keys']):
@@ -65,8 +84,8 @@ def read_published(path):
                        'reasons': p['reasons'], 'block_values': p['block_values'],
                        'denominator_receipts': p['denominator_receipts'],
                        'leaves': leaves})
-    return {'root_sha256': PUBLISHED_ROOT_SHA256,
-            'science_content_sha256': meta['science_content_sha256'],
-            'request_sha256': meta['request_sha256'], 'points': points,
+    return {'root_sha256': root_sha,
+            'science_content_sha256': value['science_content_sha256'],
+            'request_sha256': value['request_sha256'], 'points': points,
             'class_boundaries': value['resolved']['class_boundaries'],
             'class_boundary_deletions': value['class_boundary_deletions']}

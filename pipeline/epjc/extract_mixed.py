@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[2]
 
-def _marginals():
+def _marginals(index_path=None, index_sha=None):
     """Independent finite-acceptance reduction of the three HF_RUN3_V1 sparse partitions.
     Run from the canonical repository, writing the compact Nch marginals to stdout.
     """
@@ -39,8 +39,19 @@ def _marginals():
         verify(p, pin)
         return json.loads(Path(p).read_text())
 
-    idx = read('data/merged/index.json', '2ed126cfeb209207f3b5001b74f958023ee5874dd00600d9dd453ecc785c0844')
-    pdgs = read('data/merged/dictionary.json','9a7bafe8051191dac250073fc31ff4516b1b4b99447c11274a8df5d8474038dc')['body']['pdgs']
+    if index_path is not None:
+        from pipeline.plot.run import reject_symlink_components
+        reject_symlink_components(index_path, 'merged index')
+        require(index_path.is_file(), 'merged index must be a regular file')
+    idx = read(index_path, index_sha) if index_path is not None else read('data/merged/index.json', '2ed126cfeb209207f3b5001b74f958023ee5874dd00600d9dd453ecc785c0844')
+    from pipeline.epjc.supplement import TUNES
+    require(idx['layout'] == 'MERGED' and idx['block_count'] == 10
+            and idx['tune_ordinals'] == dict(zip(TUNES, range(3)))
+            and sorted(p['tune'] for p in idx['partitions']) == sorted(TUNES),
+            'merged extraction domain differs')
+    dictionary = read('data/merged/dictionary.json','9a7bafe8051191dac250073fc31ff4516b1b4b99447c11274a8df5d8474038dc')
+    require(dictionary['body_sha256'] == idx['dictionary_body_sha256'], 'dictionary identity differs')
+    pdgs = dictionary['body']['pdgs']
     cat = read('config/heavy-catalog.json','2d358f9e0a724602cf467c7d67df5e33d083f3d18196d60202fc450e5aba9433')['states']
     valence = {p['pdg']: (p['nc']-p['ncbar'], p['nb']-p['nbbar']) for p in cat}
     require(sorted(valence) == pdgs and len(pdgs)==219, 'PDG dictionary')
@@ -141,16 +152,14 @@ def _marginals():
 
 
 
-def _prepare():
+def _prepare(work, value=None):
     """Make signed open-flavour block counts, using exact whole-multiplicity bins.
     Stability is checked before reusing pooled membership for any deletion.
     """
     import csv, gzip, hashlib, json, os, sys
     from pathlib import Path
     from collections import Counter
-    import ROOT
-    from pipeline.results import open_results
-    D=Path(os.environ['D'])
+    D=work
     def require(ok,why):
         if not ok: raise ValueError(why)
     def pinned(path,sha):
@@ -159,7 +168,7 @@ def _prepare():
         return path
     def jsonfile(path,sha):
         return json.loads(pinned(path,sha).read_text())
-    raw=jsonfile("config/heavy-catalog.json","2d358f9e0a724602cf467c7d67df5e33d083f3d18196d60202fc450e5aba9433")["states"]
+    raw=jsonfile(ROOT / "config/heavy-catalog.json","2d358f9e0a724602cf467c7d67df5e33d083f3d18196d60202fc450e5aba9433")["states"]
     val={s["pdg"]:(s["nc"]-s["ncbar"],s["nb"]-s["nbbar"]) for s in raw}
     tunes=["MONASH","JUNCTIONS","CLOSEPACKING"]
     triggers=[421,4122,521,5122]
@@ -170,12 +179,31 @@ def _prepare():
         require(len(partners[t])==(59 if f else 61),"fine PDGs")
     mixed=sorted(p for p in partners[421] if val[p][1]!=0)
     require(len(mixed)==19,"mixed states")
-    root=pinned(open_results("published").file("numerical/numerics.root"),"f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4")
-    f=ROOT.TFile.Open(str(root))
+    if value is None:
+        import ROOT
+        from pipeline.results import open_results
+        root = pinned(open_results('published').file('numerical/numerics.root'),
+                      'f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4')
+        with ROOT.TFile.Open(str(root)) as source:
+            boundaries = [{key: getattr(row, key) for key in
+                           ('tune', 'omitted_block', 'class_id', 'status', 'low_present',
+                            'high_present', 'empty', 'low', 'high')}
+                          | {'tune': str(row.tune), 'status': str(row.status)}
+                          for row in source.Get('class_boundary_deletions')]
+            activity = {(tunes.index(str(row.tune)), row.block, row.activity_bin): row.events
+                        for row in source.Get('diagnostic_activity')}
+    else:
+        from pipeline.reduce.archive_v4 import _rows
+
+        boundaries = _rows(value, 'class_boundary_deletions')
+        activity = {(tunes.index(row['tune']), row['block'], row['activity_bin']): row['events']
+                    for row in _rows(value, 'diagnostic_activity')}
     ranges={}
-    for x in f.Get("class_boundary_deletions"):
-        require(str(x.status)=="RESOLVED" and x.low_present and x.high_present and not x.empty,"class status")
-        ranges[tunes.index(str(x.tune)),x.omitted_block,x.class_id]=(x.low,x.high)
+    for row in boundaries:
+        require(row['status'] == 'RESOLVED' and row['low_present'] and
+                row['high_present'] and not row['empty'], 'class status')
+        ranges[tunes.index(row['tune']), row['omitted_block'], row['class_id']] = (
+            row['low'], row['high'])
     require(len(ranges)==396,"class domain")
     hist=Counter()
     pairs=Counter()
@@ -195,8 +223,7 @@ def _prepare():
                 last[u,n]=ids[0]
             pairs[u,k,last[u,n],t,p]+=w
             pairs[u,k,0,t,p]+=w
-    require({(tunes.index(str(x.tune)),x.block,x.activity_bin):x.events for x in f.Get('diagnostic_activity')}==dict(hist),"all event bins")
-    f.Close()
+    require(activity == dict(hist), 'all event bins')
     for u in range(3):
         for drop in range(11):
             N=90000000 if drop else 100000000
@@ -231,11 +258,19 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work-dir',type=Path)
     parser.add_argument('--internal-marginals',action='store_true',help=argparse.SUPPRESS)
+    parser.add_argument('--merged-index', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--merged-sha', help=argparse.SUPPRESS)
     args=parser.parse_args()
+    if (args.merged_index is None) != (args.merged_sha is None):
+        parser.error('merged index and digest must be supplied together')
+    if args.merged_index is not None and not args.internal_marginals:
+        parser.error('merged options are internal')
+    if args.merged_index is not None:
+        args.merged_index = args.merged_index.absolute()
     if args.work_dir is not None:args.work_dir=args.work_dir.absolute()
     os.chdir(ROOT)
     if args.internal_marginals:
-        _marginals();return 0
+        _marginals(args.merged_index, args.merged_sha);return 0
     if args.work_dir is None:parser.error('--work-dir is required')
     from pipeline.locations import location
     from pipeline.results import open_results
@@ -251,17 +286,23 @@ def main():
             raise ValueError('work directory is inside retained '+key)
     if work.exists() or not work.parent.is_dir():raise ValueError('work directory must be fresh with an existing parent')
     work.mkdir(mode=0o700)
-    env=dict(os.environ,D=str(resolved),PYTHONDONTWRITEBYTECODE='1')
+    extract(work)
+    return 0
+
+
+def extract(work, index_path=None, index_sha=None, value=None):
+    env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1')
     env['PYTHONPATH']=str(ROOT)+os.pathsep+env.get('PYTHONPATH','')
     cmd=[sys.executable,'-B',str(Path(__file__).resolve()),'--internal-marginals']
+    if index_path is not None:
+        cmd.extend(['--merged-index', str(index_path.absolute()), '--merged-sha', index_sha])
     with gzip.open(work/'marginals.csv.gz','xb') as compressed:
         proc=subprocess.Popen(cmd,cwd=ROOT,env=env,stdout=subprocess.PIPE)
         try:shutil.copyfileobj(proc.stdout,compressed,1024*1024)
         finally:proc.stdout.close()
         if proc.wait()!=0:raise ValueError('merged marginal extraction failed')
-    os.environ['D']=str(resolved)
-    _prepare()
-    return 0
+    _prepare(work, value)
+    return work / 'mixed.csv'
 
 if __name__=='__main__':
     sys.exit(main())
