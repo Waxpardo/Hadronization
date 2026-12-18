@@ -5,7 +5,9 @@ from collections import defaultdict
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("controls", nargs="?", default="controls.json.gz")
-with gzip.open(parser.parse_args().controls) as stream:
+path = parser.parse_args().controls
+opener = gzip.open if path.endswith('.gz') else open
+with opener(path, 'rt', encoding='utf-8') as stream:
     data = json.load(stream)
 for mode in ('1','2'):
     rows=data['profiles'][mode]

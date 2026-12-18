@@ -157,34 +157,26 @@ def _prepare(work, value=None):
     """Make signed open-flavour block counts, using exact whole-multiplicity bins.
     Stability is checked before reusing pooled membership for any deletion.
     """
-    import csv, gzip, hashlib, json, os, sys
-    from pathlib import Path
+    import csv
     from collections import Counter
-    D=work
-    def require(ok,why):
-        if not ok: raise ValueError(why)
-    def pinned(path,sha):
-        path=Path(path)
-        require(hashlib.sha256(path.read_bytes()).hexdigest()==sha,path)
-        return path
-    def jsonfile(path,sha):
-        return json.loads(pinned(path,sha).read_text())
-    raw=jsonfile(ROOT / "config/heavy-catalog.json","2d358f9e0a724602cf467c7d67df5e33d083f3d18196d60202fc450e5aba9433")["states"]
-    val={s["pdg"]:(s["nc"]-s["ncbar"],s["nb"]-s["nbbar"]) for s in raw}
-    tunes=["MONASH","JUNCTIONS","CLOSEPACKING"]
-    triggers=[421,4122,521,5122]
-    partners={}
-    for t in triggers:
-        f=int(t>5000 or t==521)
-        partners[t]=sorted(p for p,q in val.items() if q[f]*val[t][f]<0)
-        require(len(partners[t])==(59 if f else 61),"fine PDGs")
-    mixed=sorted(p for p in partners[421] if val[p][1]!=0)
-    require(len(mixed)==19,"mixed states")
+    from pipeline.dataset import sha
+    from pipeline.reduce.balance.catalog import HEADER, PIN, TUNES, catalog, mixed_species
+
+    def require(ok, why):
+        if not ok:
+            raise ValueError(why)
+
+    path = ROOT / "config/heavy-catalog.json"
+    _, partners = catalog(path)
+    mixed = mixed_species(path)
+    tunes = TUNES
+    for trigger, states in partners.items():
+        require(len(states) == (61 if trigger in (421, 4122) else 59), "fine PDGs")
     if value is None:
         import ROOT as pyroot
         from pipeline.results import open_results
-        root = pinned(open_results('published').file('numerical/numerics.root'),
-                      'f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4')
+        root = open_results('published').file('numerical/numerics.root')
+        require(sha(root) == 'f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4', root)
         with pyroot.TFile.Open(str(root)) as source:
             boundaries = [{key: getattr(row, key) for key in
                            ('tune', 'omitted_block', 'class_id', 'status', 'low_present',
@@ -209,7 +201,7 @@ def _prepare(work, value=None):
     hist=Counter()
     pairs=Counter()
     last={}
-    with gzip.open(D/'marginals.csv.gz','rt') as g:
+    with gzip.open(work/'marginals.csv.gz','rt') as g:
         for row in csv.reader(g):
             u,k,n,t,p,w=map(int,row)
             require(0<=u<3 and 1<=k<=10 and 0<=n<=4095 and w>0,'integer marginal')
@@ -238,19 +230,20 @@ def _prepare(work, value=None):
             e=[edges[j] for j in sorted(edges)]
             for j,bounds in enumerate([(0,4095)]+[(lo+1,hi) for hi,lo in zip(e,e[1:])]):
                 require(bounds==ranges[u,drop,j]==ranges[u,0,j],("recompute moving boundaries",u,drop,j))
-    header='tune,block,class_id,trigger_pdg,associate_pdg,pair_os,pair_ss,trigger'.split(',')
-    for fname in ['mixed']:
-        file=D/(fname+'.csv')
-        with file.open('x',encoding='utf-8',newline='') as out:
-            wr=csv.writer(out,lineterminator='\n');wr.writerow(header)
-            for u,tune in enumerate(tunes):
-                for k in range(1,11):
-                    for j in range(12):
-                        for t in (triggers if fname=='all' else triggers[:2]):
-                            for a in (partners[t] if fname=='all' else mixed):
-                                wr.writerow([tune,k,j,t,a]+[pairs[u,k,j,t,p] for p in (a,-a,0)])
-        if hashlib.sha256(file.read_bytes()).hexdigest() != '6ab8fa981509fb304ffc4e8a657db976dc9d549db38da787307a6c7e2d9c2080': raise ValueError('reconstructed supplement digest differs')
-        print(fname, file.stat().st_size, hashlib.sha256(file.read_bytes()).hexdigest())
+    file = work / 'mixed.csv'
+    with file.open('x', encoding='utf-8', newline='') as out:
+        writer = csv.writer(out, lineterminator='\n')
+        writer.writerow(HEADER)
+        for u, tune in enumerate(tunes):
+            for block in range(1, 11):
+                for cls in range(12):
+                    for trigger in (421, 4122):
+                        for a in mixed:
+                            counts = [pairs[u, block, cls, trigger, p] for p in (a, -a, 0)]
+                            writer.writerow([tune, block, cls, trigger, a, *counts])
+    digest = sha(file)
+    require(digest == PIN, 'reconstructed supplement digest differs')
+    print('mixed', file.stat().st_size, digest)
     print("Checked all event/multiplicity bins and 396 class boundaries incl. deletions")
 
 

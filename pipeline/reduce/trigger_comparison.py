@@ -12,7 +12,6 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 SCHEMA = 'hadronization_trigger_comparison_v1'
 INDEPENDENT_SCHEMA = 'hadronization_independent_trigger_comparison_v1'
 RECIPE = ROOT_DIR / 'config/trigger-comparison.json'
-OBJECT_NAME = 'trigger-comparison.root'
 AVAILABLE = {'AVAILABLE', 'AVAILABLE_ZERO_DISPERSION'}
 FIELDS = dict(index='u', semantic_id='s', sector='s', tune='s', slot='u',
               numerator_trigger='i', denominator_trigger='i',

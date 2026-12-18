@@ -10,6 +10,7 @@ scratch. Run on a compute node with ROOT and a compatible C++17 compiler.
 ./hadronization balance-scan "$ANALYZED" "$WORK/pilot.tsv" --pilot
 ./hadronization balance-scan "$ANALYZED" "$WORK/counts.tsv"
 python3 -B -m pipeline.reduce.balance.controls "$WORK/counts.tsv" "$BASELINE" "$WORK/controls.json"
+python3 -B tests/balance_charge_check.py "$WORK/controls.json"
 python3 -B -m pipeline.reduce.balance.contrast "$BASELINE" "$WORK/controls.json" "$WORK/changes.csv"
 ```
 

@@ -44,7 +44,10 @@ the 19 additional mixed charm candidates, calculates the signed counts
 and renders the combined figure set. The exact portable package is in
 `$NEW_RUN/paper`. Its figures directory includes `balance.json.gz` and
 `tables/`. The final `replay.json` separates the original drawing-plan
-comparison, exact image matches and the number of new pairs. A full run
+comparison, exact image matches and the number of new pairs. Replay checks
+both comparison ROOT files for identical points, deletions and covariance.
+It also checks baryon and meson membership, block counts and the comparison CSV.
+A full run
 requires `balance_matches_archive` to be true. The check covers the ordered
 observables, comparisons, signed blocks, class edges, deletion estimates,
 support and precision flags, and the bytes of all six CSVs. Source identities

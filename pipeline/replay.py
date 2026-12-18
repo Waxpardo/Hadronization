@@ -37,14 +37,14 @@ def check_figures(old, new, *, require_balance=False):
         if info['state'] != 'COMPLETE' or len(result) != len(rows):
             raise ValueError('incomplete historical page domain')
         if 'balance' in info:
-            if path == new and info['balance']['pages'] != list(PAGES):
+            if (path == new or require_balance) and info['balance']['pages'] != list(PAGES):
                 raise ValueError('unexpected balance page domain')
             for name in info['balance']['pages']:
                 key = 'pdfs/'+name, 'pngs/'+Path(name).stem+'.png'
                 if key not in result or not all((path/item).is_file() for item in key):
                     raise ValueError('incomplete balance page domain')
                 result.pop(key)
-        elif require_balance and path == new:
+        elif require_balance:
             raise ValueError('missing balance figure binding')
         if len(result) != 71:
             raise ValueError('incomplete historical page domain')
@@ -59,6 +59,32 @@ def check_figures(old, new, *, require_balance=False):
             raise ValueError('paper drawing plan differs')
     return {kind: sum(digest(old/r[kind]) == digest(new/r[kind]) for r in before.values())
             for kind in ('pdf','png')}
+
+
+def check_comparisons(published, fresh):
+    """Check numerical content even for channels and covariances absent from the plots."""
+    from pipeline.reduce import baryon_meson_comparison, trigger_comparison
+
+    def read(folder, name):
+        manifest = load(folder / 'manifest.json')
+        path = folder / (name + '-comparison.root')
+        if name == 'trigger':
+            return trigger_comparison.read(path, manifest['trigger_comparison']['sha256'])
+        source = manifest['source_sha256']['pipeline/reduce/baryon_meson_comparison.py']
+        return baryon_meson_comparison.read(path, manifest['baryon_meson_comparison']['sha256'],
+                                            historical_derivation_sha=source)
+
+    for name in ('trigger', 'baryon-meson'):
+        before, after = read(published, name), read(fresh, name)
+        fields = ['points', 'covariance']
+        if name == 'baryon-meson':
+            fields.extend(['membership', 'block_primitives'])
+        for field in fields:
+            if before[field] != after[field]:
+                raise ValueError(f'{name} comparison differs in {field}')
+    table = 'baryon-meson-comparison.csv'
+    if digest(published / table) != digest(fresh / table):
+        raise ValueError(f'comparison table differs in {table}')
 
 
 def check_balance(published, fresh):
@@ -153,6 +179,7 @@ def reproduce(args):
         psha = digest(package/'manifest.json')
         stage('package', 'verify', '--package', package, '--manifest-sha256', psha,
               '--work-dir', work/'verify')
+        check_comparisons(saved.directory/'figures', package/'figures')
         images = check_figures(saved.directory/'figures', package/'figures', require_balance=not args.compute_only)
         if not args.compute_only:
             check_balance(saved.directory/'figures', package/'figures')

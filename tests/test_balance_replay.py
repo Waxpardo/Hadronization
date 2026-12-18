@@ -4,12 +4,21 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from pipeline.replay import (KEYS, check_balance, check_figures, check_numerical,
+from pipeline.replay import (KEYS, check_balance, check_comparisons, check_figures, check_numerical,
                                   digest, render_verified)
 from pipeline.plot.balance import INPUT, TABLES
 
 
 class PaperParity(unittest.TestCase):
+    def test_reject_unplotted_covariance_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / 'manifest.json').write_text(json.dumps({'trigger_comparison': {'sha256': 'pin'}}))
+            results = [dict(points=[], covariance=[[value]]) for value in (1, 2)]
+            with patch('pipeline.reduce.trigger_comparison.read', side_effect=results):
+                with self.assertRaisesRegex(ValueError, 'trigger comparison differs in covariance'):
+                    check_comparisons(folder, folder)
+
     def test_numerical_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
