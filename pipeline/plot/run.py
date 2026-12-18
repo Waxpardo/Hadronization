@@ -345,6 +345,28 @@ def _select_pages(args, catalogue):
     args.role = list(dict.fromkeys(args._page_roles.values()))
 
 
+def _select_saved_pages(args, saved):
+    """Resolve paper pages against the recipes that will draw them."""
+    roles = saved.figure_roles(live=True, legacy=True)
+    balance = balance_api().ROLE
+    if args.role:
+        requested = set(args.role)
+        if len(args.role) != len(requested):
+            raise ValueError("duplicate figure role; select each role only once")
+        if requested <= roles.keys():
+            return
+        # A single balance role denotes an exact page, including in mixed selections.
+        singles = {Path(p).stem: [p] for p in roles.get(balance, [])}
+        expanded = {**roles, **singles}
+        unknown = requested - expanded.keys()
+        if unknown:
+            raise ValueError("unknown saved figure role(s): " + ", ".join(sorted(unknown))
+                             + "; use plot list")
+        args.page = [name for role in args.role for name in expanded[role]]
+    _select_pages(args, ((name, role) for role, names in roles.items() for name in names))
+    args._balance_pages = [name for name, role in args._page_roles.items() if role == balance]
+
+
 def _filter_pages(plan, requested):
     """Require a one-to-one match of selected page names and their archived roles."""
     pages = [p for p in plan["pages"] if p["filename"] in requested]
@@ -424,19 +446,9 @@ def resolve_cold_inputs(args, *, verify=False):
         saved.guard_write_destinations(*destinations)
         # Independent samples have no archived page catalogue. Resolve those pages
         # once the numerical result has been checked, before loading companions.
-        if getattr(args, "page", None) and not hasattr(saved, "available_roles"):
-            catalogue = ((name, role) for role, names in saved.roles().items() for name in names)
-            _select_pages(args, catalogue)
-            args._balance_pages = [name for name, role in args._page_roles.items()
-                                   if role == balance_api().ROLE]
+        if (args.page or args.role) and not hasattr(saved, "available_roles"):
+            _select_saved_pages(args, saved)
         requested = getattr(args, "role", None)
-        if requested and not getattr(args, "page", None) and not hasattr(saved, "available_roles"):
-            if len(requested) != len(set(requested)):
-                raise ValueError("duplicate figure role; select each role only once")
-            unknown = set(requested) - set(saved.roles())
-            if unknown:
-                raise ValueError("unknown saved figure role(s): " + ", ".join(sorted(unknown))
-                                 + "; use plot list")
         inputs = saved.plot_inputs(requested, verify)
         if verify and saved.package_backed and args.output.resolve() == saved.directory / "figures":
             pin = sha_file(saved.file("figures/manifest.json"))
@@ -680,7 +692,7 @@ def verify_render_cold(args):
     resolve_cold_inputs(args, verify=True)
     if standalone:
         api = balance_api()
-        pages = list(api.PAGES) if explicit_roles else args._balance_pages
+        pages = list(api.PAGES) if explicit_roles and not args.page else args._balance_pages
         if args.role != [api.ROLE] or (pages is not None and manifest["balance"]["pages"] != pages):
             raise ValueError("incorrect balance role or page selection")
         api.verify(args.output, args.expected_manifest_sha256, args.expected_root_sha256)
@@ -769,7 +781,8 @@ def main():
             verify_render_cold(args)
         elif args.command == "list":
             saved = saved_results(args)
-            roles = saved.role_listing(style=args.plot_config) if hasattr(saved, "role_listing") else saved.roles()
+            roles = (saved.role_listing(style=args.plot_config) if hasattr(saved, "role_listing")
+                     else saved.figure_roles(live=True))
             print(json.dumps(roles, indent=2, sort_keys=True))
         else:
             verify_review_packet(args)

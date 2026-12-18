@@ -47,9 +47,9 @@ class BalanceFigures(unittest.TestCase):
             self.skipTest('no shipped figures in this source-only checkout')
         saved = SavedResults()
         info = json.loads(saved.file('figures/manifest.json').read_bytes())
-        self.assertEqual(len(info['image_pairs']), 71+len(PAGES))
-        self.assertEqual(len(PAGES), len(set(PAGES)))
-        self.assertEqual(saved.roles()[ROLE], list(PAGES))
+        archived = saved.roles()[ROLE]
+        self.assertEqual(len(info['image_pairs']), 71+len(archived))
+        self.assertEqual(archived, info['balance']['pages'])
         self.assertNotIn('balance', saved.plot_inputs(['multiplicity.composite']))
         self.assertEqual(digest(saved.plot_inputs([ROLE])['balance']), info['balance']['sha256'])
         workflow.verify_members(saved.directory/'figures', info['balance'],
@@ -63,7 +63,7 @@ class BalanceFigures(unittest.TestCase):
         self.assertEqual(additions, {'figures/'+INPUT,
             *('figures/tables/'+n+'.csv' for n in TABLES),
             *('figures/'+sub+'/'+Path(page).stem+'.'+ext
-              for page in PAGES for ext, sub in plot.IMAGE_LAYOUT.items())})
+              for page in archived for ext, sub in plot.IMAGE_LAYOUT.items())})
         for name, fact in accepted['files'].items():
             if name != 'figures/manifest.json':
                 self.assertEqual(saved.manifest['files'][name], fact)

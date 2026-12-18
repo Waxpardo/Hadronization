@@ -346,7 +346,7 @@ class SavedResultSelection(unittest.TestCase):
 
     def test_published_catalog_roles_and_no_manual_pins(self):
         saved = results.SavedResults()
-        roles = saved.roles()
+        roles = saved.figure_roles(live=True, legacy=True)
         from pipeline.epjc.workflow import ROLE, PAGES
         self.assertEqual(roles.pop(ROLE), list(PAGES))
         self.assertEqual(sum(map(len, roles.values())), 71)

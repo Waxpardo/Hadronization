@@ -18,15 +18,29 @@ class PaperWorkflow(unittest.TestCase):
         return json.loads(subprocess.check_output([ROOT/'hadronization', *args], cwd=ROOT))
 
     def test_archive_is_independent_of_live_recipes(self):
-        with patch.object(workflow, 'PAGES', ('future.pdf',)):
-            roles = SavedResults().figure_roles()
-        self.assertEqual(roles, self.cli('plot', 'list'))
-        self.assertEqual(sum(map(len, roles.values())), 83)
-        archived = self.cli('plot', 'list', '--legacy-roles')
-        self.assertEqual(len(archived['balancing.full_flavour']), 12)
-        self.assertEqual(sorted(sum(archived.values(), [])), sorted(sum(roles.values(), [])))
+        saved = SavedResults()
+        shipped = self.cli('results', 'list')['figure_roles']
+        self.assertEqual(sum(map(len, shipped.values())), 83)
+        self.assertEqual(shipped['balancing.trigger-ratio'], ['balancing.trigger-ratio.pdf'])
+        with patch.object(workflow, 'PAGES', ('balancing.future.pdf',)):
+            self.assertEqual(saved.figure_roles(), shipped)
+            live = saved.figure_roles(live=True)
+            self.assertEqual(sum(map(len, live.values())), 72)
+            self.assertEqual(live['balancing.future'], ['balancing.future.pdf'])
+            self.assertNotIn('balancing.trigger-ratio', live)
+        with patch.object(workflow, 'PAGES', ('balancing.integrated.charm.pdf',)):
+            with self.assertRaisesRegex(ValueError, 'conflicts'):
+                saved.figure_roles(live=True)
+
+    def test_plot_lists_all_renderable_pages_once(self):
+        roles = self.cli('plot', 'list')
+        grouped = self.cli('plot', 'list', '--legacy-roles')
+        self.assertEqual(grouped.pop(workflow.ROLE), list(workflow.PAGES))
+        for page in workflow.PAGES:
+            self.assertEqual(roles.pop(Path(page).stem), [page])
+        self.assertEqual(roles, grouped)
+        self.assertEqual(sum(map(len, roles.values())), 71)
         self.assertIn('G9_421_pt.pdf', sum(roles.values(), []))
-        self.assertEqual(roles['balancing.trigger-ratio'], ['balancing.trigger-ratio.pdf'])
 
     def test_signed_selection_exports_joint_leaves_and_support(self):
         with tempfile.TemporaryDirectory() as tmp:

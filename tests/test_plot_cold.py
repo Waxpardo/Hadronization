@@ -139,8 +139,8 @@ class ExactPageSelection(unittest.TestCase):
     @unittest.skipUnless((ROOT / "data/results/manifest.json").is_file(), "no saved package")
     def test_mixed_and_standalone_balance_routes(self):
         api = plot.balance_api()
-        page = api.PAGES[0]
-        with tempfile.TemporaryDirectory() as tmp:
+        page = "balancing.replacement.pdf"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(api, "PAGES", (page,)):
             args = self.arguments(Path(tmp), "--page", page, "--page", "G9_421_pt.png")
             plot.resolve_cold_inputs(args)
             self.assertEqual(args.role, ["spectra.signed_heavy", api.ROLE])
@@ -160,6 +160,25 @@ class ExactPageSelection(unittest.TestCase):
                 configured = self.arguments(Path(tmp), selector, value, "--plot-config", str(plot.PLOT_CONFIG))
                 with self.assertRaisesRegex(ValueError, "--plot-config is unsupported"):
                     plot.render_cold(configured)
+
+    @unittest.skipUnless((ROOT / "data/results/manifest.json").is_file(), "no saved package")
+    def test_live_roles_expand_in_recipe_order_and_refuse_retired_pages(self):
+        api = plot.balance_api()
+        pages = ("balancing.second.pdf", "balancing.first.pdf")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(api, "PAGES", pages):
+            args = self.arguments(Path(tmp), "--role", "balancing.first",
+                                  "--role", "multiplicity.composite", "--role", "balancing.second")
+            plot.resolve_cold_inputs(args)
+            self.assertEqual(args.role, ["multiplicity.composite", api.ROLE])
+            self.assertEqual(args._balance_pages, list(pages))
+            self.assertEqual(plot._figure_identity(args)[1], plot.PAGE_SUBSET_VERSION)
+            for selector in ("--role", "--page"):
+                retired = self.arguments(Path(tmp), selector, "balancing.closure-meson-evolution")
+                with self.assertRaisesRegex(ValueError, "unknown"):
+                    plot.resolve_cold_inputs(retired)
+            repeated = self.arguments(Path(tmp), "--role", api.ROLE, "--role", "balancing.first")
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                plot.resolve_cold_inputs(repeated)
 
     def test_independent_page_selects_only_the_requested_comparison(self):
         role = "balancing.trigger_comparison"

@@ -105,8 +105,17 @@ class SavedResults:
             roles[bind["role"]] = list(bind["pages"])
         return roles
 
-    def figure_roles(self, *, legacy=False):
+    def figure_roles(self, *, legacy=False, live=False):
+        """List shipped images by default, or current recipes for a new render."""
         roles = self.roles()
+        if live:
+            from pipeline.epjc.workflow import ROLE, select_pages
+            if ROLE in roles:
+                roots = {p for role, names in roles.items() if role != ROLE for p in names}
+                pages = list(select_pages())
+                if any(p in roots or Path(p).stem in roles for p in pages):
+                    raise ValueError("balance recipe conflicts with a saved page or role")
+                roles[ROLE] = pages
         if legacy:
             return roles
         for pdf in roles.pop("balancing.full_flavour", []):

@@ -966,7 +966,7 @@ See [summed baryon-to-meson comparison](workflow.md#compare-summed-baryon-and-me
 
 The same source flags apply to `plot render` and `plot verify`. The default is the paper. For a study or copied package add `--results DIR --sha256 PIN`. To render, add `--output NEW_DIR`. Select one or more `--page STEM` entries from the list. The same selector accepts a filename ending in `.png` or `.pdf`. For saved results, `--role ROLE` selects groups. Use either page or role selection. The legacy `--figure` spelling in the low-level renderer denotes a role.
 
-Older scripts can use `plot list --legacy-roles` and `results list --legacy-roles` to group the 12 signed paper pages under `balancing.full_flavour`. The default lists each page separately. Both layouts count each page once.
+For paper packages, `plot list` reports what the current recipes render. `results list` reports files in the supplied package. Both accept `--legacy-roles` to group their signed pages under `balancing.full_flavour`. The default lists each page separately. Both layouts count each page once.
 
 For a study, `--tune NAME`, `--profile ID` and `--reference NAME` control the catalogue and rendering. Repeat tune and profile selectors as needed. Profile selection excludes separate projections. A directory produces verified pairs. A study PDF collects the same selected pages for reading. Verify a directory with `plot verify DIR --figure-sha FIGURE_PIN` and the original source flags.
 

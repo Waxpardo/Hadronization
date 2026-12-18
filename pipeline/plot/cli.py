@@ -75,7 +75,7 @@ def parser():
         if action == 'render':
             cmd.add_argument('--output', required=True, type=Path)
             page_option(cmd)
-            cmd.add_argument('--role', action='append', help='ROOT role including all of its pages')
+            cmd.add_argument('--role', action='append', help='figure role from plot list, repeatable')
         if action != 'list':
             cmd.add_argument('--work-dir', type=Path, help='optional reusable ROOT build directory')
     return top
@@ -95,14 +95,13 @@ def study_plot(args, record):
 
 
 def saved_plot(args, saved):
-    from pipeline.epjc.workflow import ROLE
     if any(getattr(args, field, None) for field in ('tune', 'profile', 'reference')):
         raise ValueError('tune, profile and reference selection require a tune study')
     if args.action == 'list':
         if hasattr(saved, 'role_listing'):
             roles = saved.role_listing(style=args.plot_config)
         else:
-            roles = saved.figure_roles(legacy=args.legacy_roles)
+            roles = saved.figure_roles(legacy=args.legacy_roles, live=True)
         print(json.dumps(roles, indent=2, sort_keys=True))
         return
     verifying = args.action == 'verify'
@@ -119,19 +118,9 @@ def saved_plot(args, saved):
     else:
         if args.page and args.role:
             raise ValueError('use --page or --role, not both')
-        pages = args.page or []
-        if args.role:
-            roles = saved.roles() if not hasattr(saved, 'role_listing') else {}
-            singles = {Path(p).stem: p for p in roles.get(ROLE, [])}
-            if any(role in singles for role in args.role):
-                for role in args.role:
-                    if role not in singles and role not in roles:
-                        raise ValueError('unknown figure role '+role)
-                    pages.extend([singles[role]] if role in singles else roles[role])
-            else:
-                for role in args.role:
-                    cmd.extend(['--role', role])
-        for page in pages:
+        for role in args.role or []:
+            cmd.extend(['--role', role])
+        for page in args.page or []:
             cmd.extend(['--page', page])
     with TemporaryDirectory(prefix='hadronization-') as tmp:
         status = subprocess.run(cmd + ['--work-dir', str(args.work_dir or tmp)]).returncode

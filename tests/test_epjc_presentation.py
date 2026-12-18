@@ -1,8 +1,6 @@
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
-from pipeline.epjc.presentation import SCIENCE, epsilon_bounds, validate_source, values
+from pipeline.epjc.tables import SCIENCE, epsilon_bounds, validate_source, values
 
 
 class PresentationTest(unittest.TestCase):
@@ -42,7 +40,7 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(values('x', estimate), dict(x=None, x_se=None, x_status='undefined'))
 
     def test_activity_panels_vary_one_tune_at_a_time(self):
-        from pipeline.epjc.presentation import ALIASES, TRIGGERS, activity_ratios
+        from pipeline.epjc.tables import ALIASES, TRIGGERS, activity_ratios
         # Identical deletions in two independent samples cannot cancel.
         sample = dict(center=.5, delete_one=[.49, .51]*5, center_status='AVAILABLE',
                       uncertainty_status='AVAILABLE', reasons=[])
@@ -74,30 +72,63 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(len(caps), 2)
         self.assertEqual(list(bars[0].get_segments()[0][:, 1]), [.7, 1.3])
         with self.assertRaisesRegex(ValueError, 'clips'):
-            panel(ax, (-1, 1.2, .2))
+            panel(ax, (-1, 1.2, .2), ylabel='x', labels=['a', 'b', 'c'])
 
-    def test_integrated_panels_plot_each_fraction_and_correction(self):
+    def test_integrated_pairs_keep_units_errors_and_bin_edges(self):
         try:
             import matplotlib.pyplot as plt
         except ImportError:
             self.skipTest('Matplotlib unavailable')
-        from pipeline.epjc.presentation import TUNE_STYLES, TRIGGERS, integrated_plot
+        from pipeline.epjc.presentation import PLOTS, TUNE_STYLES, TRIGGERS
 
-        estimates = {'S': .855, 'epsilon': .145, 'coverage': .49, 'baryon': .2, 'meson': .8}
-        estimates.update({field+'_se': .001 for field in estimates})
-        tables = {
-            'closure': [dict(estimates, trigger_pdg=p, tune=tune, class_id=0)
-                        for p in TRIGGERS for tune in TUNE_STYLES],
-            'corrections': [dict(sector=sector, tune=tune, class_id=0, C=1.003, C_se=.0005)
-                            for sector in ('charm', 'beauty') for tune in TUNE_STYLES],
-        }
-        with patch('pipeline.epjc.presentation.save_plot') as save:
-            integrated_plot(tables, Path('.'))
-        fig, output, stem = save.call_args.args
-        self.addCleanup(plt.close, fig)
-        self.assertEqual((output, stem), (Path('.'), 'integrated'))
-        for ax, count, value in zip(fig.axes, (12, 12, 12, 6, 12, 12),
-                                    (85.5, 14.5, 49, 1.003, 20, 80)):
-            self.assertEqual(len(ax.containers), count)
-            for errorbar in ax.containers:
-                self.assertAlmostEqual(errorbar.lines[0].get_ydata()[0], value)
+        estimates = dict(S=.855, epsilon=.145, shown=.4, coverage=.49, baryon=.2, meson=.8)
+        estimates.update({key+'_se': .001 for key in estimates})
+        tables = {'closure': [dict(estimates, trigger_pdg=p, tune=tune, class_id=0)
+                              for p in TRIGGERS for tune in TUNE_STYLES]}
+        for stem, expected in [('integrated', (.855, 14.5)), ('displayed', (.4, 49)),
+                               ('composition', (20, 80))]:
+            with self.subTest(stem=stem):
+                fig = PLOTS[stem](tables)
+                self.addCleanup(plt.close, fig)
+                self.assertEqual(len(fig.axes), 2)
+                for ax, value in zip(fig.axes, expected):
+                    self.assertEqual(len(ax.containers), 12)
+                    self.assertEqual(list(ax.get_xticks()), [-.5, .5, 1.5, 2.5, 3.5])
+                    self.assertEqual(list(ax.get_xticks(minor=True)), [0, 1, 2, 3])
+                    self.assertTrue(ax.get_ylabel())
+                    self.assertNotIn('=', ax.get_ylabel())
+                    self.assertEqual(ax.xaxis.get_minor_ticks()[0].tick1line.get_markersize(), 0)
+                    for bar in ax.containers:
+                        self.assertAlmostEqual(bar.lines[0].get_ydata()[0], value)
+                        endpoints = bar.lines[2][0].get_segments()[0][:, 1]
+                        self.assertAlmostEqual(endpoints[1]-value, .1 if value > 1 else .001)
+
+    def test_trigger_views_keep_class_order_and_paired_scales(self):
+        try:
+            import matplotlib.pyplot as plt
+        except ImportError:
+            self.skipTest('Matplotlib unavailable')
+        from pipeline.epjc.presentation import CHANNELS, PLOTS, PUBLICATION_STYLE, TUNE_STYLES
+
+        ratios = [dict(os_meson_pdg=p, class_id=c, tune=t, displayed=True,
+                       K_raw=1+c/100, K_raw_se=.002, K_corrected=1+c/200, K_corrected_se=.001)
+                  for t in TUNE_STYLES for c in range(12)
+                  for sector in CHANNELS.values() for p in sector]
+        for name, classes in [('trigger-selected', [0, 1, 6, 10]),
+                              ('channels-beauty-mesons', [0, *range(11, 0, -1)])]:
+            with self.subTest(name=name), plt.rc_context(PUBLICATION_STYLE):
+                fig = PLOTS[name]({'ratios': ratios})
+                self.addCleanup(plt.close, fig)
+                fig.canvas.draw()
+                renderer = fig.canvas.get_renderer()
+                header = fig.texts[0].get_window_extent(renderer)
+                first_panel = fig.axes[0].get_tightbbox(renderer)
+                self.assertLess(first_panel.ymax, header.ymin)
+                raw, corrected = fig.axes[0], fig.axes[2 if name == 'trigger-selected' else 1]
+                self.assertEqual(raw.get_ylim(), corrected.get_ylim())
+                for ax, divisor in [(raw, 100), (corrected, 200)]:
+                    self.assertNotIn('=', ax.get_ylabel())
+                    self.assertIn('K_a', ax.get_ylabel())
+                    self.assertEqual([bar.lines[0].get_ydata()[0] for bar in ax.containers],
+                                     [1+c/divisor for c in classes] * 3)
+                    self.assertEqual(list(ax.get_xticks()), [i-.5 for i in range(len(classes)+1)])
