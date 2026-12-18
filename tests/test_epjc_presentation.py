@@ -92,7 +92,7 @@ class PresentationTest(unittest.TestCase):
         estimates.update({key+'_se': .001 for key in estimates})
         tables = {'closure': [dict(estimates, trigger_pdg=p, tune=tune, class_id=0)
                               for p in TRIGGERS for tune in TUNE_STYLES]}
-        for stem, expected in [('integrated', (.855, 14.5)), ('displayed', (.4,)),
+        for stem, expected in [('integrated', (85.5, 14.5)), ('displayed', (.4,)),
                                ('coverage', (49,)), ('composition', (20, 80))]:
             with self.subTest(stem=stem):
                 fig = PLOTS[stem](tables)
@@ -104,6 +104,7 @@ class PresentationTest(unittest.TestCase):
                     self.assertEqual(list(ax.get_xticks()), [-.5, .5, 1.5, 2.5, 3.5])
                     self.assertEqual(list(ax.get_xticks(minor=True)), [0, 1, 2, 3])
                     self.assertTrue(ax.get_ylabel())
+                    self.assertEqual('(%)' in ax.get_ylabel(), stem != 'displayed')
                     self.assertNotIn('=', ax.get_ylabel())
                     self.assertEqual(ax.xaxis.get_minor_ticks()[0].tick1line.get_markersize(), 0)
                     for bar in ax.containers:
@@ -143,8 +144,10 @@ class PresentationTest(unittest.TestCase):
                        K_raw=1+c/100, K_raw_se=.002, K_corrected=1+c/200, K_corrected_se=.001)
                   for t in TUNE_STYLES for c in range(12)
                   for sector in CHANNELS.values() for p in sector]
-        for name, classes in [('trigger-ratio', [0] * len(CHANNELS['charm'])),
-                              ('trigger-selected', [0, 1, 6, 10]),
+        for name, classes in [('trigger-ratio-charm', [0] * len(CHANNELS['charm'])),
+                              ('trigger-ratio-beauty', [0] * len(CHANNELS['beauty'])),
+                              ('trigger-selected-charm', [0, 1, 6, 10]),
+                              ('trigger-selected-beauty', [0, 1, 6, 10]),
                               ('channels-beauty-mesons', [0, *range(11, 0, -1)])]:
             with self.subTest(name=name), plt.rc_context(PUBLICATION_STYLE):
                 fig = PLOTS[name]({'ratios': ratios})
@@ -154,14 +157,20 @@ class PresentationTest(unittest.TestCase):
                 header = fig.texts[0].get_window_extent(renderer)
                 first_panel = fig.axes[0].get_tightbbox(renderer)
                 self.assertLess(first_panel.ymax, header.ymin)
-                if name != 'trigger-ratio':  # Integrated charm and beauty use different species.
-                    self.assert_stacked(fig.axes[::2])
-                    self.assert_stacked(fig.axes[1::2])
+                if name.startswith('trigger-'):
+                    self.assertEqual(len(fig.axes), 2)
+                    sector = name.rsplit('-', 1)[1]
+                    self.assertIn(r'\mathrm{c}' if sector == 'charm' else r'\mathrm{b}',
+                                  fig.axes[0].texts[0].get_text())
+                self.assert_stacked(fig.axes[::2])
+                self.assert_stacked(fig.axes[1::2])
                 for left, right in zip(fig.axes[::2], fig.axes[1::2]):
                     self.assertAlmostEqual(left.get_position().x1, right.get_position().x0)
                     self.assertEqual(left.get_ylim(), right.get_ylim())
                 for ax in fig.axes:
                     self.assertFalse(ax.patches)  # No shaded percentile bands.
+                    self.assertFalse(any(line.get_transform() is ax.get_xaxis_transform()
+                                         for line in ax.lines))  # No vertical separators.
                     self.assertFalse(ax.get_title(loc='left'))
                     self.assertTrue(ax.texts)
                     for text in ax.texts:

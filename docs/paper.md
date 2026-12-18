@@ -8,17 +8,17 @@ The paper recipe is restricted to the authenticated HF_RUN3_V1 campaign.
 
 ## Open or render saved results
 
-Use `results list` for the 83 archived pairs and `plot list` for new renders. The latter has 71 original ROOT pages and 18 A–D pages. Both use `pdfs/` and `pngs/` within the figure directory. Each PNG is a 300 dpi raster of its final PDF. A new render uses the signed counts and joint block estimates in the archive and leaves the original images intact.
+Use `results list` for the 83 archived pairs and `plot list` for new renders. The latter has 71 original ROOT pages and 20 A–D pages. Both use `pdfs/` and `pngs/` within the figure directory. Each PNG is a 300 dpi raster of its final PDF. A new render uses the signed counts and joint block estimates in the archive and leaves the original images intact.
 
 Set WORK to an existing writable directory outside the checkout. Choose new destinations and save the printed render digest as PIN.
 
     ./hadronization results verify
     ./hadronization plot list
-    ./hadronization plot render --page balancing.integrated --page balancing.trigger-ratio \
+    ./hadronization plot render --page balancing.integrated --page balancing.trigger-ratio-charm \
       --output "$WORK/figures"
     ./hadronization plot verify "$WORK/figures" --figure-sha "$PIN"
 
-For all A–D figures, replace the two page selectors with `--role balancing.full_flavour`. This selection includes the six numerical tables and requires no ROOT read. To draw the first eight views below, pass their names as repeated `--page` arguments with the `balancing.` prefix. Omit the page selectors for the full set. The [installation guide](installation.md) lists the ROOT and Matplotlib dependencies. No manuscript files are needed. To check the saved tables against the independent counter implementation run
+For all A–D figures, replace the two page selectors with `--role balancing.full_flavour`. This selection includes the six numerical tables and requires no ROOT read. To draw the first ten views below, pass their names as repeated `--page` arguments with the `balancing.` prefix. Omit the page selectors for the full set. The [installation guide](installation.md) lists the ROOT and Matplotlib dependencies. No manuscript files are needed. To check the saved tables against the independent counter implementation run
 
     python3 tests/epjc_oracle.py data/results/figures/balance.json.gz data/results/figures/tables
 
@@ -59,7 +59,7 @@ independent SHA-256 pins of package-manifest.json and index.json.
 
 ## Reading the results
 
-The first eight views form a suggested paper sequence. Each name takes the prefix `balancing.`. For example, use `--page balancing.displayed` for the displayed yield or `--page balancing.coverage` for its share of the full balance.
+The first ten views form a suggested paper sequence. Each name takes the prefix `balancing.`. For example, use `--page balancing.displayed` for the displayed yield or `--page balancing.coverage` for its share of the full balance.
 
 | View | Reading | Table |
 | --- | --- | --- |
@@ -69,8 +69,10 @@ The first eight views form a suggested paper sequence. Each name takes the prefi
 | C · `composition` | Baryonic and mesonic shares by trigger | closure.csv |
 | C · `baryon-evolution` | Baryonic shares by multiplicity, with D⁰ and B⁺ above the Λ triggers | closure.csv, activity_ratios.csv |
 | D · `trigger-activity` | Ratio C of the two full sums, separately for charm and beauty | corrections.csv |
-| D · `trigger-ratio` | Integrated raw and corrected K by displayed associate | ratios.csv |
-| D · `trigger-selected` | Λ associates in the pooled, 0–1%, 40–50% and 80–90% samples | ratios.csv |
+| D · `trigger-ratio-charm` | Integrated raw and corrected K by displayed charm associate | ratios.csv |
+| D · `trigger-ratio-beauty` | Integrated raw and corrected K by displayed beauty associate | ratios.csv |
+| D · `trigger-selected-charm` | Λc associates in the pooled and three selected classes | ratios.csv |
+| D · `trigger-selected-beauty` | Λb associates in the pooled and three selected classes | ratios.csv |
 
 For all eleven classes, use `closure-evolution`, `deficit-evolution`,
 `displayed-evolution`, `coverage-evolution` and `meson-evolution`.
@@ -79,21 +81,23 @@ shares on a log scale. Four `channels-{charm,beauty}-{mesons,baryons}`
 pages show each displayed channel. All K plots put raw ratios on the
 left and corrected ratios on the right, with matched scales in each row.
 The beauty channel labels give the numerator associate first.
-On `trigger-ratio`, charm species are labelled along the top edge and
-beauty species along the bottom. On `partner-fractions`, the two
+On both integrated K pages the x-axis labels give the associate for
+the meson trigger. On `partner-fractions`, the two
 beauty rows have their own labels because their charges differ.
-In `trigger-selected`, the charm associate is anti-Λc and the beauty pair
+On the selected pages the charm associate is anti-Λc and the beauty pair
 is anti-Λb for the Λb trigger and Λb for the B⁺ trigger.
 
 Bin edges delimit categories of equal graphical width. Horizontal lines
 span one category. Vertical bars show one jackknife standard error and
-may be smaller than the marker. On the D scans, a vertical line
-separates All (0–100%) from the disjoint classes. The selected view
-follows All with 0–1%, 40–50% and 80–90%. The dotted unit line
+may be smaller than the marker. On the D scans, All denotes the pooled
+0–100% sample. The selected pages show All followed by 0–1%, 40–50%
+and 80–90%. The dotted unit line
 on the corrected ratios is the common-composition prediction. Compare
 raw K to C using the separate closure-ratio panel. For the displayed
 set, summing the individual fractions gives the displayed sum divided
-by the full sum. The summed yields are per trigger and shares are in percent.
+by the full sum. Plots show full balance and deficit as percentages that sum to 100%.
+The displayed yield is per trigger and shares are percentages. Tables
+retain the original per-trigger yields and dimensionless fractions.
 
 The integrated sample pools counts. Eleven disjoint classes follow the
 nominal tune-specific percentiles. Each trigger contributes to the

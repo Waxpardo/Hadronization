@@ -60,7 +60,7 @@ Set `FIGURE_SHA` to the digest printed after rendering. Use the same input packa
 
 ```sh
 ./hadronization doctor --task render
-./hadronization plot render --page multiplicity.composite --page balancing.trigger-ratio \
+./hadronization plot render --page multiplicity.composite --page balancing.trigger-ratio-charm \
   --output "$WORK/selected"
 ./hadronization plot verify "$WORK/selected" --figure-sha "$FIGURE_SHA"
 ```
@@ -78,7 +78,8 @@ Open `$WORK/selected/pdfs/multiplicity.composite.pdf` or its PNG under `pngs/`. 
 | Full-flavour figures from saved counts | `balancing.full_flavour` |
 | Displayed yield | `balancing.displayed` |
 | Displayed share of full balance | `balancing.coverage` |
-| Trigger ratios for selected classes | `balancing.trigger-selected` |
+| Integrated trigger ratios | `balancing.trigger-ratio-charm`, `balancing.trigger-ratio-beauty` |
+| Trigger ratios for selected classes | `balancing.trigger-selected-charm`, `balancing.trigger-selected-beauty` |
 
 Use `plot list` for current recipes and `results list` for archived files. See [the paper figure guide](paper.md#reading-the-results) for all A–D pages.
 

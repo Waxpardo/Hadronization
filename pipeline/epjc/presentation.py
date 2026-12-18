@@ -194,7 +194,7 @@ def activity_labels(classes):
 # Integrated and activity views use the same symbols, units and signed counts.
 # The last two tuples are (minimum, maximum, tick step) for the two views.
 FIELDS = {
-    'S': ('Full balance', r'\sum_a Y_{t,a}', 1, (.805, .895, .02), (.77, .93, .04)),
+    'S': ('Full balance', r'\sum_a Y_{t,a}', 100, (80.5, 89.5, 2), (77, 93, 4)),
     'epsilon': ('Closure deficit', r'\epsilon_t', 100, (10.5, 19.5, 2), (7, 23, 4)),
     'shown': ('Displayed yield', r'\sum_{\mathrm{disp}}Y_{t,a}', 1, (.23, .54, .05), (.20, .59, .08)),
     'coverage': ('Displayed share', r'\sum_{\mathrm{disp}} b_{t,a}', 100, (26, 64, 10), (24, 68, 10)),
@@ -258,12 +258,6 @@ def activity_plot(tables, *, field):
     return fig
 
 
-def divider(ax, edge, color='#bcbcbc'):
-    # Reserve the top 29 pt for the in-panel label on both Matplotlib builds.
-    height = ax.get_window_extent().height * 72 / ax.figure.dpi
-    ax.axvline(edge, ymax=1-29/height, color=color, lw=.7, zorder=0)
-
-
 def partner_plot(tables):
     partners = {(r['trigger_pdg'], abs(r['os_pdg']), r['tune']): r
                 for r in tables['partners'] if r['class_id'] == 0 and r['displayed']}
@@ -279,7 +273,6 @@ def partner_plot(tables):
                 plot_categories(ax, tune, rows, 'b', scale=100)
             panel(ax, (.011, 110, None), log=True, labels=species_labels(species),
                   ylabel=r'$b_{t,a}$ (%)')
-            divider(ax, 2.5 if species is CHARM else 3.5)
     return fig
 
 
@@ -299,24 +292,32 @@ def k_label(field, *, activity=False):
     return '$K_a^{' + tag + '}$'
 
 
-def trigger_plot(tables):
+def trigger_plot(tables, *, sector, selected=False):
+    """Compare both K definitions for one flavour on matching scales."""
     rows = trigger_data(tables)
-    titles = [(title, title) for title in RATIO_TITLES.values()]
-    fig, grid = publication_panels(titles, 'Associate species for the meson trigger', height=148,
-                                   paired=True, distinct_x=(0, 1), note='Multiplicity integrated')
-    for axes, species in zip(grid, CHANNELS.values()):
-        for ax, field in zip(axes, RATIOS):
-            for tune in TUNE_STYLES:
-                plot_categories(ax, tune, [rows[p, 0, tune] for p in species], field)
-            panel(ax, (.45, 1.55, .25), unity=True, labels=species_labels(species),
-                  ylabel=k_label(field))
-            divider(ax, 2.5 if species is CHARM else 3.5)
+    title = RATIO_TITLES[sector]
+    if selected:
+        pdg = 4122 if sector == 'charm' else 5122
+        bins = [(pdg, c) for c in SELECTED]
+        labels = activity_labels(SELECTED)
+        limits = (.8, 1.52, .2)
+        xlabel = ACTIVITY
+        note = r'$\Lambda$ associates, selected classes'
+    else:
+        species = CHANNELS[sector]
+        bins = [(p, 0) for p in species]
+        labels = species_labels(species)
+        limits = (.45, 1.55, .25)
+        xlabel = 'Associate species for the meson trigger'
+        note = 'Multiplicity integrated'
+
+    fig, grid = publication_panels([(title, title)], xlabel, height=148, paired=True,
+                                   short_bins=selected, note=note)
+    for ax, field in zip(grid[0], RATIOS):
+        for tune in TUNE_STYLES:
+            plot_categories(ax, tune, [rows[p, c, tune] for p, c in bins], field)
+        panel(ax, limits, unity=True, labels=labels, ylabel=k_label(field, activity=selected))
     return fig
-
-
-def comparison_axis(ax, limits, label, classes):
-    panel(ax, limits, unity=True, labels=activity_labels(classes), ylabel=label)
-    divider(ax, .5, color='#8f8f8f')  # Pooled sample, then disjoint classes.
 
 
 def correction_plot(tables):
@@ -327,22 +328,8 @@ def correction_plot(tables):
     for ax, sector in zip(grid[0], CHANNELS):
         for tune in TUNE_STYLES:
             plot_categories(ax, tune, [rows[sector, c, tune] for c in classes], 'C')
-        comparison_axis(ax, (.97, 1.021, .01), r'$C^{(m)}$', classes)
-    return fig
-
-
-def lambda_plot(tables):
-    """A compact comparison at the three specified activity percentiles."""
-    rows = trigger_data(tables)
-    classes = SELECTED
-    titles = [(title, title) for title in RATIO_TITLES.values()]
-    fig, grid = publication_panels(titles, ACTIVITY, height=132, short_bins=True, paired=True,
-                                   note=r'$\Lambda$ associates, selected classes')
-    for axes, pdg in zip(grid, (4122, 5122)):
-        for ax, field in zip(axes, RATIOS):
-            for tune in TUNE_STYLES:
-                plot_categories(ax, tune, [rows[pdg, c, tune] for c in classes], field)
-            comparison_axis(ax, (.8, 1.52, .2), k_label(field, activity=True), classes)
+        panel(ax, (.97, 1.021, .01), unity=True, labels=activity_labels(classes),
+              ylabel=r'$C^{(m)}$')
     return fig
 
 
@@ -380,7 +367,8 @@ def channel_plot(tables, *, sector, kind):
         for ax, field in zip(axes, RATIOS):
             for tune in TUNE_STYLES:
                 plot_categories(ax, tune, [rows[pdg, c, tune] for c in classes], field)
-            comparison_axis(ax, channel_limits(pdg), k_label(field, activity=True), classes)
+            panel(ax, channel_limits(pdg), unity=True, labels=activity_labels(classes),
+                  ylabel=k_label(field, activity=True))
     return fig
 
 
@@ -392,8 +380,9 @@ PLOTS = {
     'composition': partial(integrated_plot, fields=('baryon', 'meson')),
     'baryon-evolution': partial(activity_plot, field='baryon'),
     'trigger-activity': correction_plot,
-    'trigger-ratio': trigger_plot,
-    'trigger-selected': lambda_plot,
+    **{f'trigger-ratio-{sector}': partial(trigger_plot, sector=sector) for sector in CHANNELS},
+    **{f'trigger-selected-{sector}': partial(trigger_plot, sector=sector, selected=True)
+       for sector in CHANNELS},
     'closure-evolution': partial(activity_plot, field='S'),
     'deficit-evolution': partial(activity_plot, field='epsilon'),
     'displayed-evolution': partial(activity_plot, field='shown'),
