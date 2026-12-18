@@ -2,7 +2,7 @@
 
 [Documentation index](../README.md#documentation)
 
-The configured published package contains numerical results and 83 PDF/PNG pairs for
+The configured published package contains numerical results and 91 PDF/PNG pairs for
 300 million accepted events. The package may live outside the Git checkout; run `./hadronization data inspect` to see its location. Pick the earliest stage that has the
 information you need.
 
@@ -42,8 +42,8 @@ A Git checkout with Python 3.9 or later and access to the configured results pac
 ./hadronization results list --results published
 ```
 
-Verification checks the exact file set and 201 file digests against the
-repository's independent manifest pin, including all 83 PDF/PNG pairs.
+Verification checks the exact file set and 217 file digests against the
+repository's independent manifest pin, including all 91 PDF/PNG pairs.
 It refuses undeclared files, including OS metadata such as `.DS_Store`.
 Use a pristine package directory or preserve the extra files elsewhere.
 Keep the original manifest and its pin.
@@ -184,7 +184,7 @@ manifest. Use the checkout's software and the same dependencies as for the
 published package. A copy of the published package uses the pin below.
 
 ```sh
-PACKAGE_SHA=926a8ba0094de5c0c5c63d148723909532975980bb3d7c4f639384d7e371e77f
+PACKAGE_SHA=fac37c10ce4261c193d95c428cf1eaf0947ed7cac0140b01785f4ce23ae06410
 RESULTS_DIR="$(python3 -c 'from pipeline.locations import location; print(location("results"))')"
 cp -R "$RESULTS_DIR" "$WORK/portable-results"
 ./hadronization results verify --results "$WORK/portable-results" \

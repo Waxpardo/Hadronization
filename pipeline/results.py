@@ -17,7 +17,7 @@ from pipeline.dataset import (PARENTS, ROOT, accepted_receipt, accepted_revision
 
 PUBLISHED = ROOT / "data/results"
 ACCEPTED_SHA256 = "7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e"
-PUBLISHED_SHA256 = "926a8ba0094de5c0c5c63d148723909532975980bb3d7c4f639384d7e371e77f"
+PUBLISHED_SHA256 = "fac37c10ce4261c193d95c428cf1eaf0947ed7cac0140b01785f4ce23ae06410"
 PACKAGE_SCHEMA = "hadronization_portable_collaboration_package_v2"
 INDEPENDENT_PACKAGE_SCHEMA = "hadronization_independent_results_package_v1"
 TRIGGER_COMPARISON = "balancing.trigger_comparison"

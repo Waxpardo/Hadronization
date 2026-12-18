@@ -4,7 +4,7 @@
 
 ## Check the published analysis
 
-Run `./hadronization results verify` for exact membership and digests of the 201 shipped artifacts. The independent pin is in [the quickstart](quickstart.md). The earlier 170-member package is identified separately by `data/accepted/manifest.json`. Its numerical files and 71 image pairs remain unchanged.
+Run `./hadronization results verify` for exact membership and digests of the 217 shipped artifacts. The independent pin is in [the quickstart](quickstart.md). The earlier 170-member package is identified separately by `data/accepted/manifest.json`. Its numerical files and 71 image pairs remain unchanged.
 
 ```sh
 ./hadronization package verify --package "$PWD/data/results" \

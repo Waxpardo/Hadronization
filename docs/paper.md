@@ -8,7 +8,7 @@ The paper recipe is restricted to the authenticated HF_RUN3_V1 campaign.
 
 ## Open or render saved results
 
-Use `results list` for the 83 archived pairs and `plot list` for new renders. The latter has 71 original ROOT pages and 20 A–D pages. Both use `pdfs/` and `pngs/` within the figure directory. Each PNG is a 300 dpi raster of its final PDF. A new render uses the signed counts and joint block estimates in the archive and leaves the original images intact.
+The shipped package and the default render both contain 91 PDF/PNG pairs. Use `results list` to inspect saved files and `plot list` to select pages for a new render. Both use `pdfs/` and `pngs/` within the figure directory. Each PNG is a 300 dpi raster of its final PDF. A new render uses the signed counts and joint block estimates in the archive and leaves the original images intact.
 
 Set WORK to an existing writable directory outside the checkout. Choose new destinations and save the printed render digest as PIN.
 
@@ -59,21 +59,22 @@ independent SHA-256 pins of package-manifest.json and index.json.
 
 ## Reading the results
 
-The first ten views form a suggested paper sequence. Each name takes the prefix `balancing.`. For example, use `--page balancing.displayed` for the displayed yield or `--page balancing.coverage` for its share of the full balance.
+The first ten views form a suggested paper sequence. The eight **bold** names cover the closure, displayed fraction, baryonic evolution and trigger comparisons. Each name takes the prefix `balancing.`. For example, use `--page balancing.displayed` for the displayed yield or `--page balancing.coverage` for its share of the full balance.
 
-| View | Reading | Table |
-| --- | --- | --- |
-| A · `integrated` | Full sum per trigger and closure deficit ε | closure.csv |
-| B · `displayed` | Summed yield in Figs. 4–7 | closure.csv |
-| B · `coverage` | Displayed share of the full balance | closure.csv |
-| C · `composition` | Baryonic and mesonic shares by trigger | closure.csv |
-| C · `baryon-evolution` | Baryonic shares by multiplicity, with D⁰ and B⁺ above the Λ triggers | closure.csv, activity_ratios.csv |
-| D · `trigger-activity` | Ratio C of the two full sums, separately for charm and beauty | corrections.csv |
-| D · `trigger-ratio-charm` | Integrated raw and corrected K by displayed charm associate | ratios.csv |
-| D · `trigger-ratio-beauty` | Integrated raw and corrected K by displayed beauty associate | ratios.csv |
-| D · `trigger-selected-charm` | Λc associates in the pooled and three selected classes | ratios.csv |
-| D · `trigger-selected-beauty` | Λb associates in the pooled and three selected classes | ratios.csv |
+| View | Reading | Figures | Table |
+| --- | --- | --- | --- |
+| A · **`integrated`** | Full sum per trigger and closure deficit ε | [PDF](../data/results/figures/pdfs/balancing.integrated.pdf) · [PNG](../data/results/figures/pngs/balancing.integrated.png) | [closure.csv](../data/results/figures/tables/closure.csv) |
+| B · `displayed` | Summed yield in Figs. 4–7 | [PDF](../data/results/figures/pdfs/balancing.displayed.pdf) · [PNG](../data/results/figures/pngs/balancing.displayed.png) | [closure.csv](../data/results/figures/tables/closure.csv) |
+| B · **`coverage`** | Displayed share of the full balance | [PDF](../data/results/figures/pdfs/balancing.coverage.pdf) · [PNG](../data/results/figures/pngs/balancing.coverage.png) | [closure.csv](../data/results/figures/tables/closure.csv) |
+| C · `composition` | Baryonic and mesonic shares by trigger | [PDF](../data/results/figures/pdfs/balancing.composition.pdf) · [PNG](../data/results/figures/pngs/balancing.composition.png) | [closure.csv](../data/results/figures/tables/closure.csv) |
+| C · **`baryon-evolution`** | Baryonic shares by multiplicity, with D⁰ and B⁺ above the Λ triggers | [PDF](../data/results/figures/pdfs/balancing.baryon-evolution.pdf) · [PNG](../data/results/figures/pngs/balancing.baryon-evolution.png) | [closure.csv](../data/results/figures/tables/closure.csv), [activity_ratios.csv](../data/results/figures/tables/activity_ratios.csv) |
+| D · **`trigger-activity`** | Ratio C of the two full sums, separately for charm and beauty | [PDF](../data/results/figures/pdfs/balancing.trigger-activity.pdf) · [PNG](../data/results/figures/pngs/balancing.trigger-activity.png) | [corrections.csv](../data/results/figures/tables/corrections.csv) |
+| D · **`trigger-ratio-charm`** | Integrated raw and corrected K by displayed charm associate | [PDF](../data/results/figures/pdfs/balancing.trigger-ratio-charm.pdf) · [PNG](../data/results/figures/pngs/balancing.trigger-ratio-charm.png) | [ratios.csv](../data/results/figures/tables/ratios.csv) |
+| D · **`trigger-ratio-beauty`** | Integrated raw and corrected K by displayed beauty associate | [PDF](../data/results/figures/pdfs/balancing.trigger-ratio-beauty.pdf) · [PNG](../data/results/figures/pngs/balancing.trigger-ratio-beauty.png) | [ratios.csv](../data/results/figures/tables/ratios.csv) |
+| D · **`trigger-selected-charm`** | Λc associates in the pooled and three selected classes | [PDF](../data/results/figures/pdfs/balancing.trigger-selected-charm.pdf) · [PNG](../data/results/figures/pngs/balancing.trigger-selected-charm.png) | [ratios.csv](../data/results/figures/tables/ratios.csv) |
+| D · **`trigger-selected-beauty`** | Λb associates in the pooled and three selected classes | [PDF](../data/results/figures/pdfs/balancing.trigger-selected-beauty.pdf) · [PNG](../data/results/figures/pngs/balancing.trigger-selected-beauty.png) | [ratios.csv](../data/results/figures/tables/ratios.csv) |
 
+The [full figure directory](../data/results/figures/pdfs/) includes the remaining ten views.
 For all eleven classes, use `closure-evolution`, `deficit-evolution`,
 `displayed-evolution`, `coverage-evolution` and `meson-evolution`.
 The integrated `partner-fractions` page shows the individual displayed

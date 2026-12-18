@@ -11,7 +11,7 @@ Copy `config/locations.example.json` to the ignored `config/locations.local.json
 ./hadronization data verify --scope inputs
 ```
 
-The results check covers all 201 declared members. The inputs check verifies file presence, sizes and small workspace manifests. Add `--hash-inputs` to hash every listed ROOT file. The original query index has historical absolute paths. Moving its files requires an explicit rebind.
+The results check covers all 217 declared members. The inputs check verifies file presence, sizes and small workspace manifests. Add `--hash-inputs` to hash every listed ROOT file. The original query index has historical absolute paths. Moving its files requires an explicit rebind.
 
 For exact verification of the 71 original figures use `./hadronization plot verify-historical --historical-git "$REPOSITORY" --work-dir "$WORK/original" --receipt "$WORK/receipt.json"`. The repository must contain commit `33d4e973fd3e0667199bb9a173a438a85efa52b8`. An independently pinned source bundle is also accepted via `--historical-bundle`. See [reproducibility](reproducibility.md) for the scope of each check.
 

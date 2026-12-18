@@ -134,7 +134,7 @@ These are logical paths under the default data location. Use the configured pack
 
 ### `data/results`
 
-`manifest.json` binds the exact member set, file digests and numerical identity. The current package has 201 members including 71 original and 12 A–D PDF/PNG pairs. `data/accepted/manifest.json` and `data/accepted/figures/manifest.json` preserve the original selection.
+`manifest.json` binds the exact member set, file digests and numerical identity. The current package has 217 members including 71 original and 20 A–D PDF/PNG pairs. `data/accepted/manifest.json` and `data/accepted/figures/manifest.json` preserve the original selection.
 
 ### `data/results/config`
 

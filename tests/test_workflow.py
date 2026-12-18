@@ -20,14 +20,14 @@ class PaperWorkflow(unittest.TestCase):
     def test_archive_is_independent_of_live_recipes(self):
         saved = SavedResults()
         shipped = self.cli('results', 'list')['figure_roles']
-        self.assertEqual(sum(map(len, shipped.values())), 83)
-        self.assertEqual(shipped['balancing.trigger-ratio'], ['balancing.trigger-ratio.pdf'])
+        self.assertEqual(shipped, self.cli('plot', 'list'))
+        self.assertEqual(shipped['balancing.trigger-ratio-charm'], ['balancing.trigger-ratio-charm.pdf'])
         with patch.object(workflow, 'PAGES', ('balancing.future.pdf',)):
             self.assertEqual(saved.figure_roles(), shipped)
             live = saved.figure_roles(live=True)
             self.assertEqual(sum(map(len, live.values())), 72)
             self.assertEqual(live['balancing.future'], ['balancing.future.pdf'])
-            self.assertNotIn('balancing.trigger-ratio', live)
+            self.assertNotIn('balancing.trigger-ratio-charm', live)
         with patch.object(workflow, 'PAGES', ('balancing.integrated.charm.pdf',)):
             with self.assertRaisesRegex(ValueError, 'conflicts'):
                 saved.figure_roles(live=True)

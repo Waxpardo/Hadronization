@@ -74,11 +74,11 @@
     "scientific_definitions": "docs/science.md"
   },
   "results": {
-    "balance_image_pairs": 12,
+    "balance_image_pairs": 20,
     "balance_sha256": "06a556e9884a36fc31998369dcad70a626223c0bfb4029b2285497b73e244b70",
-    "figure_manifest_sha256": "2065bfb6171fe4c7b9b8b8c53f132b7dfcb9a66590183eefffbd55e5ab65e3c0",
-    "manifest_sha256": "926a8ba0094de5c0c5c63d148723909532975980bb3d7c4f639384d7e371e77f",
-    "members": 201,
+    "figure_manifest_sha256": "4f3391e9fb8317a6159b1a6163a762176310fa968f6f929766ee299f7a51d903",
+    "manifest_sha256": "fac37c10ce4261c193d95c428cf1eaf0947ed7cac0140b01785f4ce23ae06410",
+    "members": 217,
     "numerical_manifest_sha256": "d82d0c609e38c48df911e8231922a37c370bd01d4d9f3a929371f57d67f6e262",
     "numerical_root_sha256": "f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4",
     "numerical_values_sha256": "fdc681d5cec7ddc8e4728eafa4b07caaa0b9bd8c9d4c2bf1f38ba0fe87b00271",

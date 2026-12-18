@@ -1,6 +1,8 @@
 # Heavy-flavour balancing
 
-Compare PYTHIA hadronisation tunes using signed heavy-flavour yields, correlations, spectra, activity classes and trigger comparisons. The included paper sample has 100 million accepted events each for Monash, SJ and CP. The archive contains 83 PDF/PNG pairs. A [new render](docs/paper.md) produces the 71 original pages and 20 focused views of closure, displayed coverage, species fractions and trigger ratios.
+Compare PYTHIA hadronisation tunes using signed heavy-flavour yields, correlations, spectra, activity classes and trigger comparisons. The included paper sample has 100 million accepted events each for Monash, SJ and CP. The [paper results](docs/paper.md#reading-the-results) include 71 original figures and 20 views of closure, displayed coverage, species fractions and trigger ratios.
+
+Open the [PDFs](data/results/figures/pdfs/), [PNGs](data/results/figures/pngs/), [balance tables](data/results/figures/tables/) or [numerical exports](data/results/numerical/exports/) directly. The full [render command](docs/paper.md#open-or-render-saved-results) draws all 91 figures from the saved results.
 
 ## Start with the saved results
 

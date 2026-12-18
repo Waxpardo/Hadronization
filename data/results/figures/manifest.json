@@ -3,13 +3,21 @@
     "numerical_package_manifest_sha256": "d82d0c609e38c48df911e8231922a37c370bd01d4d9f3a929371f57d67f6e262",
     "pages": [
       "balancing.integrated.pdf",
-      "balancing.deficit-evolution.pdf",
-      "balancing.coverage-evolution.pdf",
+      "balancing.displayed.pdf",
+      "balancing.coverage.pdf",
+      "balancing.composition.pdf",
       "balancing.baryon-evolution.pdf",
-      "balancing.closure-meson-evolution.pdf",
-      "balancing.partner-fractions.pdf",
-      "balancing.trigger-ratio.pdf",
       "balancing.trigger-activity.pdf",
+      "balancing.trigger-ratio-charm.pdf",
+      "balancing.trigger-ratio-beauty.pdf",
+      "balancing.trigger-selected-charm.pdf",
+      "balancing.trigger-selected-beauty.pdf",
+      "balancing.closure-evolution.pdf",
+      "balancing.deficit-evolution.pdf",
+      "balancing.displayed-evolution.pdf",
+      "balancing.coverage-evolution.pdf",
+      "balancing.meson-evolution.pdf",
+      "balancing.partner-fractions.pdf",
       "balancing.channels-charm-mesons.pdf",
       "balancing.channels-charm-baryons.pdf",
       "balancing.channels-beauty-mesons.pdf",
@@ -21,16 +29,22 @@
     "science_content_sha256": "6d60b120ee9d650ce1e4bf0ddfab973a81e460eef122ba215a5533226167b007",
     "sha256": "06a556e9884a36fc31998369dcad70a626223c0bfb4029b2285497b73e244b70",
     "source_sha256": {
-      "estimator": "2f51888c5ea0ff0d0712f3ddbf5eb2c29cfa499b5420a0f9c97aa944828a7ce8",
-      "files": "66025c388f4b03d0f00433aa4f46f2ba1d671c54a169019aee09f74f37a9f238",
+      "analysis": "fffa325e9136b6ad5f9947a67a56bc592af265234cfb90b6d38e45158b9824ca",
+      "controls": "ff4be8aadc17cc7fc60934c991222f84cfcd9996bf16662bb10a53bfd20f520c",
+      "estimator": "e815f1dedbd49e3385fc3d49bfa657ed8e054d21bee87aacfa8b606e7116e95c",
+      "files": "7a3631adfe61bd421cf9eedfb46bbbed9b9ee992b8b1f52cff534b8807d4faca",
       "images": "7cf819c8cb475096157f7bcd0560913d793c46a3dc7d3fc2d4a5b03f22cbfb0f",
+      "inference": "c2448f4ba8ec2ce37bc7bbf53c2f4c8e2a926a2509e050ccc4b56a37523bcb24",
+      "observables": "21da574506fe48fd0a0725cd9e25703fde15770875d571c8787953f6e79e508c",
       "plot_config": "2d424c421a87fda974b9e86035664e281e9998dbf985c46d82143192f8b6169b",
-      "presentation": "7c10c4e9abb465488cd1f9bcae21239b6f7e43953f23951d1b3214357987317b",
-      "projection_compare": "cfddeaa3c0eeef7ecd5727297592fe1952a041e31842246ba1084fc222cb8af9",
-      "standardize": "f3fd4b2b43473e200e95e5c8ade49d061d76e7eb2e6a8baf3ece5ec3c87ec051",
+      "presentation": "50e01a7011742119e48094be7a528c70e20b4713725ad32553cc0b5f9bb42c84",
+      "projection_compare": "0d33b1fc5aa66001df1224c05fc1473529fd98835fa3bd9b039734c2cb2a6723",
+      "selection": "c3d8022f7bf343c93ee9603b389d7aea2a2564a0aff0f32aa280e6cc4a575141",
+      "standardize": "0db2cebd9f8df16e14c69e107efe53c19cabf4af51f2c7255ec11982af21b921",
       "style": "b0e17c6fe629a80b509f40352e4ade965d39f313280cfce94c1da9826c13521e",
-      "tables": "a5e1617cc0497ed27e49c23ac7174a05a9e789296d1134526f3898c885b17116",
-      "workflow": "2537086e9bad74ffbd0e7552be6d677e35fc98007e17b3db1f7adbbb584e8393"
+      "supplement": "f54514484d51569e189f41975b3149f5fe80e22b790b9ab5df98295a89a0f87a",
+      "tables": "59d85b984feda14704de51aca9baddb09216de1d9d48a683955156297ba57b06",
+      "workflow": "715f1980e467a0496ef5b97b3b24b8396ff07fc04cee104fa84ecb67ac7da635"
     },
     "tables": {
       "activity_ratios": "9d7a6b68400ce17af9ba4965c6861131b4e8a8936a9a164bab73626f2e5f88d2",
@@ -42,15 +56,8 @@
     }
   },
   "balance_exports": {
-    "original_source_sha256": {
-      "estimator": "420157dfa317f34b57919e3c044f3bbec6e4615002de9bd91eba404add59c7bb",
-      "presentation": "da888c3c1a71a8eed2643475cd6473484052c0866ea8fb43a815067808cfa4c1",
-      "projection_compare": "cfddeaa3c0eeef7ecd5727297592fe1952a041e31842246ba1084fc222cb8af9",
-      "standardize": "f3fd4b2b43473e200e95e5c8ade49d061d76e7eb2e6a8baf3ece5ec3c87ec051",
-      "workflow": "72e1b9cb1fa0ab95a2697088a5b883562fd0d9b2443a52e32f702a9c189335e6"
-    },
     "pdf": {
-      "ghostscript_version": "9.54.0",
+      "ghostscript_version": "10.06.0",
       "policy": "vector_pdf_embedded_fonts_v1"
     },
     "png": {
@@ -58,9 +65,9 @@
       "device": "png16m",
       "dpi": 300,
       "exporter": {
-        "binary_sha256": "80f3070b07be7a1d27cd77180ab8f6597425f7e1a690cb1d2d0d75668b803fec",
+        "binary_sha256": "67c2c0a6bfa36677859bd8cdf22e5a6fd1ca7ec972debeb1ed9fbbbc5323b6f2",
         "name": "Ghostscript",
-        "version": "9.54.0"
+        "version": "10.06.0"
       },
       "graphics_antialias_bits": 4,
       "policy": "final_pdf_full_page_rgb_opaque_white_v1",
@@ -265,9 +272,9 @@
       "sha256": "8c93d4423f910b8382ad6353ddbaba1fa1e6cf7c7a83fc14328dd82ab4992f7c"
     },
     {
-      "bytes": 758465,
+      "bytes": 65579,
       "name": "pdfs/balancing.baryon-evolution.pdf",
-      "sha256": "248ae48390539bbb05d51f26b081600dce16bde435a79598180bde5c3ffde673"
+      "sha256": "067713b240249da55ff57272440a93e3ca17429eee2bea1b06beea903f8f7d69"
     },
     {
       "bytes": 16892,
@@ -275,39 +282,59 @@
       "sha256": "6e610de7c4d3427f5e449d6e60753610d755c8f24f915dc13c0e16511279ec86"
     },
     {
-      "bytes": 769984,
+      "bytes": 83053,
       "name": "pdfs/balancing.channels-beauty-baryons.pdf",
-      "sha256": "4a81588f941b98165a5f8b5ee5df3e3eaccef11066dc8d6e75b4c51a3f9b22c8"
+      "sha256": "97a9855fb010724a9384551d1f4ba8f5132a137bca96696a00791bc41c5887b2"
     },
     {
-      "bytes": 767999,
+      "bytes": 81314,
       "name": "pdfs/balancing.channels-beauty-mesons.pdf",
-      "sha256": "4ffc46cb0296d78e8b82bb458155be220853e175bca14e2098e0762e28dd9d62"
+      "sha256": "d2d3b106e1663a047b16321e634d34128120a90d1a7dcff5dfaaa564005b5189"
     },
     {
-      "bytes": 768872,
+      "bytes": 81521,
       "name": "pdfs/balancing.channels-charm-baryons.pdf",
-      "sha256": "9a25ef588717cab3bb3bf14219f3e3439afa031d835828dd53d5bd53b903b079"
+      "sha256": "da73c10f519e7f2d1251d172b30cdc3334882ad458705ee186e1eee63b8c678f"
     },
     {
-      "bytes": 758651,
+      "bytes": 70377,
       "name": "pdfs/balancing.channels-charm-mesons.pdf",
-      "sha256": "79cc4da93ac00c30d67a92ab522ae9affd3d1cf80d69044a18da646a216da161"
+      "sha256": "bfac9003022d4027fc6275e94910bdb17a0476bc4b351563ded82c04b2e6ca58"
     },
     {
-      "bytes": 769618,
-      "name": "pdfs/balancing.closure-meson-evolution.pdf",
-      "sha256": "f3f79445a8a8b678d127fce633d65acf90ac2c6df0200edfa2effb781c96b0a4"
+      "bytes": 55408,
+      "name": "pdfs/balancing.closure-evolution.pdf",
+      "sha256": "70469057f8f71c4295f0da12e904a0f33d7e140ad74de0bf7b9b81a8c046d4bf"
     },
     {
-      "bytes": 758951,
+      "bytes": 36952,
+      "name": "pdfs/balancing.composition.pdf",
+      "sha256": "d267a7fbe77f0186699db21e1c07a7a44980eed9d4894a58147031974aed02c4"
+    },
+    {
+      "bytes": 65749,
       "name": "pdfs/balancing.coverage-evolution.pdf",
-      "sha256": "e642f2112dcfb9068c957f96d687f1857731b7f8f5456ab2da7976be42bb0e41"
+      "sha256": "b52c988bde9e368d298b07b7ad4b319ed3d4af511833d16c3cf129db043066ad"
     },
     {
-      "bytes": 758236,
+      "bytes": 34614,
+      "name": "pdfs/balancing.coverage.pdf",
+      "sha256": "4615a0cb1fb66c8f3f54134e79c676c0148469dd040212323dd9d2226a7eae13"
+    },
+    {
+      "bytes": 65299,
       "name": "pdfs/balancing.deficit-evolution.pdf",
-      "sha256": "c4ff958494947415654e1d0db233fd1720e164253b16ddac77ad6b229a1b7236"
+      "sha256": "ed75534febd69475f0db3a1dda68d4f30627f179e9d691efb08aa43eb7194f02"
+    },
+    {
+      "bytes": 55851,
+      "name": "pdfs/balancing.displayed-evolution.pdf",
+      "sha256": "4c443551bd64ecd8e0bdd0a3b901ef91a604a81f54b4885ce77b67a84fd31b1a"
+    },
+    {
+      "bytes": 34399,
+      "name": "pdfs/balancing.displayed.pdf",
+      "sha256": "d0acef94682cbbf320ee23ed5fafb981302bb2126fbfb9e51a27f5ec8b643d7c"
     },
     {
       "bytes": 15172,
@@ -320,24 +347,44 @@
       "sha256": "459c9566e67ce9ad5f4c2c5d227d40978aa6eab506c09fcffeb820d53e0d0eb8"
     },
     {
-      "bytes": 738554,
+      "bytes": 36955,
       "name": "pdfs/balancing.integrated.pdf",
-      "sha256": "375e0060d77c283f376666939bdc573834fbe4c0217087b61a845055af8aecc4"
+      "sha256": "5bd518736c3e926670a72c5e7e899abfa533efb4657e1dce831ca14a1fb10cb6"
     },
     {
-      "bytes": 742376,
+      "bytes": 55733,
+      "name": "pdfs/balancing.meson-evolution.pdf",
+      "sha256": "00600c0fd344f90a9a8c59b1efcd5c66ad2b305743038dc134a0e43b736a51f7"
+    },
+    {
+      "bytes": 48574,
       "name": "pdfs/balancing.partner-fractions.pdf",
-      "sha256": "3b9d7ec464f276cc2259115a05a4b3cef2e166505eccfcdab8c2426e4aca0ae3"
+      "sha256": "90a14af74422598724e3a924e130e6d2d5bccb6bd1572d3cd3bbfbe7658485d3"
     },
     {
-      "bytes": 747960,
+      "bytes": 45731,
       "name": "pdfs/balancing.trigger-activity.pdf",
-      "sha256": "fe58d8a66e87c01d5d391140f1fa55affc2e40240b536eb05cdabcbada8e1293"
+      "sha256": "37e5f4f3a66d8cfa96085f560472d2a1bb60217dad40559238aa24368f6ac349"
     },
     {
-      "bytes": 741402,
-      "name": "pdfs/balancing.trigger-ratio.pdf",
-      "sha256": "e3a901da20eff5d00d6386e3b740d3d59d0c44c2e6c068b381ddb9fa762283f8"
+      "bytes": 40983,
+      "name": "pdfs/balancing.trigger-ratio-beauty.pdf",
+      "sha256": "c52b33581c671e0db41891812bcf1f3f4a9c6ce3da3ddf8a378c6dc1b2fe2f8b"
+    },
+    {
+      "bytes": 39999,
+      "name": "pdfs/balancing.trigger-ratio-charm.pdf",
+      "sha256": "8c4e890bb5673e98f0ad6cf46a2dd1f2b2b78d565fcb11e148847829d87d353b"
+    },
+    {
+      "bytes": 38452,
+      "name": "pdfs/balancing.trigger-selected-beauty.pdf",
+      "sha256": "f80ae87595254017ff7753273054d63c27297580823361eb40204cf4422d93a4"
+    },
+    {
+      "bytes": 38376,
+      "name": "pdfs/balancing.trigger-selected-charm.pdf",
+      "sha256": "ddcd34b3be0054d83f25a8a0fb4ff8e7f526aa1ec1121cda4d055a6ed51252ef"
     },
     {
       "bytes": 37735,
@@ -680,9 +727,9 @@
       "sha256": "26e51b02dac0c8175bea9522b4592a11c841f5db64cf78d67b45e009a2af9db2"
     },
     {
-      "bytes": 155527,
+      "bytes": 149089,
       "name": "pngs/balancing.baryon-evolution.png",
-      "sha256": "bba2511baac13b5bd295bdca50d771f82a31d0aae2038b425bec9051de5f010d"
+      "sha256": "d48e6dc54c0a260efc2a3ae0018c1606114a32620abea29e9a61373d7ea77834"
     },
     {
       "bytes": 104013,
@@ -690,39 +737,59 @@
       "sha256": "1d58f26ea3b327500518c8870c9289b51ed8479f2201a9e6cb9884350b2a215c"
     },
     {
-      "bytes": 174214,
+      "bytes": 196230,
       "name": "pngs/balancing.channels-beauty-baryons.png",
-      "sha256": "4c835cbf7d442330566f107ca6fa8051174a58956a9a504eee30d304a10a1023"
+      "sha256": "332fcdfc7dd3e8a31e5037fd114775e74958677fadc238bf364ee041a4b8d976"
     },
     {
-      "bytes": 178727,
+      "bytes": 197986,
       "name": "pngs/balancing.channels-beauty-mesons.png",
-      "sha256": "6c627d99fe07b2297cee8e6aa570ae8fd85ffab904e80fc308b2df732c68f795"
+      "sha256": "ff1ad385f64c3a5083c8d084771d1af6e37c4ac4b73513e7b843406c8287a214"
     },
     {
-      "bytes": 162869,
+      "bytes": 180261,
       "name": "pngs/balancing.channels-charm-baryons.png",
-      "sha256": "1888ba068550adec3f0b343770d9f6f8ab9f7519a1c72edaccb26eb019725652"
+      "sha256": "77e7e799af20d89f0198e421679d445b400b4e689a2ec624dc5dc5f092223de5"
     },
     {
-      "bytes": 137175,
+      "bytes": 149060,
       "name": "pngs/balancing.channels-charm-mesons.png",
-      "sha256": "d3ccfd98c6023689aa6ffb499f0239e3086c73494bb2a6eaaf1102760e20a789"
+      "sha256": "74ab913258be30f4d37f5bd8c38b520942d03b9310ea2c24ef759c4000b09780"
     },
     {
-      "bytes": 174177,
-      "name": "pngs/balancing.closure-meson-evolution.png",
-      "sha256": "908840375b6f061ad4854d6b58625ec58890cbce545137a09ba08f702e2d4bd8"
+      "bytes": 111992,
+      "name": "pngs/balancing.closure-evolution.png",
+      "sha256": "014897bb04a1015813066e5dd5c65ff09e9a135d58e04987736780b4ff286eb8"
     },
     {
-      "bytes": 162054,
+      "bytes": 57764,
+      "name": "pngs/balancing.composition.png",
+      "sha256": "3f91b4d01428446e5943ef85b8d6ea8e44cd27706fa1c63016fa673703038f1e"
+    },
+    {
+      "bytes": 145812,
       "name": "pngs/balancing.coverage-evolution.png",
-      "sha256": "29983d35ea3ea67e5c2ef5ec15e0e0720c66db43d3683d7b59eaa046f5bd219b"
+      "sha256": "287bd8134322a7b2ebf58aa619a35cb418ca8da7cdd1c315c9eb241ba1bf0e83"
     },
     {
-      "bytes": 157233,
+      "bytes": 37945,
+      "name": "pngs/balancing.coverage.png",
+      "sha256": "b6a5b805068b8b84cd508f15083f031fbfa106e337550e4b2b1cbffa371eabb1"
+    },
+    {
+      "bytes": 149703,
       "name": "pngs/balancing.deficit-evolution.png",
-      "sha256": "ab7d792b893389564991739521da23f063be75b402205fd62950c10a13cbd118"
+      "sha256": "42da10350d67e3b3b96d7063812486bac2939c12175c85fc0d4a0608c167da4b"
+    },
+    {
+      "bytes": 111700,
+      "name": "pngs/balancing.displayed-evolution.png",
+      "sha256": "f6049aa1c1c3086c9de932a443537f44a69edce0dd1a58abaa6e6ce3408117ee"
+    },
+    {
+      "bytes": 40205,
+      "name": "pngs/balancing.displayed.png",
+      "sha256": "97ca9795b7dbccee6ad8f9499b1671ef3e4e2278af9d1569657fa5e4d2bc79de"
     },
     {
       "bytes": 80690,
@@ -735,24 +802,44 @@
       "sha256": "8e053487ae57dc19ceb24f1b9439da40843d74f05c3a886ea1361669bc1afe69"
     },
     {
-      "bytes": 111882,
+      "bytes": 53635,
       "name": "pngs/balancing.integrated.png",
-      "sha256": "ec183a2c921b5f23419abe7b063e7d24a064e27f556aeb433abd7a4f8d30e7a5"
+      "sha256": "33572aff7e9450f9d0d6d2a8ad08049b994d047fa69862d1a343abc53651b1a5"
     },
     {
-      "bytes": 97878,
+      "bytes": 109300,
+      "name": "pngs/balancing.meson-evolution.png",
+      "sha256": "a28ebc91b5c1deec464a3a7004b889b4404b8d9f174dddf3d3d73f0fe536d2f2"
+    },
+    {
+      "bytes": 91647,
       "name": "pngs/balancing.partner-fractions.png",
-      "sha256": "6078ba0738c1d826cfc014a0cb1ee7b98d218a177695b4e4c60723dd1a9211c3"
+      "sha256": "b747077f0f6b5ed8a1088517731eabf0b29116daebe9a951477f4d1cbfee468a"
     },
     {
-      "bytes": 116147,
+      "bytes": 80686,
       "name": "pngs/balancing.trigger-activity.png",
-      "sha256": "839d7859d701134abf8aa95df36c99bd760023bc86247dc872c55e32a5dfd250"
+      "sha256": "02a82ef34c4ae4a1b2b381870b1c353360267969c8d6d7e342f0504b8752c998"
     },
     {
-      "bytes": 96760,
-      "name": "pngs/balancing.trigger-ratio.png",
-      "sha256": "c9661aa36e793b6c84fc09b57ce4dfd050513587dab533acc63bb24842bf73e7"
+      "bytes": 61544,
+      "name": "pngs/balancing.trigger-ratio-beauty.png",
+      "sha256": "92752554d5bec753e345dc9a6e8c6436257e01202aa43999c3aa039bc2e5a870"
+    },
+    {
+      "bytes": 57594,
+      "name": "pngs/balancing.trigger-ratio-charm.png",
+      "sha256": "4c844ec2b6e603657d17020a963e8b791d8434a9ee540a661514a33296bbefa4"
+    },
+    {
+      "bytes": 58910,
+      "name": "pngs/balancing.trigger-selected-beauty.png",
+      "sha256": "92372cdf139beae8dcd76d33f8b01cca188702391bb9473559be6824efc7041d"
+    },
+    {
+      "bytes": 58040,
+      "name": "pngs/balancing.trigger-selected-charm.png",
+      "sha256": "0148e38d2a5472644df06544d523b58b1fa2e8172e932eb97829e785151358d1"
     },
     {
       "bytes": 154407,
@@ -1015,15 +1102,23 @@
     "pdfs/balancing.channels-beauty-mesons.pdf",
     "pdfs/balancing.channels-charm-baryons.pdf",
     "pdfs/balancing.channels-charm-mesons.pdf",
-    "pdfs/balancing.closure-meson-evolution.pdf",
+    "pdfs/balancing.closure-evolution.pdf",
+    "pdfs/balancing.composition.pdf",
     "pdfs/balancing.coverage-evolution.pdf",
+    "pdfs/balancing.coverage.pdf",
     "pdfs/balancing.deficit-evolution.pdf",
+    "pdfs/balancing.displayed-evolution.pdf",
+    "pdfs/balancing.displayed.pdf",
     "pdfs/balancing.integrated.beauty.pdf",
     "pdfs/balancing.integrated.charm.pdf",
     "pdfs/balancing.integrated.pdf",
+    "pdfs/balancing.meson-evolution.pdf",
     "pdfs/balancing.partner-fractions.pdf",
     "pdfs/balancing.trigger-activity.pdf",
-    "pdfs/balancing.trigger-ratio.pdf",
+    "pdfs/balancing.trigger-ratio-beauty.pdf",
+    "pdfs/balancing.trigger-ratio-charm.pdf",
+    "pdfs/balancing.trigger-selected-beauty.pdf",
+    "pdfs/balancing.trigger-selected-charm.pdf",
     "pdfs/correlations.beauty.pdf",
     "pdfs/correlations.charm.pdf",
     "pdfs/multiplicity.composite.pdf",
@@ -1098,15 +1193,23 @@
     "pngs/balancing.channels-beauty-mesons.png",
     "pngs/balancing.channels-charm-baryons.png",
     "pngs/balancing.channels-charm-mesons.png",
-    "pngs/balancing.closure-meson-evolution.png",
+    "pngs/balancing.closure-evolution.png",
+    "pngs/balancing.composition.png",
     "pngs/balancing.coverage-evolution.png",
+    "pngs/balancing.coverage.png",
     "pngs/balancing.deficit-evolution.png",
+    "pngs/balancing.displayed-evolution.png",
+    "pngs/balancing.displayed.png",
     "pngs/balancing.integrated.beauty.png",
     "pngs/balancing.integrated.charm.png",
     "pngs/balancing.integrated.png",
+    "pngs/balancing.meson-evolution.png",
     "pngs/balancing.partner-fractions.png",
     "pngs/balancing.trigger-activity.png",
-    "pngs/balancing.trigger-ratio.png",
+    "pngs/balancing.trigger-ratio-beauty.png",
+    "pngs/balancing.trigger-ratio-charm.png",
+    "pngs/balancing.trigger-selected-beauty.png",
+    "pngs/balancing.trigger-selected-charm.png",
     "pngs/correlations.beauty.png",
     "pngs/correlations.charm.png",
     "pngs/multiplicity.composite.png",
@@ -1573,16 +1676,16 @@
       "width": 2125
     },
     {
-      "display_metadata_sha256": "669fbbb9b88859b4efdd8bf98bee5843023f2d04fbd2e3aa13c973dce6e1bd4b",
-      "height": 2070,
+      "display_metadata_sha256": "9db103839fdad4e334bbbda2460b9ab065174a79858d3da52c7f63ed17fa1923",
+      "height": 2004,
       "pdf": "pdfs/balancing.baryon-evolution.pdf",
-      "pdf_sha256": "248ae48390539bbb05d51f26b081600dce16bde435a79598180bde5c3ffde673",
+      "pdf_sha256": "067713b240249da55ff57272440a93e3ca17429eee2bea1b06beea903f8f7d69",
       "pixels_per_meter": [
         11811,
         11811
       ],
       "png": "pngs/balancing.baryon-evolution.png",
-      "scanline_sha256": "d99387deaf8ba38c49f8f7b43761ea09723051ac55c5d938cb43ffad600a554f",
+      "scanline_sha256": "2a88d4ba70f3107b826eb002715f0aeaf399a33803589ffbb0abfba442bfeccd",
       "width": 2126
     },
     {
@@ -1599,95 +1702,147 @@
       "width": 2125
     },
     {
-      "display_metadata_sha256": "24a4dd3480257ecc48b19a1ae0e7f20a6a1e3ad5637063590b4dac3c3bffdec1",
-      "height": 2415,
+      "display_metadata_sha256": "bb83555bca329881013179e6b88b41e03f353a33de09fdabc4c0433477096d13",
+      "height": 2504,
       "pdf": "pdfs/balancing.channels-beauty-baryons.pdf",
-      "pdf_sha256": "4a81588f941b98165a5f8b5ee5df3e3eaccef11066dc8d6e75b4c51a3f9b22c8",
+      "pdf_sha256": "97a9855fb010724a9384551d1f4ba8f5132a137bca96696a00791bc41c5887b2",
       "pixels_per_meter": [
         11811,
         11811
       ],
       "png": "pngs/balancing.channels-beauty-baryons.png",
-      "scanline_sha256": "7fde29531fd327cd05d6658b0802690101b2afa71933cce71c0696c2290147fe",
+      "scanline_sha256": "9f0d5d4f58735ddce357af3e8b894e7df5a418b2c42aab037ef89880bacadcdb",
       "width": 2126
     },
     {
-      "display_metadata_sha256": "24a4dd3480257ecc48b19a1ae0e7f20a6a1e3ad5637063590b4dac3c3bffdec1",
-      "height": 2415,
+      "display_metadata_sha256": "bb83555bca329881013179e6b88b41e03f353a33de09fdabc4c0433477096d13",
+      "height": 2504,
       "pdf": "pdfs/balancing.channels-beauty-mesons.pdf",
-      "pdf_sha256": "4ffc46cb0296d78e8b82bb458155be220853e175bca14e2098e0762e28dd9d62",
+      "pdf_sha256": "d2d3b106e1663a047b16321e634d34128120a90d1a7dcff5dfaaa564005b5189",
       "pixels_per_meter": [
         11811,
         11811
       ],
       "png": "pngs/balancing.channels-beauty-mesons.png",
-      "scanline_sha256": "b87dc47ebc02e4700c2793fdc6377e2c4fa6f687b03e1f553a80634f8c2f3ead",
+      "scanline_sha256": "db23cfcac2a7642094cd34d86c282ad845cd9a00bdf966a35e27fa8b0fb2eb28",
       "width": 2126
     },
     {
-      "display_metadata_sha256": "24a4dd3480257ecc48b19a1ae0e7f20a6a1e3ad5637063590b4dac3c3bffdec1",
-      "height": 2415,
+      "display_metadata_sha256": "bb83555bca329881013179e6b88b41e03f353a33de09fdabc4c0433477096d13",
+      "height": 2504,
       "pdf": "pdfs/balancing.channels-charm-baryons.pdf",
-      "pdf_sha256": "9a25ef588717cab3bb3bf14219f3e3439afa031d835828dd53d5bd53b903b079",
+      "pdf_sha256": "da73c10f519e7f2d1251d172b30cdc3334882ad458705ee186e1eee63b8c678f",
       "pixels_per_meter": [
         11811,
         11811
       ],
       "png": "pngs/balancing.channels-charm-baryons.png",
-      "scanline_sha256": "354726c4697829eecbf2251caa91edb06b1bbd3a6bc2cc6f366f294b00156e90",
+      "scanline_sha256": "453ac209ca66b0888847c133d6d35cdc2537eb3023f8aa94a21a18787df69ecd",
       "width": 2126
     },
     {
-      "display_metadata_sha256": "fab4be8819d4ea6becba145e623aca4ea92ee51f08f70d6f1c99c8993110ac67",
-      "height": 1935,
+      "display_metadata_sha256": "bbd395003f9c1ca3ecc80b058522a21fcbd8e33b0c670dab1d5b76e50b7b5006",
+      "height": 1992,
       "pdf": "pdfs/balancing.channels-charm-mesons.pdf",
-      "pdf_sha256": "79cc4da93ac00c30d67a92ab522ae9affd3d1cf80d69044a18da646a216da161",
+      "pdf_sha256": "bfac9003022d4027fc6275e94910bdb17a0476bc4b351563ded82c04b2e6ca58",
       "pixels_per_meter": [
         11811,
         11811
       ],
       "png": "pngs/balancing.channels-charm-mesons.png",
-      "scanline_sha256": "99f6ed8bdc782311f5182e8afd14511789d841e276972fb311b85596aca80fba",
+      "scanline_sha256": "0d15bd6b4a1c4b3688ec7eea434ee36a8424c58e4bc456a209d0839c8d4e32d7",
       "width": 2126
     },
     {
-      "display_metadata_sha256": "f49658281085c9538b8bbd51f208d5667fda5c1ababfaaea3907775be2397562",
-      "height": 2145,
-      "pdf": "pdfs/balancing.closure-meson-evolution.pdf",
-      "pdf_sha256": "f3f79445a8a8b678d127fce633d65acf90ac2c6df0200edfa2effb781c96b0a4",
+      "display_metadata_sha256": "269a211d1c7518a4856d527dec2fe78aa256b55631adea766241a6bee4ac4c05",
+      "height": 1621,
+      "pdf": "pdfs/balancing.closure-evolution.pdf",
+      "pdf_sha256": "70469057f8f71c4295f0da12e904a0f33d7e140ad74de0bf7b9b81a8c046d4bf",
       "pixels_per_meter": [
         11811,
         11811
       ],
-      "png": "pngs/balancing.closure-meson-evolution.png",
-      "scanline_sha256": "fbd3a4292e05d10a1a0248440e655066f4d9214cb54f893b0d5dcc9383c1b5fd",
+      "png": "pngs/balancing.closure-evolution.png",
+      "scanline_sha256": "a570b95cb0090d3aaad80194bfc89610f54f2c68e5fb5208fcae3fede1a32965",
       "width": 2126
     },
     {
-      "display_metadata_sha256": "669fbbb9b88859b4efdd8bf98bee5843023f2d04fbd2e3aa13c973dce6e1bd4b",
-      "height": 2070,
+      "display_metadata_sha256": "114351824bad69d3fe4542bc9a065a86418d203e6bf81ae2329cc7852b1888e5",
+      "height": 1679,
+      "pdf": "pdfs/balancing.composition.pdf",
+      "pdf_sha256": "d267a7fbe77f0186699db21e1c07a7a44980eed9d4894a58147031974aed02c4",
+      "pixels_per_meter": [
+        11811,
+        11811
+      ],
+      "png": "pngs/balancing.composition.png",
+      "scanline_sha256": "0b804aec948d260261f8deb1306a252cc60e5cfee9a49c6ebe5f46a38569ca08",
+      "width": 1063
+    },
+    {
+      "display_metadata_sha256": "9db103839fdad4e334bbbda2460b9ab065174a79858d3da52c7f63ed17fa1923",
+      "height": 2004,
       "pdf": "pdfs/balancing.coverage-evolution.pdf",
-      "pdf_sha256": "e642f2112dcfb9068c957f96d687f1857731b7f8f5456ab2da7976be42bb0e41",
+      "pdf_sha256": "b52c988bde9e368d298b07b7ad4b319ed3d4af511833d16c3cf129db043066ad",
       "pixels_per_meter": [
         11811,
         11811
       ],
       "png": "pngs/balancing.coverage-evolution.png",
-      "scanline_sha256": "5f5d25d43bebaf5edee0b0718cd1b6aa970a2f70264f095204291acb59b399a5",
+      "scanline_sha256": "591b2b62f7ac7c86cd6b32dd50f1fd9ab6b8be97eb65f39f0f8a874f8ec65086",
       "width": 2126
     },
     {
-      "display_metadata_sha256": "669fbbb9b88859b4efdd8bf98bee5843023f2d04fbd2e3aa13c973dce6e1bd4b",
-      "height": 2070,
+      "display_metadata_sha256": "2046da2e3d2afd718695fd82547b8498e64a67688caf0b1dc9ffeb9890184cb0",
+      "height": 1071,
+      "pdf": "pdfs/balancing.coverage.pdf",
+      "pdf_sha256": "4615a0cb1fb66c8f3f54134e79c676c0148469dd040212323dd9d2226a7eae13",
+      "pixels_per_meter": [
+        11811,
+        11811
+      ],
+      "png": "pngs/balancing.coverage.png",
+      "scanline_sha256": "051ab5f787b9371b4c93f2e670dd0b45c62427d9a3eaf6bf07809534216e71b7",
+      "width": 1063
+    },
+    {
+      "display_metadata_sha256": "9db103839fdad4e334bbbda2460b9ab065174a79858d3da52c7f63ed17fa1923",
+      "height": 2004,
       "pdf": "pdfs/balancing.deficit-evolution.pdf",
-      "pdf_sha256": "c4ff958494947415654e1d0db233fd1720e164253b16ddac77ad6b229a1b7236",
+      "pdf_sha256": "ed75534febd69475f0db3a1dda68d4f30627f179e9d691efb08aa43eb7194f02",
       "pixels_per_meter": [
         11811,
         11811
       ],
       "png": "pngs/balancing.deficit-evolution.png",
-      "scanline_sha256": "58ca3a4656212d9121f466ea8c38f385be1f9863caa9d7a4cfe7fe0caf16bc09",
+      "scanline_sha256": "88be920d1c571f950a5205ae3847ee60f6802934c859f77f0403eb6040375971",
       "width": 2126
+    },
+    {
+      "display_metadata_sha256": "269a211d1c7518a4856d527dec2fe78aa256b55631adea766241a6bee4ac4c05",
+      "height": 1621,
+      "pdf": "pdfs/balancing.displayed-evolution.pdf",
+      "pdf_sha256": "4c443551bd64ecd8e0bdd0a3b901ef91a604a81f54b4885ce77b67a84fd31b1a",
+      "pixels_per_meter": [
+        11811,
+        11811
+      ],
+      "png": "pngs/balancing.displayed-evolution.png",
+      "scanline_sha256": "cc023c00e6b311420ee7db0a9694dac5e2cb2a71fe399468b68f8eaadb43b271",
+      "width": 2126
+    },
+    {
+      "display_metadata_sha256": "2046da2e3d2afd718695fd82547b8498e64a67688caf0b1dc9ffeb9890184cb0",
+      "height": 1071,
+      "pdf": "pdfs/balancing.displayed.pdf",
+      "pdf_sha256": "d0acef94682cbbf320ee23ed5fafb981302bb2126fbfb9e51a27f5ec8b643d7c",
+      "pixels_per_meter": [
+        11811,
+        11811
+      ],
+      "png": "pngs/balancing.displayed.png",
+      "scanline_sha256": "c63f183611c088ab31454b64df2cd9b24f943b086128a5307e8480425b2ee428",
+      "width": 1063
     },
     {
       "display_metadata_sha256": "9d34d63084e59c750d50f1009e3d8a3fe5513dee4793ed3126c2a4f22e1c0a58",
@@ -1716,55 +1871,107 @@
       "width": 2125
     },
     {
-      "display_metadata_sha256": "43f6e7e0a7dca874a9b24821b0e5977729f1571c870b6a76a47929018058a16e",
-      "height": 1950,
+      "display_metadata_sha256": "114351824bad69d3fe4542bc9a065a86418d203e6bf81ae2329cc7852b1888e5",
+      "height": 1679,
       "pdf": "pdfs/balancing.integrated.pdf",
-      "pdf_sha256": "375e0060d77c283f376666939bdc573834fbe4c0217087b61a845055af8aecc4",
+      "pdf_sha256": "5bd518736c3e926670a72c5e7e899abfa533efb4657e1dce831ca14a1fb10cb6",
       "pixels_per_meter": [
         11811,
         11811
       ],
       "png": "pngs/balancing.integrated.png",
-      "scanline_sha256": "732708e2a3f1a9e74e844041a7e2d68663f5d77ddfdb44749a3b21ebd59d6038",
+      "scanline_sha256": "90e1da96a6a06c826a45618327d48acf65e0040d75e6be189e756b5659ec868f",
+      "width": 1063
+    },
+    {
+      "display_metadata_sha256": "269a211d1c7518a4856d527dec2fe78aa256b55631adea766241a6bee4ac4c05",
+      "height": 1621,
+      "pdf": "pdfs/balancing.meson-evolution.pdf",
+      "pdf_sha256": "00600c0fd344f90a9a8c59b1efcd5c66ad2b305743038dc134a0e43b736a51f7",
+      "pixels_per_meter": [
+        11811,
+        11811
+      ],
+      "png": "pngs/balancing.meson-evolution.png",
+      "scanline_sha256": "db4ff0abdffbfdd7b22df9047372e1d00f867bc2173887ad5f96e457d0aa0fda",
       "width": 2126
     },
     {
-      "display_metadata_sha256": "71befc697bf83e4ce2f234ef5d7b55780981330df7ddb5c3cc176c313345689f",
-      "height": 1605,
+      "display_metadata_sha256": "dac5594cb62d520478e43ae37e3ba9fb155a8c01a079bf3253dcfe8c18815615",
+      "height": 1708,
       "pdf": "pdfs/balancing.partner-fractions.pdf",
-      "pdf_sha256": "3b9d7ec464f276cc2259115a05a4b3cef2e166505eccfcdab8c2426e4aca0ae3",
+      "pdf_sha256": "90a14af74422598724e3a924e130e6d2d5bccb6bd1572d3cd3bbfbe7658485d3",
       "pixels_per_meter": [
         11811,
         11811
       ],
       "png": "pngs/balancing.partner-fractions.png",
-      "scanline_sha256": "ecd95f3c6e494edcdf8cc10ee3ea3a398c9b1e4064a02d3080dfa1d519660b90",
+      "scanline_sha256": "001bb4c9d05661726165cf777be4852d204f3575981a2d62ca11457cbabf9024",
       "width": 2126
     },
     {
-      "display_metadata_sha256": "039051301274814c6748ef126136ad3d9e5fc63d01e4556b24612e6b03ff64b5",
-      "height": 1455,
+      "display_metadata_sha256": "a8366d20dbcdf38af895effd4d7fce0fde748159566abd1e999f7d92506827c9",
+      "height": 1138,
       "pdf": "pdfs/balancing.trigger-activity.pdf",
-      "pdf_sha256": "fe58d8a66e87c01d5d391140f1fa55affc2e40240b536eb05cdabcbada8e1293",
+      "pdf_sha256": "37e5f4f3a66d8cfa96085f560472d2a1bb60217dad40559238aa24368f6ac349",
       "pixels_per_meter": [
         11811,
         11811
       ],
       "png": "pngs/balancing.trigger-activity.png",
-      "scanline_sha256": "84a7bf58664703522ece164cbe5233d3bbd448afa5e63c9f7b875feb5f83cc5d",
+      "scanline_sha256": "ec5fa534d475c3e5035e575b9b1ed263f79470fc64b67e9fe67930a3411174e4",
       "width": 2126
     },
     {
-      "display_metadata_sha256": "847bbf4a670b585e099822be49450defa782ccdfc73d907c1a23e6b01f4b1f18",
-      "height": 1755,
-      "pdf": "pdfs/balancing.trigger-ratio.pdf",
-      "pdf_sha256": "e3a901da20eff5d00d6386e3b740d3d59d0c44c2e6c068b381ddb9fa762283f8",
+      "display_metadata_sha256": "edffdbde662785e6de36d0e5e0b70c474703a8c0974c9cfcc16373bb704d8ebf",
+      "height": 946,
+      "pdf": "pdfs/balancing.trigger-ratio-beauty.pdf",
+      "pdf_sha256": "c52b33581c671e0db41891812bcf1f3f4a9c6ce3da3ddf8a378c6dc1b2fe2f8b",
       "pixels_per_meter": [
         11811,
         11811
       ],
-      "png": "pngs/balancing.trigger-ratio.png",
-      "scanline_sha256": "e06120876bfd8a132c4e8b2f3b93b627589077b25e81f199dee6b05d0fafb7d7",
+      "png": "pngs/balancing.trigger-ratio-beauty.png",
+      "scanline_sha256": "99e97aba49b6a55fd68857a2d68363f3a4438467308ecef90e5e99515254993f",
+      "width": 2126
+    },
+    {
+      "display_metadata_sha256": "edffdbde662785e6de36d0e5e0b70c474703a8c0974c9cfcc16373bb704d8ebf",
+      "height": 946,
+      "pdf": "pdfs/balancing.trigger-ratio-charm.pdf",
+      "pdf_sha256": "8c4e890bb5673e98f0ad6cf46a2dd1f2b2b78d565fcb11e148847829d87d353b",
+      "pixels_per_meter": [
+        11811,
+        11811
+      ],
+      "png": "pngs/balancing.trigger-ratio-charm.png",
+      "scanline_sha256": "59332e7cbc4505c46ab35ea14cb7fa9003416986a135f626872d26eea9d8e2f4",
+      "width": 2126
+    },
+    {
+      "display_metadata_sha256": "537ca4779033d75cea75a9cf383a31140b974e19cce6b8c1e1de74887afc8877",
+      "height": 1008,
+      "pdf": "pdfs/balancing.trigger-selected-beauty.pdf",
+      "pdf_sha256": "f80ae87595254017ff7753273054d63c27297580823361eb40204cf4422d93a4",
+      "pixels_per_meter": [
+        11811,
+        11811
+      ],
+      "png": "pngs/balancing.trigger-selected-beauty.png",
+      "scanline_sha256": "6f52f056fce6d94fc775cf7c0d7260da3f1a1bf87fb6f7a55e621b92806fc62a",
+      "width": 2126
+    },
+    {
+      "display_metadata_sha256": "537ca4779033d75cea75a9cf383a31140b974e19cce6b8c1e1de74887afc8877",
+      "height": 1008,
+      "pdf": "pdfs/balancing.trigger-selected-charm.pdf",
+      "pdf_sha256": "ddcd34b3be0054d83f25a8a0fb4ff8e7f526aa1ec1121cda4d055a6ed51252ef",
+      "pixels_per_meter": [
+        11811,
+        11811
+      ],
+      "png": "pngs/balancing.trigger-selected-charm.png",
+      "scanline_sha256": "dd97b99c28fbf63f617750799422451b6d019209511bc4f843aa08fb7717af28",
       "width": 2126
     },
     {

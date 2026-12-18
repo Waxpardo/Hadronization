@@ -29,7 +29,7 @@ the merged ROOT files.
 
 ## Included results
 
-The [collaboration package](results/manifest.json) contains numerical ROOT, 83 figure PDFs, 83 PNGs, 71 original ROOT canvases, [signed counts and estimates](results/figures/balance.json.gz), tables and exact manifests. The [numerical report](results/numerical/report.json) records 60,860 points with separate value and uncertainty statuses. The tables retain explicit missing values.
+The [collaboration package](results/manifest.json) contains numerical ROOT, 91 figure PDFs, 91 PNGs, 71 original ROOT canvases, [signed counts and estimates](results/figures/balance.json.gz), tables and exact manifests. The [numerical report](results/numerical/report.json) records 60,860 points with separate value and uncertainty statuses. The tables retain explicit missing values.
 
 The result uses inclusive pair pT and final triggers from all origins. Its identity recipe keeps 202 signed open-heavy associates separate. The fine query retains all 219 catalog identities, including hidden-heavy states.
 
@@ -60,9 +60,9 @@ Use the [researcher handover guide](../docs/quickstart.md) for a byte check,
 figure and numerical role lists, a selected PDF/PNG render, a filtered
 numerical export, a visualization example and an editable style example.
 
-`./hadronization results verify --results published` checks the 201
+`./hadronization results verify --results published` checks the 217
 declared package files against the independent publication pin, including the
-83 pairs. The [full package verifier](../docs/cli-reference.md#hadronization-package-verify)
+91 pairs. The [full package verifier](../docs/cli-reference.md#hadronization-package-verify)
 also reads numerical ROOT and verifies the figure products. Reopening original
 canvases needs a compatible renderer and external work space. A local
 render with the [renderer dependencies](../docs/installation.md) uses the
@@ -74,7 +74,7 @@ renders a different view of saved values into a fresh output directory. To chang
 signed recipe for the trigger comparison, use
 [the comparison workflow](../docs/workflow.md#compare-trigger-samples).
 The paper set contains 69 base pairs, two original comparison pages and
-12 pages from the signed counts. All appear in `plot list`.
+20 pages from the signed counts. All appear in `plot list`.
 
 ## Download merged ROOT
 
