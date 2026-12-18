@@ -81,7 +81,7 @@ class Estimate:
             return "undefined"
         return "unstable" if self.reasons else "valid"
 
-    def check_json(self, saved, label, *, upstream_undefined=False):
+    def check_json(self, saved, label, *, upstream_undefined=False, no_pairs=False):
         center_status = "AVAILABLE"
         uncertainty = "AVAILABLE"
         if self.status == "undefined":
@@ -92,42 +92,50 @@ class Estimate:
             uncertainty = "WITHHELD_INPUT" if upstream_undefined else "WITHHELD_DENOMINATOR"
         elif self.variance == 0:
             uncertainty = "AVAILABLE_ZERO_DISPERSION"
+        reasons = list(self.reasons)
+        if no_pairs and self.status == "valid":
+            uncertainty = "WITHHELD_ZERO_SUPPORT"
+            reasons = ["ZERO_SUPPORT"]
+            numeric(saved["jackknife_variance"], self.variance, f"{label}.jackknife_variance")
+            numeric(saved["jackknife_standard_error"], self.error, f"{label}.jackknife_standard_error")
         equal(saved["center_status"], center_status, f"{label}.center_status")
         actual = saved["uncertainty_status"]
         equal(actual, uncertainty, f"{label}.uncertainty_status")
-        equal(saved["reasons"], list(self.reasons), f"{label}.reasons")
+        equal(saved["reasons"], reasons, f"{label}.reasons")
         equal(len(saved["delete_one"]), 10, f"{label}.delete_one length")
         for i, (got, want) in enumerate(zip(
             [saved["center"], *saved["delete_one"]], self.values
         )):
             numeric(got, want, f"{label} sample {i}")
-        numeric(saved["variance"], self.variance, f"{label}.variance")
-        numeric(saved["standard_error"], self.error, f"{label}.standard_error")
+        numeric(saved["variance"], None if no_pairs else self.variance, f"{label}.variance")
+        numeric(saved["standard_error"], None if no_pairs else self.error, f"{label}.standard_error")
 
-    def check_csv(self, row, name, label):
+    def check_csv(self, row, name, label, *, no_pairs=False):
+        status = "no_pairs" if no_pairs and self.status == "valid" else self.status
         numeric(row[name], self.values[0], f"{label}.{name}")
-        numeric(row[name + "_se"], self.error, f"{label}.{name}_se")
-        equal(row[name + "_status"], self.status, f"{label}.{name}_status")
+        numeric(row[name + "_se"], None if no_pairs else self.error, f"{label}.{name}_se")
+        equal(row[name + "_status"], status, f"{label}.{name}_status")
 
 
 def quotient(numerators, denominators):
     return tuple(Fraction(n, d) if d else None for n, d in zip(numerators, denominators))
 
 
-def screened(values, counts):
-    center, *leaves = counts
-    reasons = []
+def screened(values, *denominators):
+    """Screen all additive denominators independently, using exact count deviations."""
+    reasons = set()
     if values[0] is not None:
         if None in values[1:]:
-            reasons.append("LEAVE_DENOMINATOR_OR_INPUT_UNAVAILABLE")
-        if 0 in leaves:
-            reasons.append("LEAVE_DENOMINATOR_ZERO_OR_UNAVAILABLE")
-        if any(leaf * center < 0 for leaf in leaves):
-            reasons.append("LEAVE_DENOMINATOR_SIGN_CHANGE")
-        if abs(center) <= TWO_SIDED * math.sqrt(
-            dispersion(tuple(map(Fraction, leaves)), Fraction(10, 9))
-        ):
-            reasons.append("DENOMINATOR_STATISTICALLY_UNRESOLVED")
+            reasons.add("LEAVE_DENOMINATOR_OR_INPUT_UNAVAILABLE")
+        for center, *leaves in denominators:
+            if 0 in leaves:
+                reasons.add("LEAVE_DENOMINATOR_ZERO_OR_UNAVAILABLE")
+            if any(leaf * center < 0 for leaf in leaves):
+                reasons.add("LEAVE_DENOMINATOR_SIGN_CHANGE")
+            if abs(center) <= TWO_SIDED * math.sqrt(
+                dispersion(tuple(map(Fraction, leaves)), Fraction(10, 9))
+            ):
+                reasons.add("DENOMINATOR_STATISTICALLY_UNRESOLVED")
     return Estimate(values, tuple(sorted(reasons)))
 
 
@@ -189,8 +197,15 @@ def validate(data, tables):
     ))
     equal(len(groups), 144, "observable groups")
     equal(len(comparisons), 4320, "comparisons")
+    # Archived v1 balances and tables predate explicit two-channel support.
+    ratio_fields = {"numerator_support_status", "denominator_support_status", "support_status"}
+    csv_fields = {"numerator_support", "denominator_support"}
+    current_json = any(ratio_fields.intersection(r) for r in comparisons.values())
+    current_csv = any(csv_fields.intersection(r) for r in tables["ratios"].values())
+    if current_json and not current_csv:
+        raise ValueError("missing support columns for current balance")
     raw, counts, totals, exposures = {}, {}, {}, {}
-    names = {}
+    names, support_status = {}, {}
     for key, group in groups.items():
         tune, cls, trigger = key
         alias, _, percentile = csv_label(tune, cls)
@@ -249,31 +264,33 @@ def validate(data, tables):
             ("epsilon_one_sided_low95", -ONE_SIDED),
             ("epsilon_simultaneous_lower95", -SIMULTANEOUS),
         ):
-            numeric(closure[field], center + multiplier * error, (key, field))
-        positive = center > ONE_SIDED * error
-        equal(closure["epsilon_positive_one_sided_95"], str(positive), key)
-        equal(closure["epsilon_positive_two_sided_95"], str(center > TWO_SIDED * error), key)
+            numeric(closure[field], center + multiplier * error if error else None, (key, field))
+        positive = center > ONE_SIDED * error if error else None
+        equal(closure["epsilon_positive_one_sided_95"], str(positive) if error else "", key)
+        equal(closure["epsilon_positive_two_sided_95"],
+              str(center > TWO_SIDED * error) if error else "", key)
         saved_epsilon = group["epsilon"]
         numeric(saved_epsilon["t9_critical_one_sided_0_05"], ONE_SIDED, key)
         numeric(saved_epsilon["t9_statistic"], float(center) / error if error else None, key)
         equal(saved_epsilon["test_positive_t9_alpha_0_05"],
-              "REJECT_ZERO" if positive else "DO_NOT_REJECT", key)
+              "WITHHELD" if not error else "REJECT_ZERO" if positive else "DO_NOT_REJECT", key)
 
         fractions = []
         for (pdg,), record in species.items():
             supported = any(os_count or ss_count for os_count, ss_count, _ in raw[key][pdg])
             support = "no_pairs" if not supported else "present" if net[pdg][0] else "balance_zero"
-            equal(record["support_status"], "POPULATED" if supported else "ZERO_SUPPORT", key)
+            support_status[key, pdg] = "POPULATED" if supported else "ZERO_SUPPORT"
+            equal(record["support_status"], support_status[key, pdg], key)
             equal(record["kind"], kind(pdg), (*key, pdg))
             row = csv_row(tables["partners"], (alias, cls, trigger, pdg),
                           percentile=percentile, trigger=TRIGGERS[trigger], ss_pdg=-pdg,
                           os_name=record["name"], type=kind(pdg), displayed=pdg in displayed,
                           has_c_and_b=mixed(pdg), support=support)
             y, b = ratio(net[pdg], trigger_samples), ratio(net[pdg], total)
-            y.check_json(record["yield"], f"{key}/{pdg}.yield")
-            b.check_json(record["fraction"], f"{key}/{pdg}.fraction")
-            y.check_csv(row, "Y", (*key, pdg))
-            b.check_csv(row, "b", (*key, pdg))
+            y.check_json(record["yield"], f"{key}/{pdg}.yield", no_pairs=current_json and not supported)
+            b.check_json(record["fraction"], f"{key}/{pdg}.fraction", no_pairs=current_json and not supported)
+            y.check_csv(row, "Y", (*key, pdg), no_pairs=current_csv and not supported)
+            b.check_csv(row, "b", (*key, pdg), no_pairs=current_csv and not supported)
             fractions.append(b.values)
         equal(tuple(map(sum, zip(*fractions))), (1,) * 11, (key, "fraction sum"))
 
@@ -294,7 +311,7 @@ def validate(data, tables):
                 bk, mk = (tune, cls, baryon), (tune, cls, meson)
                 bt, mt = exposures[bk], exposures[mk]
                 ba, ma = totals[bk], totals[mk]
-                correction = screened(quotient(multiply(ba, mt), multiply(ma, bt)), ma)
+                correction = screened(quotient(multiply(ba, mt), multiply(ma, bt)), ma, bt, mt)
                 prefix = alias, cls, sector
                 metadata = dict(percentile=percentile, lambda_pdg=baryon, meson_pdg=meson)
                 correction.check_csv(csv_row(tables["corrections"], prefix, **metadata), "C", prefix)
@@ -313,19 +330,37 @@ def validate(data, tables):
                         os_lambda_name=names[(*bk, bp)], os_meson_name=names[(*mk, mp)],
                         displayed=abs(mp) in DISPLAY[sector],
                     )
+                    numerator, denominator = support_status[bk, bp], support_status[mk, mp]
+                    absent = "ZERO_SUPPORT" in (numerator, denominator)
+                    if current_json:
+                        equal(record["numerator_support_status"], numerator, label)
+                        equal(record["denominator_support_status"], denominator, label)
+                        equal(record["support_status"], "ZERO_SUPPORT" if absent else "POPULATED", label)
+                    if current_csv:
+                        equal(row["numerator_support"], numerator, label)
+                        equal(row["denominator_support"], denominator, label)
                     valid_labels = ({"undefined"} if corrected[0] is None else
                                     {"equal_exact_rational", "equal_within_roundoff"})
                     if row["identity"] not in valid_labels:
                         raise ValueError(f"{label}: invalid identity label")
                     for name, estimate in (
-                        ("C", correction), ("K_raw", screened(uncorrected, mn)),
-                        ("K_corrected", screened(corrected, mn)),
-                        ("K_raw_over_C", screened(reconstructed, mn)),
+                        ("C", correction), ("K_raw", screened(uncorrected, mn, bt, mt)),
+                        ("K_corrected", screened(corrected, ba, ma, mn, bt, mt)),
+                        ("K_raw_over_C", screened(reconstructed, ba, ma, mn, bt, mt)),
                     ):
+                        no_pairs = absent and name != "C"
                         estimate.check_json(record[name], f"{label}.{name}",
                                             upstream_undefined=name == "K_raw_over_C"
-                                            and uncorrected[0] is None)
-                        estimate.check_csv(row, name, label)
+                                            and uncorrected[0] is None,
+                                            no_pairs=current_json and no_pairs)
+                        estimate.check_csv(row, name, label, no_pairs=current_csv and no_pairs)
+                        if current_csv and name == "K_corrected":
+                            dispersion_status = (
+                                "WITHHELD_DENOMINATOR" if estimate.status != "valid" else
+                                "WITHHELD_ZERO_SUPPORT" if absent else
+                                "AVAILABLE_ZERO_DISPERSION" if estimate.variance == 0 else "AVAILABLE"
+                            )
+                            equal(row["K_dispersion"], dispersion_status, label)
                     agreement = record["agreement"]
                     equal(len(agreement["delete_one_differences"]), 10, label)
                     for i, (difference, value) in enumerate(zip(

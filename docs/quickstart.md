@@ -10,7 +10,7 @@ information you need.
 | --- | --- | --- |
 | Open an existing figure | The configured results directory, its `figures/pdfs` or `figures/pngs` folder, and a viewer | Open the file directly. This runs no computation. |
 | List roles or verify the current package bytes | Git checkout, configured package and standard-library Python | [Verify and browse](#verify-and-browse-the-package) |
-| Export existing values, errors and statuses | Saved numerical ROOT and PyROOT | [Export saved numbers](#read-or-visualize-saved-numbers). Reads the reduced archive without accessing events. |
+| Export existing values, errors and statuses | Python for signed counts, PyROOT for the original saved numbers | [Export saved numbers](#read-or-visualize-saved-numbers). Reads the reduced archive without accessing events. |
 | Select figures, edit presentation or draw a new view of saved quantities | Saved numerical ROOT and relevant companions for the renderer, or a JSON export for the example | [Render](#reproduce-a-figure), [change the style](#try-a-presentation-variant) or [draw saved errors](#read-or-visualize-saved-numbers). The numerical inputs stay unchanged. |
 | Recalculate a comparison companion | Saved numerical ROOT with parent yields, plus fine and shared primitives for summed baryon/meson ratios | Use the [trigger comparison](workflow.md#compare-trigger-samples) or [summed baryon/meson reducer](workflow.md#compare-summed-baryon-and-meson-yields). These dedicated reducers use retained covariance inputs and bypass event analysis, query building and full reduction. |
 | Change supported profiles, grouping or activity percentile classes | Compatible analysis request, merged collection, exact query support rows and their pinned receipts | [Reduce](workflow.md#numerical-reduction), then render the roles you need. The [grouping example](workflow.md#reduce-grouped-families) starts from the same retained query. |
@@ -56,25 +56,16 @@ numerical content and the original canvases with a compatible renderer.
 
 ## Reproduce a figure
 
-Use ROOT with PyROOT, a C++ compiler, Ghostscript and Poppler (`pdffonts`
-and `pdfinfo`). The render reads saved results and publishes matched PDF
-and full-page 300 dpi PNG files, a ROOT canvas archive, a drawing record
-and a manifest.
+Set `FIGURE_SHA` to the digest printed after rendering. Use the same input package when verifying. ROOT pages need a compiler, ROOT and PyROOT. The signed-count pages use Matplotlib. Ghostscript and Poppler check the final PDFs and their matched 300 dpi PNGs.
 
 ```sh
-./hadronization plot render-cold --results published \
-  --role multiplicity.composite --work-dir "$WORK/render-work" \
-  --output "$WORK/multiplicity"
-./hadronization plot verify-render-cold --results published \
-  --work-dir "$WORK/render-work" --output "$WORK/multiplicity"
+./hadronization doctor --task render
+./hadronization plot render --page multiplicity.composite --page balancing.trigger-ratio \
+  --output "$WORK/selected"
+./hadronization plot verify "$WORK/selected" --figure-sha "$FIGURE_SHA"
 ```
 
-Open `$WORK/multiplicity/pdfs/multiplicity.composite.pdf` or the matching
-PNG under `pngs/`. Verification reads the selected roles from the output
-manifest, reopens the saved figure products and writes its attestation
-in the external work directory.
-
-Repeat `--role` to select more views. A role can produce several pages.
+Open `$WORK/selected/pdfs/multiplicity.composite.pdf` or its PNG under `pngs/`. The manifest names both selected pages. Use `--page` with the exact filename or stem from `plot list`. To select whole groups use `--role` instead. Repeat the chosen flag to combine views. Omit both flags to render every page.
 
 | View | Role |
 | --- | --- |
@@ -87,10 +78,16 @@ Repeat `--role` to select more views. A role can produce several pages.
 
 ## Read or visualize saved numbers
 
-Use Python with PyROOT for both the filtered numerical export and the
-example. Export verifies the saved numerical archive before applying its
-filters. The example plots the saved standard error of the MONASH
-normalized multiplicity distribution in a new PDF.
+Inspect ROOT keys and small tree excerpts with PyROOT. Supply a local file via `--root-file` to inspect an unbundled ROOT file. Export a signed observable without ROOT using its quantity or role.
+
+```sh
+./hadronization results inspect --file figures/canvases.root
+./hadronization results inspect --tree points --rows 1
+./hadronization results export --quantity K_corrected --trigger 5122 --associate 541 \
+  --tune JUNCTIONS --output "$WORK/ratio.json"
+```
+
+Here the Λb numerator uses PDG +541 and the B⁺ denominator uses −541. Read the signed IDs, support flags and uncertainty status together. The ten ordered `delete_one` entries carry the common block variations. Decode finite numerical strings with `float.fromhex`. The original ROOT roles carry covariance factors. For example,
 
 ```sh
 ./hadronization results export --results published \
@@ -180,7 +177,7 @@ manifest. Use the checkout's software and the same dependencies as for the
 published package. A copy of the published package uses the pin below.
 
 ```sh
-PACKAGE_SHA=18dcb50ef529878bd7d5a3cb79e129c10ddb5d01731f002e78d22d61d5789122
+PACKAGE_SHA=926a8ba0094de5c0c5c63d148723909532975980bb3d7c4f639384d7e371e77f
 RESULTS_DIR="$(python3 -c 'from pipeline.locations import location; print(location("results"))')"
 cp -R "$RESULTS_DIR" "$WORK/portable-results"
 ./hadronization results verify --results "$WORK/portable-results" \
@@ -197,10 +194,6 @@ input guide](../data/README.md#download-merged-root).
 
 ## Unfinished capabilities
 
-The supported handover uses the existing 300M package. The
-[independent-sample interface](independent-samples.md) is experimental.
-Arbitrary event counts and 250,000-event jobs remain unqualified for new
-production, and a JUNCTIONS execution issue is unresolved. Full-η analysis
-and independently configurable multiplicity windows are outside the
-accepted release. Exact recomputation within the supported selections
-requires [custodian-access query support and receipts](../data/README.md#external-data-and-retention).
+The paper recipe fixes the charged estimator at |η| ≤ 4. A [new analysis](studies.md) can use either stored charged window, |η| ≤ 1 or 4, independently of the two heavy-particle cuts. Custom or inclusive charged windows require complete charged information. The accepted files lack this information. The historical inclusive transverse-momentum profile still has finite η cuts.
+
+Keep the [independent generation workflow](independent-samples.md) separate from tests of analysis capacity. Count-level tests at one billion events per tune do not establish production I/O capacity. Exact reconstruction from the merge requires [query support and receipts](../data/README.md#external-data-and-retention).

@@ -192,7 +192,7 @@ The field `phase_a_t9_two_sided_quantile` is the literal key for the fixed nine-
 | `layout.physical_width_cm` | 18. Fixed compatibility metadata. Expanded species sheets use wider native pages. |
 | `layout.minimum_body_text_pt` | 8. Fixed declared minimum. The renderer does not measure font sizes after manuscript placement. |
 | `layout.categorical_tune_dodge` | Upper: -0.08, 0, 0.08. Lower: -0.04, 0.04. Fixed compatibility map. Current scientific category positions coincide. |
-| `layout.p1_inset_geometry` | `[0.18,0.05,0.65,0.48]`. Fixed normalized rectangle for the multiplicity inset |
+| `layout.p1_inset_geometry` | `[0.163,0.005,0.702,0.59]`. Fixed normalized rectangle for the multiplicity inset |
 | `layout.correlation_view` | `monash_pair_sign`. Also accepts `monash_balance` and `all_tune_ratio` |
 | `layout.correlation_display_scales` | Optional map from selected trigger PDG strings to positive finite factors. Defaults: `4122: 10`, `5122: 5`. Omitted triggers use 1. |
 | `layout.activity_category_dividers` | false. Boolean. Adds vertical category dividers when true. |

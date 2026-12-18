@@ -9,14 +9,31 @@ import tempfile
 
 from pipeline.dataset import ROOT, sha as digest
 from pipeline.plot import run as plot
-from .presentation import PAPER_PLOTS, table_rows, write_plots
+from .presentation import PAPER_PLOTS, write_plots
+from .tables import table_rows
 from .standardize import rows as standardized
 
 ROLE = 'balancing.full_flavour'
 INPUT = 'balance.json.gz'
 TABLES = ('closure', 'partners', 'corrections', 'ratios', 'activity_ratios', 'standardized')
 PAGES = tuple('balancing.' + name + '.pdf' for name in PAPER_PLOTS)
-SOURCES = ('presentation', 'workflow', 'standardize', 'estimator', 'projection_compare')
+SOURCES = ('presentation', 'tables', 'workflow', 'standardize', 'estimator', 'projection_compare')
+
+
+def select_pages(pages=None):
+    """Use the live catalogue only for a new render."""
+    requested = PAGES if pages is None else tuple(pages)
+    if not requested or len(set(requested)) != len(requested) or set(requested) - set(PAGES):
+        raise ValueError('unknown, duplicate or empty balance page selection')
+    return requested
+
+
+def source_pins():
+    pins = {k: digest(ROOT/'pipeline/epjc'/(k+'.py')) for k in SOURCES}
+    for module in ('style', 'images', 'files'):
+        pins[module] = digest(ROOT/'pipeline/plot'/(module+'.py'))
+    pins['plot_config'] = digest(ROOT/'config/plot.json')
+    return pins
 
 
 def encode(rows, name):
@@ -43,32 +60,41 @@ def read(path, pin, root_sha=None):
     return content, source, tables
 
 
-def binding(folder, source):
-    return dict(path=INPUT, sha256=digest(folder/INPUT), role=ROLE, pages=list(PAGES),
+def binding(folder, source, pages=None):
+    return dict(path=INPUT, sha256=digest(folder/INPUT), role=ROLE, pages=list(select_pages(pages)),
                 root_sha256=source['root_sha256'],
                 numerical_package_manifest_sha256=source['numerical_package_manifest_sha256'],
                 science_content_sha256=source['science_content_sha256'],
                 tables={k: digest(folder/'tables'/(k+'.csv')) for k in TABLES},
-                source_sha256={k: digest(ROOT/'pipeline/epjc'/(k+'.py')) for k in SOURCES})
+                source_sha256=source_pins())
 
 
-def verify_members(folder, record, root_sha, numerical_sha=None):
+def verify_members(folder, record, root_sha, numerical_sha=None, *, archived=False):
     """Recreate numerical tables from the bound counts, including ratio deletions."""
     _, source, tables = read(folder/INPUT, record['sha256'], root_sha)
     if numerical_sha is not None and source['numerical_package_manifest_sha256'] != numerical_sha:
         raise ValueError('Balance and reduction package pins differ')
-    if binding(folder, source) != record:
+    pages = record['pages']
+    if archived:
+        # The caller authenticated this exact archived receipt, including its renderer.
+        expected = binding(folder, source)
+        expected.update(pages=pages, source_sha256=record['source_sha256'])
+    else:
+        expected = binding(folder, source, pages)
+    if expected != record:
         raise ValueError('Full-flavour figure binding differs')
     for name in TABLES:
         if (folder/'tables'/(name+'.csv')).read_bytes() != encode(tables[name], name):
             raise ValueError('Balance table differs from its numerical input: '+name)
-    for page in PAGES:
+    for page in pages:
         for ext, sub in plot.IMAGE_LAYOUT.items():
             plot.regular_file(folder/sub/(Path(page).stem+'.'+ext), 'full-flavour figure')
 
 
-def render(folder, path, pin, root_sha=None):
+def render(folder, path, pin, root_sha=None, pages=None):
     """Only called inside a private staging directory. PNGs come from the final PDFs."""
+    pages = select_pages(pages)
+    names = tuple(Path(page).stem.removeprefix("balancing.") for page in pages)
     import matplotlib
     matplotlib.use('Agg')
     content, source, tables = read(path, pin, root_sha)
@@ -79,20 +105,20 @@ def render(folder, path, pin, root_sha=None):
         (folder/'tables'/(name+'.csv')).write_bytes(encode(tables[name], name))
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         work = Path(tmp)
-        write_plots(tables, work)
-        if {p.stem for p in work.glob('*.pdf')} != set(PAPER_PLOTS):
+        write_plots(tables, work, names)
+        if {p.stem for p in work.glob('*.pdf')} != set(names):
             raise ValueError('Full-flavour figure coverage differs')
-        for stem, page in zip(PAPER_PLOTS, PAGES):
+        for stem, page in zip(names, pages):
             pdf = folder/'pdfs'/page
             if pdf.exists():
                 raise ValueError('Figure name collision: '+page)
             (work/(stem+'.pdf')).rename(pdf)
             plot.verify_pdf_fonts(pdf)
             plot.rasterize_pdf(pdf, folder/'pngs'/(pdf.stem+'.png'))
-    return binding(folder, source)
+    return binding(folder, source, pages)
 
 
-def build(path, pin, output, root_sha=None):
+def build(path, pin, output, root_sha=None, pages=None):
     """Render the A–D role independently, without opening ROOT or running a reduction."""
     plot.reject_symlink_components(output, 'balance output')
     output = output.absolute()
@@ -103,7 +129,7 @@ def build(path, pin, output, root_sha=None):
         work = Path(tmp)/'figures'
         for sub in plot.IMAGE_LAYOUT.values():
             (work/sub).mkdir(parents=True)
-        info = render(work, path, pin, root_sha)
+        info = render(work, path, pin, root_sha, pages)
         pdf = plot.pdf_export_runtime()
         manifest = dict(schema='hadronization_full_flavour_figures_v1', state='COMPLETE',
                         roles=[ROLE], balance=info, image_layout=plot.IMAGE_LAYOUT,
@@ -123,8 +149,9 @@ def verify(folder, pin, root_sha=None):
     if folder.is_symlink() or file.is_symlink() or digest(file) != pin:
         raise ValueError('Untrusted balance figure manifest')
     record = json.loads(file.read_bytes())
+    pages = select_pages(record['balance']['pages'])
     expected = {INPUT, *('tables/'+n+'.csv' for n in TABLES)}
-    expected.update(sub+'/'+Path(p).stem+'.'+ext for p in PAGES for ext,sub in plot.IMAGE_LAYOUT.items())
+    expected.update(sub+'/'+Path(p).stem+'.'+ext for p in pages for ext,sub in plot.IMAGE_LAYOUT.items())
     plot.verify_nested_fileset(folder, sorted(expected | {'manifest.json'}), 'balance figures')
     if (record['schema'] != 'hadronization_full_flavour_figures_v1' or
             record['roles'] != [ROLE] or record['state'] != 'COMPLETE' or
@@ -152,12 +179,16 @@ def main(argv=None):
     draw = sub.add_parser('build', help='render the balance role from saved numerical results')
     draw.add_argument('--balance', type=Path)
     draw.add_argument('--sha256')
+    draw.add_argument('--page', action='append', help='exact PDF page name or stem, repeatable')
     for command in (replay, run, draw):
         command.add_argument('--output', type=Path, required=True)
     check = sub.add_parser('verify')
     check.add_argument('directory', type=Path)
     check.add_argument('--manifest-sha', required=True)
     args = parser.parse_args(argv)
+    if args.action == 'build':
+        pages = [Path(p).stem+'.pdf' if p.endswith(('.pdf', '.png')) else p+'.pdf'
+                 for p in args.page] if args.page else None
     if args.action == 'reproduce':
         from .replay import reproduce
         reproduce(args)
@@ -174,11 +205,11 @@ def main(argv=None):
     elif bool(args.balance) != bool(args.sha256):
         parser.error('pair --balance with --sha256')
     elif args.balance:
-        build(args.balance, args.sha256, args.output)
+        build(args.balance, args.sha256, args.output, pages=pages)
     else:
         from pipeline.results import SavedResults
         saved = SavedResults()
         saved.guard_write_destinations(args.output)
         path = saved.file('figures/'+INPUT)
-        build(path, digest(path), args.output, saved.manifest['files']['numerical/numerics.root']['sha256'])
+        build(path, digest(path), args.output, saved.manifest['files']['numerical/numerics.root']['sha256'], pages)
     return 0

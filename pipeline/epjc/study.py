@@ -17,11 +17,14 @@ SCHEMA = 'hadronization_tune_study_v2'
 
 
 def provenance():
-    sources = [ROOT/'hadronization', ROOT/'pipeline/generate/physics.hpp',
-               ROOT/'pipeline/generate/study_contract.hpp', ROOT/'pipeline/dataset.py',
-               ROOT/'pipeline/reduce/projection.py', ROOT/'pipeline/reduce/baryon_meson_comparison.py']
-    for folder in ('epjc', 'analyze'):
-        sources.extend(p for p in (ROOT/'pipeline'/folder).iterdir() if p.suffix in ('.py','.cpp'))
+    # Limit numerical identity to the intake, scan, reductions and contrast exports.
+    sources = [ROOT/'pipeline'/path for path in (
+        'dataset.py', 'generate/physics.hpp', 'generate/study_contract.hpp',
+        'analyze/intake.py', 'analyze/intake.cpp', 'reduce/projection.py',
+        'reduce/baryon_meson_comparison.py', 'reduce/family.py', 'epjc/acceptance.cpp',
+        *(f'epjc/{name}.py' for name in ('study', 'analysis', 'compare', 'controls', 'estimator',
+                                        'projections', 'projection_compare', 'sample', 'scan',
+                                        'selection', 'supplement')))]
     return dict(python=platform.python_version(),
                 root=subprocess.check_output(['root-config','--version'],text=True).strip(),
                 recipes=RECIPES,
@@ -157,6 +160,12 @@ def run(args):
     if (not source.is_dir() or dest.exists() or dest.is_symlink()
             or ROOT in dest.resolve().parents or source in dest.resolve().parents):
         raise ValueError('choose a new output outside the checkout and input directory')
+    if args.figures is not None:
+        output = args.figures
+        if (output.exists() or output.is_symlink() or not output.parent.is_dir()
+                or output.resolve() == dest.resolve() or ROOT in output.resolve().parents
+                or source in output.resolve().parents or dest.resolve() in output.resolve().parents):
+            raise ValueError('choose a new figure output outside the checkout, input and numerical study')
     if args.definition_sha:
         if not args.raw or args.manifest or args.sha256 or args.published:
             raise ValueError('use --definition-sha with only --raw SAMPLE_DIRECTORY')
@@ -178,6 +187,10 @@ def run(args):
         raise ValueError('positive prefix lengths apply to raw inputs only')
     if len(set(args.profiles)) != len(args.profiles):
         raise ValueError('duplicate profile')
+    print('Study selection', json.dumps(dict(
+        projections=None if args.balance_only else windows.metadata(),
+        balance={i: windows.profile(i).metadata() for i in args.profiles},
+        tunes=definition['tunes'], reference=args.reference)), flush=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         work = Path(tmp)
         product = work / 'product'
@@ -221,6 +234,11 @@ def run(args):
             parent = product / f'balance-{profile}.json'
             with counts.open(encoding='utf8',newline='') as stream:
                 balance = analyse(stream, tunes, size, profile, args.fixed_nch)
+            if profile == args.profiles[0]:
+                for name, sample in balance['tunes'].items():
+                    if len(set(sample['block_events'])) != 1:
+                        print(f'Warning: {name} has unequal blocks. Jackknife errors are withheld.',
+                              file=sys.stderr)
             balance['counts_sha256'] = count_pin
             with parent.open('x') as stream:
                 json.dump(balance, stream, separators=(',', ':'), allow_nan=False)
@@ -244,15 +262,19 @@ def run(args):
         target = product / 'manifest.json'
         target.write_text(json.dumps(record, indent=2, sort_keys=True))
         pin = digest(target)
-        verify(product, pin)
+        record = verify(product, pin)
         product.rename(dest)
-        print('Verified study manifest SHA256', pin)
+        print('Verified study manifest SHA256', pin, flush=True)
+    if args.figures is not None:
+        save_plots(dest, record, pin, args.figures, pages=args.pages, all_pages=True)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='hadronization study', description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    run_cmd = sub.add_parser('run', help='build a portable study from a raw or analyzed sample')
+    run_cmd = sub.add_parser('run', help='build a portable study from a raw or analyzed sample',
+        description='Compare equal accepted event counts per tune. Use ten equal blocks for errors.',
+        epilog='For the fixed paper replay use ./hadronization run --paper --help.')
     options(run_cmd)
     source = run_cmd.add_mutually_exclusive_group(required=True)
     source.add_argument('--raw', type=Path)
@@ -263,43 +285,94 @@ def main(argv=None):
     run_cmd.add_argument('--published', action='store_true', help='use bundled accepted raw ledger or analyzed inventory')
     run_cmd.add_argument('--events-per-tune', type=int, help='equal raw prefix for a technical study')
     run_cmd.add_argument('--reference')
-    run_cmd.add_argument('--profiles', type=int, choices=PROFILES, nargs='+', default=[0])
+    run_cmd.add_argument('--profiles', type=int, choices=PROFILES, nargs='+', default=[0],
+        help='balance windows: 0 requested, 1 all associates, 2 both all. Projections use requested cuts.')
     run_cmd.add_argument('--balance-only', action='store_true')
     run_cmd.add_argument('--fixed-nch', type=int, nargs=10, metavar='N')
     run_cmd.add_argument('--output', type=Path, required=True)
+    run_cmd.add_argument('--figures', type=Path, help='render all or selected pages to a separate new directory or .pdf after verification')
+    run_cmd.add_argument('--page', dest='pages', metavar='STEM', action='append',
+                         help='exact figure stem, repeatable with --figures')
+    figures = sub.add_parser('verify-figures', help='verify a paired figure directory and its receipt')
+    figures.add_argument('directory', type=Path)
+    figures.add_argument('--sha256', required=True, help='trusted figures/manifest.json SHA-256')
+    figures.add_argument('--study-sha256', help='also require this input study digest')
     for name in ('verify', 'inspect', 'plot', 'contrasts'):
         cmd = sub.add_parser(name)
         cmd.add_argument('directory', type=Path)
-        cmd.add_argument('--sha256', required=True, help='trusted study manifest digest')
+        cmd.add_argument('--sha256', required=True, help='trusted numerical study manifest digest')
         if name == 'contrasts':
             cmd.add_argument('--reference', required=True)
-        if name in ('plot', 'contrasts'):
-            cmd.add_argument('--output', type=Path, required=True,
-                             help='new figure directory or legacy .pdf file' if name == 'plot' else None)
+            cmd.add_argument('--output', type=Path, required=True)
+        elif name == 'plot':
+            plot_options(cmd)
     args = parser.parse_args(argv)
     try:
         if args.command == 'run':
+            if args.pages is not None and args.figures is None:
+                raise ValueError('--page needs --figures')
+            if args.pages and len(args.pages) != len(set(args.pages)):
+                raise ValueError('duplicate page')
             run(args)
+        elif args.command == 'verify-figures':
+            from .study_plot import verify_figures
+            receipt = verify_figures(args.directory, args.sha256, args.study_sha256)
+            print('Verified figure pairs', len(receipt['image_pairs']), 'for study', receipt['study_sha256'])
         else:
             record = verify(args.directory, args.sha256)
-            if args.command in ('plot', 'contrasts') and args.directory.resolve() in args.output.resolve().parents:
-                raise ValueError('choose an output outside the verified study')
             if args.command == 'contrasts':
                 from .projection_compare import export
+                if args.directory.resolve() in args.output.resolve().parents:
+                    raise ValueError('choose an output outside the verified study')
                 key = 'projections.json'
                 export(read(args.directory / key, record['files'][key]), args.reference, args.output)
             elif args.command == 'inspect':
                 print(json.dumps(record, indent=2))
             elif args.command == 'plot':
-                try:
-                    from .study_plot import render
-                except ModuleNotFoundError as exc:
-                    if exc.name != 'matplotlib':
-                        raise
-                    parser.error('study plot requires Matplotlib. Use the verified directory on a plotting host.')
-                render(args.directory, record, args.output, study_sha256=args.sha256)
+                plot(args, record)
             else:
                 print('Verified study', args.sha256)
     except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as e:
         parser.error(str(e))
     return 0
+
+
+def plot_options(cmd):
+    """Register the same selectors for callers that already dispatch by result kind."""
+    action = cmd.add_mutually_exclusive_group(required=True)
+    action.add_argument('--list', action='store_true', help='list exact page stems and panel contents')
+    action.add_argument('--output', type=Path, help='new figure directory or legacy .pdf summary unless --page or --all-pages is set')
+    page = cmd.add_mutually_exclusive_group()
+    page.add_argument('--page', dest='pages', action='append', metavar='STEM',
+                      help='exact page stem from --list, repeatable for either output format')
+    page.add_argument('--all-pages', action='store_true', help='include the full catalogue in a single PDF')
+    cmd.add_argument('--tune', dest='tunes', action='append', metavar='NAME',
+                     help='select a manifest tune, repeat to compare')
+    cmd.add_argument('--profile', dest='profiles', type=int, choices=PROFILES, action='append',
+                     help='restrict to a balance profile, repeatable. Omits profile-independent projections')
+    cmd.add_argument('--reference', help='selected tune to subtract on overlays. Defaults to the study reference')
+
+
+def plot(args, record):
+    from .study_plot import catalogue
+    selectors = dict(pages=args.pages, tunes=args.tunes, profiles=args.profiles, reference=args.reference)
+    if args.all_pages and (args.list or args.output.suffix.lower() != '.pdf'):
+        raise ValueError('--all-pages applies to a single PDF')
+    if args.list:
+        rows = [page.metadata() for page in catalogue(args.directory, record, **selectors)]
+        for row in rows:
+            print(row['stem'], json.dumps(row, ensure_ascii=False), sep='\t')
+        return
+    save_plots(args.directory, record, args.sha256, args.output, all_pages=args.all_pages, **selectors)
+
+
+def save_plots(directory, record, study_sha256, output, **selectors):
+    from .study_plot import render
+    try:
+        pin = render(directory, record, output, study_sha256=study_sha256, **selectors)
+    except ModuleNotFoundError as exc:
+        if exc.name != 'matplotlib':
+            raise
+        raise ValueError('study plot requires Matplotlib. Use the verified directory on a plotting host.') from exc
+    if pin:
+        print('Verified figure manifest SHA256', pin)

@@ -26,6 +26,7 @@ describes their use for generation.
 | Python | Version 3.9 or later according to `doctor`. Numerical ROOT access additionally needs PyROOT. |
 | C++ compiler | C++17 support. Builds record their compiler and flags. Query and native statistical builds disable floating-point contraction. |
 | ROOT | Required for analysis, query, merge, numerical archives and rendering. Provide `root-config` and matching PyROOT. |
+| Matplotlib | Required for balancing pages and tune-study plots. Install with NumPy and a sans-serif font such as Liberation Sans. |
 | PYTHIA | Version 8.317 for generation. Provide headers, library, XML data and `pythia8-config`. |
 | Bash or zsh | Required to source `setup.sh`. |
 | Ghostscript | Required for both image formats. The `gs` command embeds PDF fonts and exports full-page PNGs at 300 dpi. |
@@ -36,6 +37,8 @@ describes their use for generation.
 The historical cluster query route checks ROOT 6.30.01, GCC 14.2.0, PYTHIA 8.317, x86_64 and AlmaLinux 9.6. Its image and CVMFS paths reside in [condor.py](../pipeline/query/condor.py) and the generated bundle. A different operating-system minor version fails its execute-node probe.
 
 Local code has Darwin and Linux publication paths. This does not establish support for every ROOT, compiler or filesystem version. The site resolver checks an exact ROOT version only when `ROOT_VERSION` is set. Always run the commands below on the intended machine.
+
+Use `./hadronization doctor --task study` before a raw or analyzed scan, `--task inspect` for PyROOT, `--task figures` for Matplotlib views, and `--task render` or `--task paper` for the combined environment. These check availability. The actual run verifies its inputs. General `doctor` permits optional dependencies to be absent. An unrelated PYTHIA on PATH is ignored for analysis. Generation still checks its requested version.
 
 ROOT and PyROOT must belong to the same installation. A working `root-config` does not prove that Python can import ROOT. The generator additionally checks PYTHIA headers, library, XML data and configuration flags.
 

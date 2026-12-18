@@ -1,417 +1,168 @@
 # File reference
 
-[Documentation index](../README.md#documentation)
-
-This inventory identifies every tracked file. Start with `hadronization` for user-facing stages and `setup.sh` for environment setup. The caller column identifies the internal helpers used by each stage. The [command reference](cli-reference.md) lists supported entry points and the [data model](data-model.md) explains the generated scientific products.
+Use [architecture](architecture.md) to trace one plotted point or extend a study. This map groups source files by the stage that calls them. From the checkout, `git ls-files -- pipeline config tests` lists tracked sources and fixtures. For deployed results use the [package catalogue](#distributed-scientific-results-and-data-access).
 
 ## Entry points and metadata
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [.gitattributes](../.gitattributes) | Git | Preserves checksum-bound result bytes and recognizes CSV record endings. |
-| [.gitignore](../.gitignore) | Git | Excludes local site configuration, bulk output, caches and build residue. |
-| [CITATION.cff](../CITATION.cff) | Citation software and readers | Supplied software title, authors and citation message. |
-| [README.md](../README.md) | Repository readers | Purpose, entry commands, limits and guide navigation. |
-| [hadronization](../hadronization) | User command line | Dispatches stages, reports environment, runs tests and lists or applies cleanup. |
-| [setup.sh](../setup.sh) | Bash or zsh | Resolves the common runtime and exports its environment. |
+| Start here | Responsibility |
+| --- | --- |
+| [hadronization](../hadronization) | Command dispatch, aliases, environment checks, tests and cleanup. Follow `run` to `study run` and `run --paper` to `paper reproduce`. |
+| [setup.sh](../setup.sh) and [generate/runtime.py](../pipeline/generate/runtime.py) | Shell setup and runtime resolution for builders and workers. |
+| [pipeline/locations.py](../pipeline/locations.py) and [provenance/current.json](../provenance/current.json) | Resolve local data paths and check independent inventory identities. `./hadronization data inspect` prints the active locations. |
+| [pipeline/dataset.py](../pipeline/dataset.py) | Plan independent samples and validate receipts through generation, analysis, query, merge, reduction, plotting and packaging. |
+| [pipeline/results.py](../pipeline/results.py) and [pipeline/release.py](../pipeline/release.py) | Open saved results, list roles, export points and covariance keys, build packages and check their exact membership. |
+
+[README.md](../README.md) introduces the project. [CITATION.cff](../CITATION.cff) provides citation metadata. [.gitattributes](../.gitattributes) protects checksum-bound bytes and [.gitignore](../.gitignore) excludes local settings, caches and build outputs.
 
 ## Public documentation
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [docs/cli-reference.md](../docs/cli-reference.md) | Repository readers | All public commands, parser options and side effects. |
-| [docs/configuration.md](../docs/configuration.md) | Repository readers | Scientific, presentation, runtime and resource settings. |
-| [docs/data-model.md](../docs/data-model.md) | Repository readers | ROOT structures, identities, statuses and retention. |
-| [docs/file-reference.md](../docs/file-reference.md) | Repository readers | Complete tracked file inventory and consumer mapping. |
-| [docs/independent-samples.md](../docs/independent-samples.md) | Repository readers | Experimental sample planning and scheduler reference. |
-| [docs/installation.md](../docs/installation.md) | Repository readers | Dependencies, environment and first checks. |
-| [docs/quickstart.md](../docs/quickstart.md) | Repository readers | Verify, browse, export and render published results. |
-| [docs/reproducibility.md](../docs/reproducibility.md) | Repository readers | Independent hashes, cold verification and output copying. |
-| [docs/science.md](../docs/science.md) | Repository readers | Sample, selections, formulas and statistical interpretation. |
-| [docs/workflow.md](../docs/workflow.md) | Repository readers | Ordered execution, required external inputs and restart rules. |
-| [docs/examples/plot_uncertainty.py](../docs/examples/plot_uncertainty.py) | Users with PyROOT | Plot saved multiplicity standard errors from a filtered JSON export. |
-| [docs/examples/test-only-uncertainty.json](../docs/examples/test-only-uncertainty.json) | Uncertainty example | Synthetic input for learning the export format. |
+* [Installation](installation.md), [site setup](usage.md), [quickstart](quickstart.md) and [command reference](cli-reference.md) cover dependencies, commands and side effects.
+* [Studies](studies.md), [intake](intake.md), [acceptance](acceptance.md) and [projections](projections.md) describe sample inputs, selections, saved counts and comparisons.
+* [Paper](paper.md), [workflow](workflow.md) and [independent samples](independent-samples.md) cover reproduction, production stages and separate campaigns.
+* [Configuration](configuration.md), [data model](data-model.md), [science](science.md) and [reproducibility](reproducibility.md) cover contracts, estimators and verification.
+* [plot_uncertainty.py](examples/plot_uncertainty.py) plots a filtered point export. [test-only-uncertainty.json](examples/test-only-uncertainty.json) supplies synthetic input.
 
 ## Configuration
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [config/analysis.json](../config/analysis.json) | Query model and reducer | Downstream selections, axes, registry references, classes and statistical policy. |
-| [config/analysis-family.json](../config/analysis-family.json) | Query model and reducer | Bounded version 2.3 family-support construction bound to the accepted map. |
-| [config/analysis-all-heavy.json](../config/analysis-all-heavy.json) | Query model and reducer | Version 2.4 broad fine-species construction and downstream family recipe. |
-| [config/analysis-all-origin.json](../config/analysis-all-origin.json) | Query model and reducer | Version 2.5 fine-species construction, all-origin triggers and supported 82-to-42 grouping. |
-| [config/analysis-hard-root-control.json](../config/analysis-hard-root-control.json) | Reducer | Offline selected-hard trigger control for a version 2.5 collection. |
-| [config/analysis-pt-1-0p15.json](../config/analysis-pt-1-0p15.json) | Numerical reduction | Adds endpoint-inclusive trigger 1.0 and associate 0.15 GeV/c minima; other fields match the default analysis. |
-| [config/associate-family-runtime-all-heavy.json](../config/associate-family-runtime-all-heavy.json) | Reducer | Supported 82-to-42 saved-state grouping with separate fine identities. |
-| [config/grouping-xi-star-only.example.json](../config/grouping-xi-star-only.example.json) | Reducer | Supported Xi-star subset of the 82-to-42 family interpretation. |
-| [config/heavy-catalog.json](../config/heavy-catalog.json) | Query model and fine reader | Complete signed generator-heavy catalog and valence/charge identities. |
-| [config/plot-all-tune.json](../config/plot-all-tune.json) | Renderer | All-tune correlation presentation with comparison panels. |
-| [config/plot-dplus.json](../config/plot-dplus.json) | Renderer | Presentation for the explicit D+ numerical recipe. |
-| [config/analysis-individual-species.json](../config/analysis-individual-species.json) | Numerical reducer | Published inclusive all-origin request for 202 signed open-heavy states. |
-| [config/grouping-individual-species.json](../config/grouping-individual-species.json) | Family-map parser | Published identity mapping that keeps all 202 states separate. |
-| [config/plot.json](../config/plot.json) | Renderer | D0 default figure selection, layout and identities. |
-| [config/query.json](../config/query.json) | Query builder and verifier | Exact support-tree columns and sparse-axis families. |
-| [config/query-all-heavy.json](../config/query-all-heavy.json) | Query builder and verifier | Version 2.4 final-state and pair-stage sparse axes for broad retention. |
-| [config/query-all-origin.json](../config/query-all-origin.json) | Query builder and verifier | Version 2.5 signed fine-species, trigger-origin and generic-pair sparse axes. |
-| [config/site.example.conf](../config/site.example.conf) | User copying site settings | Example runtime, storage and submission paths. |
-| [config/study.json](../config/study.json) | Generator contract and raw validators | Checksum-bound raw compatibility and signed selected-state registry. |
-| [config/tunes/close_packing.cmnd](../config/tunes/close_packing.cmnd) | Generator | Complete CLOSEPACKING PYTHIA command card. |
-| [config/tunes/junctions.cmnd](../config/tunes/junctions.cmnd) | Generator | Complete JUNCTIONS PYTHIA command card. |
-| [config/tunes/monash.cmnd](../config/tunes/monash.cmnd) | Generator | Complete MONASH PYTHIA command card. |
+Paths below are relative to [config/](../config). See [configuration](configuration.md) before changing a recipe.
+
+| Files | Consumers and scope |
+| --- | --- |
+| `site.example.conf`, `locations.example.json` | Templates for runtime and submission settings in `site.conf` and data locators in `locations.local.json`. |
+| `study.json`, `tunes/*.cmnd` | Generator and raw validators. The study defines the signed-state registry and raw compatibility rules. Command cards define MONASH, JUNCTIONS and CLOSEPACKING. |
+| `analysis.json`, `query.json`, `analysis-family.json`, `associate-family-runtime.json` | Base selection and retained support definitions, plus the version 2.3 family request and its 74-member contract. |
+| `analysis-all-heavy.json`, `query-all-heavy.json`, `analysis-all-origin.json`, `query-all-origin.json` | Version 2.4 broad fine-species retention and version 2.5 trigger origins and generic pairs. |
+| `analysis-individual-species.json`, `grouping-individual-species.json` | Inclusive paper reduction preserving 202 signed singleton states. `associate-family-runtime-all-heavy.json` implements the 82-to-42 grouping. `grouping-xi-star-only.example.json` demonstrates a subset. |
+| `heavy-catalog.json`, `heavy-hadron-classification.json` | Signed species, charge and valence identities, plus the independent PYTHIA classification for baryon and meson sums. |
+| `analysis-hard-root-control.json`, `analysis-pt-1-0p15.json` | Selected-hard control and endpoint-inclusive trigger and associate minima of 1.0 and 0.15 GeV/c. |
+| `plot.json`, `plot-all-tune.json`, `plot-dplus.json` | Default ROOT presentation, all-tune correlations and the D+ preset for compatible numerical inputs. See [changing a style](architecture.md#change-a-style). |
 
 ## Public data
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [data/README.md](../data/README.md) | Data users | Inventory scope, acquisition requirements and storage policy. |
-| [data/attempts.csv](../data/attempts.csv) | Planner and accounting | Ordered job-attempt outcomes and evidence classifications. |
-| [data/campaign.json](../data/campaign.json) | Planner, analyzer and accounting | Accepted campaign identity, source factorization and provenance. |
-| [data/raw_manifest.jsonl](../data/raw_manifest.jsonl) | Source validators | Canonical accepted raw-file membership, hashes, sizes and original blocks. |
+The [data guide](../data/README.md) explains acquisition and retention. `data/campaign.json` defines the accepted campaign, `data/attempts.csv` records ordered job outcomes and `data/raw_manifest.jsonl` binds the accepted raw files, sizes, hashes and original blocks. See [distributed results](#distributed-scientific-results-and-data-access) for the downstream records.
 
 ## Generation
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [pipeline/generate/physics.hpp](../pipeline/generate/physics.hpp) | Producer, raw validator and analyzer | Particle valence, status, origin, activity, seed and event-ID rules. |
-| [pipeline/generate/producer.cpp](../pipeline/generate/producer.cpp) | Reserved generation worker | Runs PYTHIA and writes raw event, stability, settings and accounting objects. |
-| [pipeline/generate/runtime.py](../pipeline/generate/runtime.py) | Setup, builders and worker wrappers | Resolves and checks compiler, ROOT and PYTHIA installations. |
-| [pipeline/generate/sha256.hpp](../pipeline/generate/sha256.hpp) | Native producer and analyzer | Streaming SHA-256 for immutable metadata and file digests. |
-| [pipeline/generate/study_contract.hpp](../pipeline/generate/study_contract.hpp) | Native generation and analysis | Generated signed-state registry and raw compatibility constants. |
-| [pipeline/generate/study_contract.py](../pipeline/generate/study_contract.py) | Header generation and check command | Validates study definitions and generates the exact C++ contract. |
-| [pipeline/generate/submit.py](../pipeline/generate/submit.py) | Generation CLI | Plans, builds, reserves, submits and runs generation attempts. |
-| [pipeline/generate/independent.py](../pipeline/generate/independent.py) | Independent generation | Runs the ordinary producer and validator against the local sample and records accepted attempts. |
-| [pipeline/generate/independent_condor.py](../pipeline/generate/independent_condor.py) | Independent generation on Condor | Pins plans and scheduler approvals, releases held jobs one at a time and collects validated outputs. |
-| [pipeline/dataset.py](../pipeline/dataset.py) | Independent sample CLI | Plans exact source and group populations, runs the seven sample stages and validates receipts. |
-| [pipeline/results.py](../pipeline/results.py) | Saved results | Reads accepted sample reductions and pinned portable packages, lists roles and exports points with covariance keys. |
-| [pipeline/generate/validate_raw.cpp](../pipeline/generate/validate_raw.cpp) | Generation worker and analyzer | Checks raw schema, source authority, kinematics, ancestry and metadata. |
+In [pipeline/generate/](../pipeline/generate), `submit.py` plans, builds and reserves attempts. `producer.cpp` runs PYTHIA and `validate_raw.cpp` checks raw physics and metadata. Both use `physics.hpp` for particle, event, seed and activity rules and `sha256.hpp` for hashing. `study_contract.py` checks or generates `study_contract.hpp` from the study definition. `activity-eta.patch` records the generator change for charged activity.
+
+`independent.py` uses the ordinary producer and validator for independent samples. `independent_condor.py` binds scheduler plans and approvals, releases held jobs and collects verified outputs.
 
 ## Analysis
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [pipeline/analyze/analyze.cpp](../pipeline/analyze/analyze.cpp) | Analysis wrapper | Writes, inspects and verifies typed analyzed rows and embedded contracts. |
-| [pipeline/analyze/run.py](../pipeline/analyze/run.py) | Analysis CLI and query support | Validates campaign inputs, plans shards, builds native tools and manages receipts. |
+In [pipeline/analyze/](../pipeline/analyze), `run.py` plans campaign shards and manages receipts. `analyze.cpp` writes and verifies typed rows. For study inputs `intake.py` builds and calls `intake.cpp` to validate raw events and preserve ordered event and block identities. Compatible analyzed inputs enter the scan directly.
+
+## Tune studies
+
+Paths below are relative to [pipeline/epjc/](../pipeline/epjc). See [trace a run](architecture.md#trace-a-run-from-events-to-one-page) for commands and the resulting files.
+
+| Follow the calculation | Responsibility |
+| --- | --- |
+| [study.py](../pipeline/epjc/study.py), `selection.py` | Verify inputs, resolve windows, run the stages, compare overlapping results and publish the study manifest. |
+| `scan.py`, `acceptance.cpp` | Compile and run the event scan for signed block counts and optional projection cells. |
+| `sample.py`, [analysis.py](../pipeline/epjc/analysis.py), `estimator.py` | Assign activity classes and reduce trigger and partner counts to correlated estimates with support and uncertainty statuses. |
+| `compare.py`, `projections.py`, `projection_compare.py` | Export balance estimates and independent tune differences, reduce projection cells and compare projection estimates. |
+| `study_figures.py`, `study_plot.py` | Map saved estimates to panels, select pages and tune groups, draw them and verify paired exports. |
+| `cli.py`, `published.py`, `extract_mixed.py`, `supplement.py` | Authenticate the paper's signed fine-yield parents and recover the additional mixed charm–beauty channels. |
+| `controls.py`, `contrast.py`, `inference.py`, `standardize.py` | Check acceptance controls, compare matched block deletions across profiles, conduct inference and standardize activity comparisons. |
+| `tables.py`, `points.py`, `presentation.py` | Convert the full-flavour result into tables, saved-point exports and A–D pages. |
+| [workflow.py](../pipeline/epjc/workflow.py), `replay.py` | Bind A–D pages to their numerical parent and coordinate paper reduction, rendering, comparison and package verification. |
 
 ## Query and storage
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [pipeline/query/collection.py](../pipeline/query/collection.py) | Collection CLI, merge and reduction | Checked collection locator, source admission, sparse iteration and exact support access. |
-| [pipeline/query/condor.py](../pipeline/query/condor.py) | Condor CLI and generated wrappers | Prepares immutable bundles, runs attempts and collects exact accepted closure. |
-| [pipeline/query/fine.py](../pipeline/query/fine.py) | `hadronization fine` | Independently checks exact final and pair rows against all-heavy sparse content and exports one signed species. |
-| [pipeline/query/merge.py](../pipeline/query/merge.py) | Merge CLI | Writes bounded sparse objects by original block in one file per tune. |
-| [pipeline/query/merge_sparse.hpp](../pipeline/query/merge_sparse.hpp) | PyROOT merge helper | Native cell addition and serialized-size preflight. |
-| [pipeline/query/model.py](../pipeline/query/model.py) | Query and reduction | Normalizes the scientific request and validates profile, signed-pair interpretation and compatibility rules. |
-| [pipeline/query/publication.py](../pipeline/query/publication.py) | Query, bundle and package writers | No-replace publication, Linux reservation fallback and readback checks. |
-| [pipeline/query/query.cpp](../pipeline/query/query.cpp) | Query wrapper | Builds support trees and sparse families and verifies complete pair populations. |
-| [pipeline/query/row_schema.hpp](../pipeline/query/row_schema.hpp) | Native query executable | Exact retained scalar branch types and schema macros. |
-| [config/associate-family-runtime.json](../config/associate-family-runtime.json) | Version 2.3 query and reducer | Version 2.3 public 74-member runtime family contract, retained for its recorded products. |
-| [pipeline/reduce/family.py](../pipeline/reduce/family.py) | Normalized model and reducer | Fail-closed map validation and additive primitive grouping. |
-| [pipeline/reduce/family_products.py](../pipeline/reduce/family_products.py) | Numerical serializer | Consolidated signed-species ROOT files, derived family ROOT and common manifest. |
-| [pipeline/query/run.py](../pipeline/query/run.py) | Query CLI and collection modules | Build packs, dictionary census, query construction and exact verification. |
-| [pipeline/query/selection.hpp](../pipeline/query/selection.hpp) | Query and sparse readers | Common endpoint-inclusive kinematic predicates. |
-| [pipeline/query/site_probe.py](../pipeline/query/site_probe.py) | Execute-node canary | Measures runtime, input readability, ClassAds and storage publication semantics. |
-| [pipeline/query/sparse.hpp](../pipeline/query/sparse.hpp) | Native query executable | Sparse construction, axes, signed dictionaries and flow behavior. |
-| [pipeline/query/support.py](../pipeline/query/support.py) | Query modules | Shared JSON, hashing, path and analyzer-loading helpers. |
+In [pipeline/query/](../pipeline/query), `model.py` normalizes the request. `run.py` builds the dictionary and calls `query.cpp` to construct and check support trees and sparse histograms. The native definitions live in `row_schema.hpp`, `selection.hpp` and `sparse.hpp`.
+
+`collection.py` admits sources and exposes sparse cells and exact support rows. `merge.py` uses `merge_sparse.hpp` to add cells by original block into one file per tune. `fine.py` independently checks all-heavy content against retained rows. `support.py` handles paths, JSON and hashes. `publication.py` publishes outputs without replacing existing destinations. `condor.py` manages distributed attempts and `site_probe.py` checks execute-node capabilities.
 
 ## Numerical reduction
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [pipeline/reduce/accounting.py](../pipeline/reduce/accounting.py) | Reducer | Joins campaign, raw manifest and attempts into source and trial accounting. |
-| [pipeline/reduce/archive.py](../pipeline/reduce/archive.py) | Cold renderer and package reader | Public import facade for the numerical ROOT reader. |
-| [pipeline/reduce/archive_v4.py](../pipeline/reduce/archive_v4.py) | Numerical writer and reader | Writes and checks direct ROOT tables, typed graph and CSV/TeX exports. |
-| [pipeline/reduce/family_product_stream.hpp](../pipeline/reduce/family_product_stream.hpp) | Native reduction and readback | Reads ordered ROOT rows for family yields and checks the keys, values and variances used in comparisons. |
-| [pipeline/reduce/native.py](../pipeline/reduce/native.py) | Native runner | Reads sparse additive primitives and exact support through checked collection APIs. |
-| [pipeline/reduce/native_engine.cpp](../pipeline/reduce/native_engine.cpp) | Native runner | Evaluates requested observables and emits values, deletion factors and primitive receipts. |
-| [pipeline/reduce/native_runner.py](../pipeline/reduce/native_runner.py) | Public reducer | Builds the estimator, maps exact inputs and checks native output streams. |
-| [pipeline/reduce/native_v4.py](../pipeline/reduce/native_v4.py) | Numerical result assembly | Binds source files, admissions, accounting, event moments and primitive routes. |
-| [pipeline/reduce/native_v4_result.py](../pipeline/reduce/native_v4_result.py) | Public reducer | Assembles native values and factors into the typed result contract. |
-| [pipeline/reduce/projection.py](../pipeline/reduce/projection.py) | Reducer and renderer reader | Typed numerical schemas, natural point keys, request construction and result validation. |
-| [pipeline/reduce/public_v4.py](../pipeline/reduce/public_v4.py) | Reduce CLI | Admits complete inputs, runs native reduction and verifies producer or portable packages. |
-| [pipeline/reduce/statistics.hpp](../pipeline/reduce/statistics.hpp) | Native estimator | Pooled ratios, denominator checks, class-boundary resolution and jackknife covariance. |
-| [pipeline/reduce/support_scan.cpp](../pipeline/reduce/support_scan.cpp) | Native primitive reader | One-pass support scan for event moments, origins, closure, natural-heavy counts and complete selected-state pairs. |
-| [pipeline/reduce/typed_nodes.py](../pipeline/reduce/typed_nodes.py) | ROOT archive writer | Encodes a deduplicated typed value graph. |
+In [pipeline/reduce/](../pipeline/reduce), follow these calls for the historical numerical archive.
+
+1. `public_v4.py` admits inputs and verifies producer or portable products. `projection.py` defines requests, point keys and result schemas. `accounting.py` joins campaign, raw and attempt records.
+2. `native_runner.py` builds the native tools. `native.py` reads sparse primitives and support. `support_scan.cpp` checks retained rows and accumulates moments. `native_engine.cpp` uses `statistics.hpp` for pooled ratios, class boundaries, deletions and covariance.
+3. `native_v4.py` binds sources and admissions. `native_v4_result.py` assembles values and factors. `family.py` validates grouping and `family_products.py` writes [signed products](#additional-scientific-contracts). `family_product_stream.hpp` checks ordered primitive rows.
+4. `archive.py` exposes the reader. `archive_v4.py` and `typed_nodes.py` handle ROOT tables, the typed value graph and checked CSV and TeX exports.
 
 ## Figures and package
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [pipeline/plot/render.cpp](../pipeline/plot/render.cpp) | Plot wrapper | Draws ROOT canvases and PDFs and checks reopened graph, pad, axis and text semantics. |
-| [pipeline/plot/run.py](../pipeline/plot/run.py) | Plot CLI and package verification | Checks numerical ROOT, builds presentation plans and verifies figure files and canvases. |
-| [pipeline/release.py](../pipeline/release.py) | Package CLI | Assembles and verifies the exact relative numerical and figure file set. |
+Start in [pipeline/plot/cli.py](../pipeline/plot/cli.py). The saved-package route uses the following modules in [pipeline/plot/](../pipeline/plot).
+
+| Files | Responsibility |
+| --- | --- |
+| [run.py](../pipeline/plot/run.py), `inputs.py`, `records.py` | Resolve pages and roles, validate configuration and read point identities, statuses and provenance. |
+| [drawing.py](../pipeline/plot/drawing.py), `views.py`, `comparisons.py`, `spectra.py` | Build the drawing plan, expand views and supply comparison and G9 pages. |
+| `captions.py`, `layout.py`, `style.py` | ROOT labels and geometry, plus the shared Matplotlib style for studies and A–D. |
+| `renderer.py`, `render.cpp` | Serialize the drawing plan, build the renderer, draw ROOT canvases and check reopened graphs, pads, axes and text. |
+| `files.py`, `images.py` | Guard paths and file identities, check PDF fonts and export full-page 300 dpi PNGs. |
+| `historical.py`, `historical_worker.py`, `historical-source-index.json`, `historical-conservation.cpp` | Resolve the pinned original source and check historical figure identities and conservation. `review.py` handles review packets. |
 
 ## Tests
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [tests/helpers.py](../tests/helpers.py) | Test modules | Repository-relative imports and shared source references. |
-| [tests/test_all_heavy_fine.py](../tests/test_all_heavy_fine.py) | Development suite | Exact final/history distinction, broad pair support and unknown-state refusal. |
-| [tests/test_analysis.py](../tests/test_analysis.py) | Development suite | Analyzed schema, planning, identity, regrouping, publication and row corruption. |
-| [tests/test_campaign.py](../tests/test_campaign.py) | Development suite | Canonical manifest and attempt joins, domain ordering and definition hashes. |
-| [tests/test_cli.py](../tests/test_cli.py) | Development suite | Public dispatch, environment setup, cleanup confinement and cold imports. |
-| [tests/test_family_groups.py](../tests/test_family_groups.py) | Development suite | Signed saved-state membership, additive block grouping, shared denominators and ROOT products. |
-| [tests/test_generator.py](../tests/test_generator.py) | Development suite | Native particle rules, seed/card materialization and optional producer linkage. |
-| [tests/test_handover.py](../tests/test_handover.py) | Development suite | Checks sample plans, seed reservations, result roles and protection of saved packages during plotting. |
-| [tests/test_hygiene.py](../tests/test_hygiene.py) | Development suite | Tracked topology, permitted file families, include resolution and output exclusions. |
-| [tests/test_independent_companion_oracle.py](../tests/test_independent_companion_oracle.py) | Development suite | Derives trigger and baryon/meson comparison results from fixture event rows and checks the saved ROOT companions against them. |
-| [tests/test_independent_policy.py](../tests/test_independent_policy.py) | Development suite | Checks sample resource limits, runtime identity and serial release of approved Condor jobs. |
-| [tests/test_nonzero_chain_fixture.py](../tests/test_nonzero_chain_fixture.py) | Development suite | Explicit fresh destinations for synthetic builder and oracle. |
-| [tests/test_individual_species.py](../tests/test_individual_species.py) | Development suite | Catalog partition, identity-map mutants, signed pair domain and separate block primitives. |
-| [tests/test_plot_cold.py](../tests/test_plot_cold.py) | Development suite | Numerical-only drawing, signed labels, statuses, axes, inset, layouts, error-band gaps, PDF font embedding and repeatable export. |
-| [tests/test_projection_interface.py](../tests/test_projection_interface.py) | Development suite | Exact point domains, request identity, source routes and independent validity states. |
-| [tests/test_public_v4_cli.py](../tests/test_public_v4_cli.py) | Development suite | External-fixture public numerical round trips, selection changes and immutable outputs. |
-| [tests/test_publication.py](../tests/test_publication.py) | Development suite | No-replace behavior, contention, interruption, unsafe paths and readback failures. |
-| [tests/test_query.py](../tests/test_query.py) | Development suite | Retained rows, endpoint predicates, dictionary consistency, pair completeness and sparse verification. |
-| [tests/test_query_collection.py](../tests/test_query_collection.py) | Development suite | Source closure, physical merge equality, block partitions, serialization bounds and relocation. |
-| [tests/test_query_condor.py](../tests/test_query_condor.py) | Development suite | Site admission, sealed bundles, retries, classified failures and exact collection. |
-| [tests/test_query_model.py](../tests/test_query_model.py) | Development suite | D0/D+ recipes, aligned rectangular minima and compatible post-query configuration. |
-| [tests/test_release.py](../tests/test_release.py) | Development suite | Selected presentation configuration, package hashes, source binding and publication failure. |
-| [tests/test_sparse_lifetime.py](../tests/test_sparse_lifetime.py) | Development suite | PyROOT ownership and sparse allocation lifetime. |
-| [tests/test_statistics_accounting.py](../tests/test_statistics_accounting.py) | Development suite | Accepted-source and job-attempt accounting. |
-| [tests/test_statistics_compiler.py](../tests/test_statistics_compiler.py) | Development suite | Configured compiler selection and build identity. |
-| [tests/test_statistics_native.py](../tests/test_statistics_native.py) | Development suite | Sparse primitives, exact support, no-floor spectra and source-block exposure. |
-| [tests/test_statistics_native_engine.py](../tests/test_statistics_native_engine.py) | Development suite | Native signs, zero-associate denominators, class reclassification and independent-tune covariance. |
-| [tests/test_statistics_reclassification.py](../tests/test_statistics_reclassification.py) | Development suite | Boundary and membership recomputation after block deletion. |
-| [tests/test_statistics_runner.py](../tests/test_statistics_runner.py) | Development suite | Bound request transport and complete primitive, denominator and deletion streams. |
-| [tests/test_statistics_v4.py](../tests/test_statistics_v4.py) | Development suite | Typed ROOT, validity masks, shared-reference factors, accounting and source closure. |
-| [tests/test_study.py](../tests/test_study.py) | Development suite | Study schema, signed registry, generated header and exact definition consistency. |
-| [tests/test_submission.py](../tests/test_submission.py) | Development suite | Raw validation, vector and metadata corruption, reservations, no-overwrite and scheduler contracts. |
-| [tests/test_tunes.py](../tests/test_tunes.py) | Development suite | Exact tune-card hashes, common settings and permitted bundle differences. |
+Run `python3 -B -m unittest discover -s tests -p 'test_study_plot.py'` for a focused module. Use `git ls-files -- 'tests/test_*.py'` for the full set and see [installation](installation.md) for runtime requirements.
+
+* [Study tests](../tests/test_tune_study.py) cover the portable study contract. `test_intake.py`, `test_selection.py`, `test_projections.py`, `test_projection_compare.py` and `test_study_plot.py` isolate its stages.
+* `test_epjc_*.py` covers the signed estimator, analysis, controls, comparisons, presentation and replay. `tests/epjc_*.py` contains separate accounting, oracle and parity checks.
+* `test_query*.py`, `test_all_origin_repair.py`, `test_nonzero_chain_fixture.py` and `test_statistics_*.py` exercise pair completeness, origins, sparse storage and numerical reduction.
+* [Cold plot tests](../tests/test_plot_cold.py), `test_release.py`, `test_locations.py` and `test_hygiene.py` cover figure plans, saved products, paths and repository boundaries.
 
 ## Fixtures
 
-Every fixture path appears below. Each query workspace follows the same seven-file schema. These files contain synthetic data and cannot establish research-sample closure.
+Run `git ls-files -- tests/fixtures` to enumerate every path. These are synthetic [test inputs](configuration.md#fixture-json).
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [tests/fixtures/nonzero_chain_v22/build.py](../tests/fixtures/nonzero_chain_v22/build.py) | Explicit synthetic example | Constructs nonzero raw fixtures, analyzed rows, queries and a merged test collection. |
-| [tests/fixtures/nonzero_chain_v22/mutate_merge.cpp](../tests/fixtures/nonzero_chain_v22/mutate_merge.cpp) | Development suite | Makes isolated sparse coordinate, content, Sumw2 and entry-count mutants for oracle refusal tests. |
-| [tests/fixtures/nonzero_chain_v22/oracle.py](../tests/fixtures/nonzero_chain_v22/oracle.py) | Explicit synthetic check | Checks synthetic rows, classes and the complete block-partitioned sparse merge. |
-| [tests/fixtures/nonzero_chain_v23/build.py](../tests/fixtures/nonzero_chain_v23/build.py) | Explicit synthetic example | Builds three-tune saved-state or all-heavy chains, including rare signed species. |
-| [tests/fixtures/nonzero_chain_v23/mutate_merge.cpp](../tests/fixtures/nonzero_chain_v23/mutate_merge.cpp) | Development suite | Creates isolated saved-state sparse merge mutants. |
-| [tests/fixtures/nonzero_chain_v23/oracle.py](../tests/fixtures/nonzero_chain_v23/oracle.py) | Explicit synthetic check | Compares saved-state support and grouped numerical products with independent rows. |
-| [tests/fixtures/query_multitune/TEST_ONLY.md](../tests/fixtures/query_multitune/TEST_ONLY.md) | Fixture readers | Explains synthetic scope and input-version limits. |
-| [tests/fixtures/query_multitune/expected-sources.json](../tests/fixtures/query_multitune/expected-sources.json) | Collection tests | Exact synthetic global source membership and original blocks. |
-| [tests/fixtures/query_multitune/queries/shard-0000/analysis.json](../tests/fixtures/query_multitune/queries/shard-0000/analysis.json) | Query verifier | Immutable construction-time analysis contract. |
-| [tests/fixtures/query_multitune/queries/shard-0000/dictionary.json](../tests/fixtures/query_multitune/queries/shard-0000/dictionary.json) | Query verifier | Shared signed-PDG census and digest. |
-| [tests/fixtures/query_multitune/queries/shard-0000/layout.json](../tests/fixtures/query_multitune/queries/shard-0000/layout.json) | Query verifier | Exact sparse and support-tree layout. |
-| [tests/fixtures/query_multitune/queries/shard-0000/manifest.json](../tests/fixtures/query_multitune/queries/shard-0000/manifest.json) | Query verifier | Exact fixture file facts and scientific-content identity. |
-| [tests/fixtures/query_multitune/queries/shard-0000/metadata.json](../tests/fixtures/query_multitune/queries/shard-0000/metadata.json) | Query verifier | Embedded analyzed receipt, construction facts and scientific bindings. |
-| [tests/fixtures/query_multitune/queries/shard-0000/query.root](../tests/fixtures/query_multitune/queries/shard-0000/query.root) | Collection and sparse tests | Synthetic support TTrees and five sparse families. |
-| [tests/fixtures/query_multitune/queries/shard-0000/query.tsv](../tests/fixtures/query_multitune/queries/shard-0000/query.tsv) | Query verifier | Exact native construction specification. |
-| [tests/fixtures/query_multitune/queries/shard-0001/analysis.json](../tests/fixtures/query_multitune/queries/shard-0001/analysis.json) | Query verifier | Immutable construction-time analysis contract. |
-| [tests/fixtures/query_multitune/queries/shard-0001/dictionary.json](../tests/fixtures/query_multitune/queries/shard-0001/dictionary.json) | Query verifier | Shared signed-PDG census and digest. |
-| [tests/fixtures/query_multitune/queries/shard-0001/layout.json](../tests/fixtures/query_multitune/queries/shard-0001/layout.json) | Query verifier | Exact sparse and support-tree layout. |
-| [tests/fixtures/query_multitune/queries/shard-0001/manifest.json](../tests/fixtures/query_multitune/queries/shard-0001/manifest.json) | Query verifier | Exact fixture file facts and scientific-content identity. |
-| [tests/fixtures/query_multitune/queries/shard-0001/metadata.json](../tests/fixtures/query_multitune/queries/shard-0001/metadata.json) | Query verifier | Embedded analyzed receipt, construction facts and scientific bindings. |
-| [tests/fixtures/query_multitune/queries/shard-0001/query.root](../tests/fixtures/query_multitune/queries/shard-0001/query.root) | Collection and sparse tests | Synthetic support TTrees and five sparse families. |
-| [tests/fixtures/query_multitune/queries/shard-0001/query.tsv](../tests/fixtures/query_multitune/queries/shard-0001/query.tsv) | Query verifier | Exact native construction specification. |
-| [tests/fixtures/query_multitune/queries/shard-0002/analysis.json](../tests/fixtures/query_multitune/queries/shard-0002/analysis.json) | Query verifier | Immutable construction-time analysis contract. |
-| [tests/fixtures/query_multitune/queries/shard-0002/dictionary.json](../tests/fixtures/query_multitune/queries/shard-0002/dictionary.json) | Query verifier | Shared signed-PDG census and digest. |
-| [tests/fixtures/query_multitune/queries/shard-0002/layout.json](../tests/fixtures/query_multitune/queries/shard-0002/layout.json) | Query verifier | Exact sparse and support-tree layout. |
-| [tests/fixtures/query_multitune/queries/shard-0002/manifest.json](../tests/fixtures/query_multitune/queries/shard-0002/manifest.json) | Query verifier | Exact fixture file facts and scientific-content identity. |
-| [tests/fixtures/query_multitune/queries/shard-0002/metadata.json](../tests/fixtures/query_multitune/queries/shard-0002/metadata.json) | Query verifier | Embedded analyzed receipt, construction facts and scientific bindings. |
-| [tests/fixtures/query_multitune/queries/shard-0002/query.root](../tests/fixtures/query_multitune/queries/shard-0002/query.root) | Collection and sparse tests | Synthetic support TTrees and five sparse families. |
-| [tests/fixtures/query_multitune/queries/shard-0002/query.tsv](../tests/fixtures/query_multitune/queries/shard-0002/query.tsv) | Query verifier | Exact native construction specification. |
-| [tests/fixtures/query_pair_population/corrupt_origin.cpp](../tests/fixtures/query_pair_population/corrupt_origin.cpp) | Pair-population tests | Creates malformed mandatory origin provenance. |
-| [tests/fixtures/query_pair_population/dictionary.json](../tests/fixtures/query_pair_population/dictionary.json) | Query verifier | Shared signed-PDG census and digest. |
-| [tests/fixtures/query_pair_population/expected.json](../tests/fixtures/query_pair_population/expected.json) | Pair-population tests | Pins mutators and controls and defines expected signs and refusal messages. |
-| [tests/fixtures/query_pair_population/make_positive_ss_unresolved.cpp](../tests/fixtures/query_pair_population/make_positive_ss_unresolved.cpp) | Pair-population tests | Creates a same-sign unresolved-origin control pair. |
-| [tests/fixtures/query_pair_population/materialize_unselected_family.cpp](../tests/fixtures/query_pair_population/materialize_unselected_family.cpp) | Pair-population tests | Adds a retained family state outside the selected structural registry. |
-| [tests/fixtures/query_pair_population/omit_pair.cpp](../tests/fixtures/query_pair_population/omit_pair.cpp) | Pair-population tests | Removes a required in-domain pair. |
-| [tests/fixtures/query_pair_population/positive-source.json](../tests/fixtures/query_pair_population/positive-source.json) | Pair-population tests | PASS receipt for the synthetic analyzed ROOT control. |
-| [tests/fixtures/query_pair_population/positive-source.root](../tests/fixtures/query_pair_population/positive-source.root) | Pair-population tests | Synthetic analyzed rows for pair-completeness checks. |
-| [tests/fixtures/query_pair_population/selected_hard_noncompanion.cpp](../tests/fixtures/query_pair_population/selected_hard_noncompanion.cpp) | Pair-population tests | Creates an invalid selected-hard companion assignment. |
+* `nonzero_chain_v22/` and `nonzero_chain_v23/` each contain `build.py`, `oracle.py` and `mutate_merge.cpp` for constructing, independently checking and corrupting a small merge.
+* `query_multitune/` contains `TEST_ONLY.md` and `expected-sources.json`. Each of `queries/shard-0000/` through `shard-0002/` contains `analysis.json`, `dictionary.json`, `layout.json`, `manifest.json`, `metadata.json`, `query.root` and `query.tsv`.
+* `query_pair_population/` contains `positive-source.root` and its JSON receipt, `dictionary.json` and `expected.json`. The C++ mutations exercise missing pairs, origins, same-sign handling, family selection and companion assignment.
 
 ## Distributed scientific results and data access
 
-The package manifest binds every numerical and figure file. These groups identify each tracked artifact and its purpose.
+These are logical paths under the default data location. Use the configured package to enumerate pages and numerical roles and to verify membership.
+
+```sh
+./hadronization data inspect
+./hadronization plot list --results published
+./hadronization results list --results published
+./hadronization results verify --results published
+```
 
 ### `data`
 
-Data users read these inventories. The downloader consumes the transfer manifest.
-
-| File | Purpose |
-| --- | --- |
-| [analyzed-inventory.json](../data/analyzed-inventory.json) | All 323 accepted analyzed ROOT files and receipts with their physical identities. |
-| [bulk-storage.json](../data/bulk-storage.json) | Bulk storage locators, checksum inventories, access and retention policy. |
-| [fetch-merged.py](../data/fetch-merged.py) | Download, verify and concatenate byte parts without repeating the sparse merge. |
-| [merged-download.json](../data/merged-download.json) | Complete ROOT and transfer-part identities, tune mapping and GitHub asset locations. |
+`analyzed-inventory.json` identifies the accepted analyzed shards and receipts. `bulk-storage.json` describes access and retention. `fetch-merged.py` uses `merged-download.json` to check and reassemble download parts without repeating the merge.
 
 ### `data/merged`
 
-Collection and projection users read these original merge records and the signed-PDG dictionary.
-
-| File | Purpose |
-| --- | --- |
-| [dictionary.json](../data/merged/dictionary.json) | Campaign-wide signed-PDG ordinal dictionary and census binding. |
-| [index.json](../data/merged/index.json) | Original collection identity, sources, query support locators and merged sparse objects. |
-| [merge-receipt.json](../data/merged/merge-receipt.json) | Parent and merged collection hashes plus partition identities. |
-| [merge-verification.json](../data/merged/merge-verification.json) | Recorded full sparse-domain and parent-lineage verification. |
+`dictionary.json` binds signed PDG ordinals to the census. `index.json` identifies the collection, support paths and sparse objects. `merge-receipt.json` and `merge-verification.json` record parent identities and domain checks.
 
 ### `data/results`
 
-The numerical and figure verifiers check these files against their matching manifests.
-
-| File | Purpose |
-| --- | --- |
-| [manifest.json](../data/results/manifest.json) | Exact relative fileset, hashes, numerical identity and selected presentation. |
+`manifest.json` binds the exact member set, file digests and numerical identity. The current package has 201 members including 71 original and 12 A–D PDF/PNG pairs. `data/accepted/manifest.json` and `data/accepted/figures/manifest.json` preserve the original selection.
 
 ### `data/results/config`
 
-The numerical and figure verifiers check these files against their matching manifests.
-
-| File | Purpose |
-| --- | --- |
-| [plot.json](../data/results/config/plot.json) | Frozen display configuration for the distributed figures. |
+`plot.json` records the package's presentation. Copy it outside the package to try a [variant](quickstart.md#try-a-presentation-variant).
 
 ### `data/results/figures`
 
-The numerical and figure verifiers check these files against their matching manifests.
-
-| File | Purpose |
-| --- | --- |
-| [G9_-4122_eta.pdf](../data/results/figures/pdfs/G9_-4122_eta.pdf) / [PNG](../data/results/figures/pngs/G9_-4122_eta.png) | Signed heavy-hadron eta spectrum for PDG -4122. |
-| [G9_-4122_phi.pdf](../data/results/figures/pdfs/G9_-4122_phi.pdf) / [PNG](../data/results/figures/pngs/G9_-4122_phi.png) | Signed heavy-hadron phi spectrum for PDG -4122. |
-| [G9_-4122_pt.pdf](../data/results/figures/pdfs/G9_-4122_pt.pdf) / [PNG](../data/results/figures/pngs/G9_-4122_pt.png) | Signed heavy-hadron pt spectrum for PDG -4122. |
-| [G9_-421_eta.pdf](../data/results/figures/pdfs/G9_-421_eta.pdf) / [PNG](../data/results/figures/pngs/G9_-421_eta.png) | Signed heavy-hadron eta spectrum for PDG -421. |
-| [G9_-421_phi.pdf](../data/results/figures/pdfs/G9_-421_phi.pdf) / [PNG](../data/results/figures/pngs/G9_-421_phi.png) | Signed heavy-hadron phi spectrum for PDG -421. |
-| [G9_-421_pt.pdf](../data/results/figures/pdfs/G9_-421_pt.pdf) / [PNG](../data/results/figures/pngs/G9_-421_pt.png) | Signed heavy-hadron pt spectrum for PDG -421. |
-| [G9_-5122_eta.pdf](../data/results/figures/pdfs/G9_-5122_eta.pdf) / [PNG](../data/results/figures/pngs/G9_-5122_eta.png) | Signed heavy-hadron eta spectrum for PDG -5122. |
-| [G9_-5122_phi.pdf](../data/results/figures/pdfs/G9_-5122_phi.pdf) / [PNG](../data/results/figures/pngs/G9_-5122_phi.png) | Signed heavy-hadron phi spectrum for PDG -5122. |
-| [G9_-5122_pt.pdf](../data/results/figures/pdfs/G9_-5122_pt.pdf) / [PNG](../data/results/figures/pngs/G9_-5122_pt.png) | Signed heavy-hadron pt spectrum for PDG -5122. |
-| [G9_-5212_eta.pdf](../data/results/figures/pdfs/G9_-5212_eta.pdf) / [PNG](../data/results/figures/pngs/G9_-5212_eta.png) | Signed heavy-hadron eta spectrum for PDG -5212. |
-| [G9_-5212_phi.pdf](../data/results/figures/pdfs/G9_-5212_phi.pdf) / [PNG](../data/results/figures/pngs/G9_-5212_phi.png) | Signed heavy-hadron phi spectrum for PDG -5212. |
-| [G9_-5212_pt.pdf](../data/results/figures/pdfs/G9_-5212_pt.pdf) / [PNG](../data/results/figures/pngs/G9_-5212_pt.png) | Signed heavy-hadron pt spectrum for PDG -5212. |
-| [G9_-521_eta.pdf](../data/results/figures/pdfs/G9_-521_eta.pdf) / [PNG](../data/results/figures/pngs/G9_-521_eta.png) | Signed heavy-hadron eta spectrum for PDG -521. |
-| [G9_-521_phi.pdf](../data/results/figures/pdfs/G9_-521_phi.pdf) / [PNG](../data/results/figures/pngs/G9_-521_phi.png) | Signed heavy-hadron phi spectrum for PDG -521. |
-| [G9_-521_pt.pdf](../data/results/figures/pdfs/G9_-521_pt.pdf) / [PNG](../data/results/figures/pngs/G9_-521_pt.png) | Signed heavy-hadron pt spectrum for PDG -521. |
-| [G9_4122_eta.pdf](../data/results/figures/pdfs/G9_4122_eta.pdf) / [PNG](../data/results/figures/pngs/G9_4122_eta.png) | Signed heavy-hadron eta spectrum for PDG 4122. |
-| [G9_4122_phi.pdf](../data/results/figures/pdfs/G9_4122_phi.pdf) / [PNG](../data/results/figures/pngs/G9_4122_phi.png) | Signed heavy-hadron phi spectrum for PDG 4122. |
-| [G9_4122_pt.pdf](../data/results/figures/pdfs/G9_4122_pt.pdf) / [PNG](../data/results/figures/pngs/G9_4122_pt.png) | Signed heavy-hadron pt spectrum for PDG 4122. |
-| [G9_421_eta.pdf](../data/results/figures/pdfs/G9_421_eta.pdf) / [PNG](../data/results/figures/pngs/G9_421_eta.png) | Signed heavy-hadron eta spectrum for PDG 421. |
-| [G9_421_phi.pdf](../data/results/figures/pdfs/G9_421_phi.pdf) / [PNG](../data/results/figures/pngs/G9_421_phi.png) | Signed heavy-hadron phi spectrum for PDG 421. |
-| [G9_421_pt.pdf](../data/results/figures/pdfs/G9_421_pt.pdf) / [PNG](../data/results/figures/pngs/G9_421_pt.png) | Signed heavy-hadron pt spectrum for PDG 421. |
-| [G9_5122_eta.pdf](../data/results/figures/pdfs/G9_5122_eta.pdf) / [PNG](../data/results/figures/pngs/G9_5122_eta.png) | Signed heavy-hadron eta spectrum for PDG 5122. |
-| [G9_5122_phi.pdf](../data/results/figures/pdfs/G9_5122_phi.pdf) / [PNG](../data/results/figures/pngs/G9_5122_phi.png) | Signed heavy-hadron phi spectrum for PDG 5122. |
-| [G9_5122_pt.pdf](../data/results/figures/pdfs/G9_5122_pt.pdf) / [PNG](../data/results/figures/pngs/G9_5122_pt.png) | Signed heavy-hadron pt spectrum for PDG 5122. |
-| [G9_5212_eta.pdf](../data/results/figures/pdfs/G9_5212_eta.pdf) / [PNG](../data/results/figures/pngs/G9_5212_eta.png) | Signed heavy-hadron eta spectrum for PDG 5212. |
-| [G9_5212_phi.pdf](../data/results/figures/pdfs/G9_5212_phi.pdf) / [PNG](../data/results/figures/pngs/G9_5212_phi.png) | Signed heavy-hadron phi spectrum for PDG 5212. |
-| [G9_5212_pt.pdf](../data/results/figures/pdfs/G9_5212_pt.pdf) / [PNG](../data/results/figures/pngs/G9_5212_pt.png) | Signed heavy-hadron pt spectrum for PDG 5212. |
-| [G9_521_eta.pdf](../data/results/figures/pdfs/G9_521_eta.pdf) / [PNG](../data/results/figures/pngs/G9_521_eta.png) | Signed heavy-hadron eta spectrum for PDG 521. |
-| [G9_521_phi.pdf](../data/results/figures/pdfs/G9_521_phi.pdf) / [PNG](../data/results/figures/pngs/G9_521_phi.png) | Signed heavy-hadron phi spectrum for PDG 521. |
-| [G9_521_pt.pdf](../data/results/figures/pdfs/G9_521_pt.pdf) / [PNG](../data/results/figures/pngs/G9_521_pt.png) | Signed heavy-hadron pt spectrum for PDG 521. |
-| [balancing.activity.beauty.pdf](../data/results/figures/pdfs/balancing.activity.beauty.pdf) / [PNG](../data/results/figures/pngs/balancing.activity.beauty.png) | Rendered balancing activity beauty page. |
-| [balancing.activity.charm.pdf](../data/results/figures/pdfs/balancing.activity.charm.pdf) / [PNG](../data/results/figures/pngs/balancing.activity.charm.png) | Rendered balancing activity charm page. |
-| [balancing.baryon_meson.activity.pdf](../data/results/figures/pdfs/balancing.baryon_meson.activity.pdf) / [PNG](../data/results/figures/pngs/balancing.baryon_meson.activity.png) | Rendered balancing baryon meson activity page. |
-| [balancing.integrated.beauty.pdf](../data/results/figures/pdfs/balancing.integrated.beauty.pdf) / [PNG](../data/results/figures/pngs/balancing.integrated.beauty.png) | Rendered balancing integrated beauty page. |
-| [balancing.integrated.charm.pdf](../data/results/figures/pdfs/balancing.integrated.charm.pdf) / [PNG](../data/results/figures/pngs/balancing.integrated.charm.png) | Rendered balancing integrated charm page. |
-| [canvases.root](../data/results/figures/canvases.root) | All rendered canvases with graphs, errors, labels and layout. |
-| [correlations.beauty.pdf](../data/results/figures/pdfs/correlations.beauty.pdf) / [PNG](../data/results/figures/pngs/correlations.beauty.png) | Rendered correlations beauty page. |
-| [correlations.charm.pdf](../data/results/figures/pdfs/correlations.charm.pdf) / [PNG](../data/results/figures/pngs/correlations.charm.png) | Rendered correlations charm page. |
-| [drawing-record.tsv.gz](../data/results/figures/drawing-record.tsv.gz) | Compressed exact coordinates, statuses, uncertainties and presentation records. |
-| [manifest.json](../data/results/figures/manifest.json) | Exact paired image files, canvas archive, drawing records, source and runtime bindings. |
-| [multiplicity.composite.pdf](../data/results/figures/pdfs/multiplicity.composite.pdf) / [PNG](../data/results/figures/pngs/multiplicity.composite.png) | Rendered multiplicity composite page. |
-| [supplemental.balancing.activity.beauty.extremes.trigger-5122.pdf](../data/results/figures/pdfs/supplemental.balancing.activity.beauty.extremes.trigger-5122.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.activity.beauty.extremes.trigger-5122.png) | Single-trigger selected activity intervals for PDG 5122, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.activity.beauty.extremes.trigger-521.pdf](../data/results/figures/pdfs/supplemental.balancing.activity.beauty.extremes.trigger-521.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.activity.beauty.extremes.trigger-521.png) | Single-trigger selected activity intervals for PDG 521, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.activity.beauty.trigger-5122.pdf](../data/results/figures/pdfs/supplemental.balancing.activity.beauty.trigger-5122.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.activity.beauty.trigger-5122.png) | Single-trigger all activity classes for PDG 5122, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.activity.beauty.trigger-521.pdf](../data/results/figures/pdfs/supplemental.balancing.activity.beauty.trigger-521.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.activity.beauty.trigger-521.png) | Single-trigger all activity classes for PDG 521, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.activity.charm.extremes.trigger-4122.pdf](../data/results/figures/pdfs/supplemental.balancing.activity.charm.extremes.trigger-4122.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.activity.charm.extremes.trigger-4122.png) | Single-trigger selected activity intervals for PDG 4122, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.activity.charm.extremes.trigger-421.pdf](../data/results/figures/pdfs/supplemental.balancing.activity.charm.extremes.trigger-421.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.activity.charm.extremes.trigger-421.png) | Single-trigger selected activity intervals for PDG 421, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.activity.charm.trigger-4122.pdf](../data/results/figures/pdfs/supplemental.balancing.activity.charm.trigger-4122.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.activity.charm.trigger-4122.png) | Single-trigger all activity classes for PDG 4122, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.activity.charm.trigger-421.pdf](../data/results/figures/pdfs/supplemental.balancing.activity.charm.trigger-421.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.activity.charm.trigger-421.png) | Single-trigger all activity classes for PDG 421, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.baryon_meson.activity.beauty.5312.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.beauty.5312.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.beauty.5312.by_trigger.png) | Individual primed-Xi/reference ratio for absolute PDG 5312, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.beauty.5322.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.beauty.5322.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.beauty.5322.by_trigger.png) | Individual primed-Xi/reference ratio for absolute PDG 5322, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.charm.4312.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.charm.4312.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.charm.4312.by_trigger.png) | Individual primed-Xi/reference ratio for absolute PDG 4312, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.charm.4322.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.charm.4322.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.charm.4322.by_trigger.png) | Individual primed-Xi/reference ratio for absolute PDG 4322, with meson and Lambda trigger columns. |
-| [supplemental.balancing.integrated.beauty.trigger-5122.pdf](../data/results/figures/pdfs/supplemental.balancing.integrated.beauty.trigger-5122.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.integrated.beauty.trigger-5122.png) | Single-trigger integrated balancing for PDG 5122, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.integrated.beauty.trigger-521.pdf](../data/results/figures/pdfs/supplemental.balancing.integrated.beauty.trigger-521.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.integrated.beauty.trigger-521.png) | Single-trigger integrated balancing for PDG 521, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.integrated.charm.trigger-4122.pdf](../data/results/figures/pdfs/supplemental.balancing.integrated.charm.trigger-4122.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.integrated.charm.trigger-4122.png) | Single-trigger integrated balancing for PDG 4122, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.integrated.charm.trigger-421.pdf](../data/results/figures/pdfs/supplemental.balancing.integrated.charm.trigger-421.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.integrated.charm.trigger-421.png) | Single-trigger integrated balancing for PDG 421, with separate ground, star and prime associate bins. |
-| [supplemental.balancing.activity.beauty.extremes.pdf](../data/results/figures/pdfs/supplemental.balancing.activity.beauty.extremes.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.activity.beauty.extremes.png) | Rendered supplemental balancing activity beauty extremes page. |
-| [supplemental.balancing.activity.charm.extremes.pdf](../data/results/figures/pdfs/supplemental.balancing.activity.charm.extremes.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.activity.charm.extremes.png) | Rendered supplemental balancing activity charm extremes page. |
-| [supplemental.balancing.baryon_meson.activity.beauty.5112.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.beauty.5112.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.beauty.5112.by_trigger.png) | Beauty baryon/reference ratio for absolute PDG 5112, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.beauty.5122.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.beauty.5122.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.beauty.5122.by_trigger.png) | Beauty baryon/reference ratio for absolute PDG 5122, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.beauty.5132.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.beauty.5132.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.beauty.5132.by_trigger.png) | Beauty baryon/reference ratio for absolute PDG 5132, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.beauty.5212.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.beauty.5212.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.beauty.5212.by_trigger.png) | Beauty baryon/reference ratio for absolute PDG 5212, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.beauty.5222.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.beauty.5222.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.beauty.5222.by_trigger.png) | Beauty baryon/reference ratio for absolute PDG 5222, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.beauty.5232.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.beauty.5232.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.beauty.5232.by_trigger.png) | Beauty baryon/reference ratio for absolute PDG 5232, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.by_tune.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.by_tune.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.by_tune.png) | Rendered supplemental balancing baryon meson activity by tune page. |
-| [supplemental.balancing.baryon_meson.activity.charm.4112.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.charm.4112.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.charm.4112.by_trigger.png) | Charm baryon/reference ratio for absolute PDG 4112, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.charm.4122.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.charm.4122.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.charm.4122.by_trigger.png) | Charm baryon/reference ratio for absolute PDG 4122, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.charm.4132.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.charm.4132.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.charm.4132.by_trigger.png) | Charm baryon/reference ratio for absolute PDG 4132, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.charm.4212.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.charm.4212.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.charm.4212.by_trigger.png) | Charm baryon/reference ratio for absolute PDG 4212, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.charm.4222.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.charm.4222.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.charm.4222.by_trigger.png) | Charm baryon/reference ratio for absolute PDG 4222, with meson and Lambda trigger columns. |
-| [supplemental.balancing.baryon_meson.activity.charm.4232.by_trigger.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon_meson.activity.charm.4232.by_trigger.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon_meson.activity.charm.4232.by_trigger.png) | Charm baryon/reference ratio for absolute PDG 4232, with meson and Lambda trigger columns. |
+`manifest.json` indexes `pdfs/` and `pngs/`. The original ROOT pages also have `canvases.root` and `drawing-record.tsv.gz`. The A–D parent is `balance.json.gz`. The `tables/` directory contains `closure.csv`, `partners.csv`, `corrections.csv`, `ratios.csv`, `activity_ratios.csv` and `standardized.csv`. See the [trigger](#trigger-comparison-files) and [summed-yield](#summed-baryon-to-meson-comparison-files) companions below.
 
 ### `data/results/numerical`
 
-The numerical and figure verifiers check these files against their matching manifests.
-
-| File | Purpose |
-| --- | --- |
-| [admission-closure.json](../data/results/numerical/admission-closure.json) | Accepted source, event, block and query-collection closure. |
-| [native-run-receipt.json](../data/results/numerical/native-run-receipt.json) | Persisted native estimator request, run identity and numerical bindings. |
-| [numerics.root](../data/results/numerical/numerics.root) | Typed values, statistical covariance factors, validity masks and provenance. |
-| [package-manifest.json](../data/results/numerical/package-manifest.json) | Numerical package files, hashes and external execution locators. |
-| [report.json](../data/results/numerical/report.json) | Numerical point inventory, statuses, hashes and execution references. |
-| [source-build-ledger.json](../data/results/numerical/source-build-ledger.json) | Original numerical producer source, configuration and build identities. |
+`numerics.root` holds the typed results. `package-manifest.json` and `report.json` bind the archive and its scientific identities. `admission-closure.json`, `native-run-receipt.json` and `source-build-ledger.json` record admitted inputs, execution and builds.
 
 ### `data/results/numerical/exports`
 
-The numerical and figure verifiers check these files against their matching manifests.
-
-| File | Purpose |
-| --- | --- |
-| [accounting.csv](../data/results/numerical/exports/accounting.csv) | Generated sample and attempt accounting. |
-| [accounting.tex](../data/results/numerical/exports/accounting.tex) | Formatted sample accounting table. |
-| [missing.csv](../data/results/numerical/exports/missing.csv) | Explicit unavailable numerical and uncertainty states. |
-| [overleaf-check.tex](../data/results/numerical/exports/overleaf-check.tex) | Standalone TeX document for table compilation. |
-| [overleaf-preamble.tex](../data/results/numerical/exports/overleaf-preamble.tex) | Required TeX packages for the exported tables. |
-| [overleaf-tables.tex](../data/results/numerical/exports/overleaf-tables.tex) | Table include list. |
-| [points.csv](../data/results/numerical/exports/points.csv) | Round-trip numerical values and statuses. |
-| [receipt.json](../data/results/numerical/exports/receipt.json) | Exact export hashes and numerical input identity. |
-| [t1.csv](../data/results/numerical/exports/t1.csv) | Species-resolved natural final-heavy counts. |
-| [t1.tex](../data/results/numerical/exports/t1.tex) | Formatted species counts. |
+`receipt.json` identifies the CSV and TeX exports. `points.csv` and `missing.csv` carry point and availability information. Accounting and T1 each have CSV and TeX forms. `overleaf-*.tex` provides the preamble, tables and compilation check.
 
 ### `tests`
 
-The verification suite exercises the distribution helper.
-
-| File | Purpose |
-| --- | --- |
-| [test_data_release.py](../tests/test_data_release.py) | Checks byte restoration, restart, read-only verification and refusal of corrupt or conflicting files. |
+[test_data_release.py](../tests/test_data_release.py) checks byte restoration, restart, read-only verification and rejection of conflicting or corrupt files.
 
 ## Additional scientific contracts
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [data/results/numerical/family-products/families.root](../data/results/numerical/family-products/families.root) | Numerical reader and package verifier | Identity-mapped signed-associate primitives at saved-state kinematics. |
-| [data/results/numerical/family-products/grouping-recipe.json](../data/results/numerical/family-products/grouping-recipe.json) | Numerical reader and package verifier | Exact 202-state singleton recipe for the numerical result. |
-| [data/results/numerical/family-products/manifest.json](../data/results/numerical/family-products/manifest.json) | Numerical reader and package verifier | Hashes, source identity, selected members and singleton destinations. |
-| [data/results/numerical/family-products/paper-fine.root](../data/results/numerical/family-products/paper-fine.root) | Numerical reader and package verifier | Separate signed selected-state primitives before identity mapping. |
-| [data/results/numerical/family-products/shared.root](../data/results/numerical/family-products/shared.root) | Numerical reader and package verifier | Shared activity and eligible-trigger primitives, carried once. |
-| [tests/test_all_origin_repair.py](../tests/test_all_origin_repair.py) | Development suite | All-origin and selected-hard trigger populations, zero-partner denominators and exact retained-row pair closure. |
+In `numerical/family-products/`, `paper-fine.root` holds signed primitives before grouping. `families.root` holds the mapped primitives and `shared.root` carries common activity and eligible-trigger counts once. `grouping-recipe.json` records the singleton mapping and `manifest.json` binds the sources, selected states and destinations.
 
 ## Trigger comparison files
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [config/trigger-comparison.json](../config/trigger-comparison.json) | `reduce compare-triggers` | Selects signed parent yields and their order. |
-| [pipeline/reduce/trigger_comparison.py](../pipeline/reduce/trigger_comparison.py) | Reduction CLI and figure verifier | Derives ratios with the native estimator; writes and verifies the typed ROOT companion. |
-| [tests/test_trigger_comparison.py](../tests/test_trigger_comparison.py) | Development suite | Paired cancellation, denominator validity, block identities, exact primitives and ROOT corruption checks. |
-| [data/results/figures/trigger-comparison.root](../data/results/figures/trigger-comparison.root) | Figure renderer and package verifier | Derived ratios, covariance, signed parent identities, recipe and primitive counts. |
-| [data/results/figures/pdfs/supplemental.balancing.trigger_comparison.pdf](../data/results/figures/pdfs/supplemental.balancing.trigger_comparison.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.trigger_comparison.png) | Researcher | Charm and beauty comparisons of baryon-trigger to meson-trigger balancing yields. |
+`reduce compare-triggers` uses [trigger-comparison.json](../config/trigger-comparison.json) and [trigger_comparison.py](../pipeline/reduce/trigger_comparison.py) to compare signed baryon-trigger and meson-trigger yields. `figures/trigger-comparison.root` stores parents, counts, ratios and covariance for `balancing.trigger_comparison`. [Tests](../tests/test_trigger_comparison.py) cover paired cancellation, denominator validity, block identities and corruption.
 
 ## Summed baryon-to-meson comparison files
 
-| Path | Caller or reader | Role or output |
-| --- | --- | --- |
-| [config/baryon-meson-comparison.json](../config/baryon-meson-comparison.json) | `reduce compare-baryon-meson` | Selects the inclusive profile and four trigger species. |
-| [config/heavy-hadron-classification.json](../config/heavy-hadron-classification.json) | Baryon/meson reducer | Records the independent PYTHIA particle-data classification of retained signed species. |
-| [pipeline/reduce/baryon_meson_comparison.py](../pipeline/reduce/baryon_meson_comparison.py) | Reduction CLI and figure verifier | Sums retained fine species, applies the native estimator, and writes or verifies the typed companion. |
-| [tests/test_baryon_meson_comparison.py](../tests/test_baryon_meson_comparison.py) | Development suite | Checks estimator validity, typed ROOT, compact export and figure geometry. |
-| [data/results/figures/baryon-meson-comparison.root](../data/results/figures/baryon-meson-comparison.root) | Figure renderer and package verifier | Membership, block primitives, values, deletions, statuses and covariance. |
-| [data/results/figures/baryon-meson-comparison.csv](../data/results/figures/baryon-meson-comparison.csv) | Researcher | Compact table of the four observables for each trigger and tune. |
-| [data/results/figures/pdfs/supplemental.balancing.baryon-meson.all-triggers.pdf](../data/results/figures/pdfs/supplemental.balancing.baryon-meson.all-triggers.pdf) / [PNG](../data/results/figures/pngs/supplemental.balancing.baryon-meson.all-triggers.png) | Researcher | Summed baryon-to-meson balancing-yield ratios for four triggers. |
+`reduce compare-baryon-meson` uses [baryon-meson-comparison.json](../config/baryon-meson-comparison.json), the heavy-hadron classification and [baryon_meson_comparison.py](../pipeline/reduce/baryon_meson_comparison.py). `figures/baryon-meson-comparison.root` stores membership, primitives, deletions, statuses and covariance. The matching CSV summarizes the four observables for each trigger and tune. [Tests](../tests/test_baryon_meson_comparison.py) check the estimator, compact export and `balancing.baryon_meson.all_triggers` geometry.

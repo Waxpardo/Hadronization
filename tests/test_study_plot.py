@@ -112,3 +112,132 @@ class StudyPlotTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'outside'):
                 render(directory, manifest, directory/'nested', study_sha256=pin)
             self.assertEqual(digest(manifest_path), saved)
+
+            from pipeline.epjc.study_plot import verify_figures
+            from pipeline.dataset import ROOT
+            renderer = rendered['renderer']
+            for file in ('pipeline/epjc/study_plot.py', 'pipeline/epjc/study_figures.py',
+                         'pipeline/plot/style.py', 'config/plot.json', 'pipeline/plot/images.py'):
+                self.assertEqual(renderer['sources'][file], digest(ROOT/file))
+            self.assertEqual(verify_figures(output, saved, pin), rendered)
+            with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+                verify_figures(output, '0'*64)
+            with self.assertRaisesRegex(ValueError, 'different study'):
+                verify_figures(output, saved, '0'*64)
+            extra = figures/'pngs'/'extra.png'
+            extra.touch()
+            with self.assertRaisesRegex(ValueError, 'unexpected'):
+                verify_figures(output, saved)
+            extra.unlink()
+            (figures/rendered['image_pairs'][0]['png']).write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'changed figure'):
+                verify_figures(output, saved)
+
+    def test_overlay_contains_independent_contrast_and_exact_pdf_selection(self):
+        from test_epjc_compare import balance, NAMES
+        from pipeline.epjc import study_plot as plots
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            directory = base/'study'
+            directory.mkdir()
+            doc = balance()
+            for i in (0, 2):
+                doc['acceptance'] = 'both_eta4' if not i else 'both_unlimited'
+                (directory/f'balance-{i}.json').write_text(json.dumps(doc))
+            record = dict(tunes=NAMES, profiles=[0, 2], files={}, reference=NAMES[1])
+            requested = ['profile-0-overlay-a-full-balance', 'profile-2-overlay-c-channels-421-mesons']
+            options = dict(pages=requested, profiles=[2, 0], tunes=list(reversed(NAMES)))
+            first, second = plots.catalogue(directory, record, **options)
+            self.assertEqual([first.stem, second.stem], requested)
+            self.assertIn('All trigger', second.metadata()['acceptance'])
+            self.assertEqual(first.tunes, NAMES)
+            fig = plots.figure(first)
+            ax = fig.axes[1]
+            self.assertEqual(ax.get_ylabel(), 'Tune − ref.')
+            self.assertAlmostEqual(ax.containers[0].lines[0].get_ydata()[0], 1.)
+            segment = ax.containers[0].lines[2][0].get_segments()[0]
+            a, b = (panels[0].points[0] for panels in first.panels)
+            self.assertAlmostEqual((segment[1][1]-segment[0][1])/2,
+                                   (a['standard_error']**2 + b['standard_error']**2)**.5)
+            self.assertGreater(a['standard_error'], 0)
+            fig.clear()
+            output = base/'target.pdf'
+            plots.render(directory, record, output, **options)
+            self.assertEqual(output.read_bytes().count(b'/Type /Page '), 2)
+            single = list(plots.catalogue(directory, record, profiles=[0], tunes=[NAMES[1]]))
+            self.assertTrue(all(page.stem.startswith('profile-0-tune-002-') for page in single))
+            for invalid in (dict(tunes=['unknown']), dict(profiles=[1]), dict(pages=[requested[0]+'.pdf']),
+                            dict(pages=requested, profiles=[2]), dict(tunes=[NAMES[0]], reference=NAMES[1]),
+                            dict(pages=requested*2), dict(tunes=NAMES*2), dict(profiles=[0, 0])):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    list(plots.catalogue(directory, record, **invalid))
+
+
+class StudyCatalogueTest(unittest.TestCase):
+    def test_support_and_arbitrary_tune_pagination(self):
+        from pipeline.epjc.study_plot import point_style, _groups
+        estimate = dict(center=0, standard_error=0, center_status='AVAILABLE')
+        self.assertEqual(point_style(dict(estimate, support_status='ZERO_SUPPORT')), 'absent')
+        self.assertEqual(point_style(dict(estimate, support_status='POPULATED')), 'open')
+        self.assertEqual(point_style(dict(estimate, support_status='CANCELLED', standard_error=.3)), 'resolved')
+        self.assertEqual(point_style(dict(estimate, reference_support_status='ABSENT')), 'absent')
+        names = [f'{n} / variant' for n in range(8)]
+        overlays = [group for key, group in _groups(names, dict(tunes=names), names[-1])
+                    if key.startswith('overlay')]
+        self.assertEqual(len(overlays), 3)
+        self.assertTrue(all(names[-1] in group and len(group) <= 4 for group in overlays))
+        self.assertEqual(set().union(*overlays), set(names))
+
+    def test_legacy_zero_support_ratio_and_signed_beauty_channels(self):
+        from test_epjc_compare import balance, NAMES
+        from pipeline.epjc.study_plot import catalogue, point_style
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            data = balance()
+            for tune in data['tunes'].values():
+                for row in tune['comparisons']:
+                    for field in ('support_status', 'numerator_support_status', 'denominator_support_status'):
+                        row.pop(field, None)
+            (source/'balance-0.json').write_text(json.dumps(data))
+            pages = {p.stem:p for p in catalogue(source, dict(tunes=NAMES, profiles=[0], files={}))}
+            page = pages['profile-0-overlay-d-corrected-ratios-charm-baryons']
+            channel = next(p for p in page.panels[0] if p.title == 'Associates -4122 / -4122')
+            self.assertEqual(channel.points[0]['center'], 0)
+            self.assertEqual(point_style(channel.points[0]), 'absent')
+            page = pages['profile-0-overlay-d-raw-ratios-beauty-mesons']
+            self.assertIn('Associates 541 / -541', page.metadata()['panels'])
+            self.assertIn('profile-0-overlay-overview', pages)
+            self.assertIn('profile-0-overlay-a-charge-weighted', pages)
+
+    def test_projection_coverage_tail_alignment_and_saved_reference_statistics(self):
+        from pipeline.epjc import projections, study_plot as plots
+        from pipeline.epjc.selection import Selection
+        import math
+
+        def sample(bin_id):
+            return projections.reduce_tune({('eta1', 0, 0, bin_id): [5]*10,
+                                            ('eta4', 0, 0, bin_id): [5]*10},
+                                           windows=Selection(trigger=None))
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            doc = dict(tunes={'a': sample(0), 'b': sample(3)}, events_per_tune=50,
+                       selection=Selection(trigger=None).metadata(), axes=projections.AXES)
+            (source/'projections.json').write_text(json.dumps(doc))
+            record = dict(tunes=['a', 'b'], profiles=[], files=['projections.json'], reference='a')
+            pages = {p.stem:p for p in plots.catalogue(source, record)}
+            for suffix in ('spectra-pt-03', 'spectra-phi-03', 'spectra-flow-01', 'correlations-os-01',
+                           'correlations-ss-01', 'correlations-os-minus-ss-01', 'summed-baryon-meson-01'):
+                self.assertIn('overlay-'+suffix, pages)
+            self.assertIn('η > 4', pages['overlay-spectra-flow-01'].metadata()['panels'])
+            self.assertTrue(any('42 charm' in p.title for page in pages.values() for p in page.panels[0]))
+            a, b = plots._aligned(pages['overlay-projections-01'], 1)
+            self.assertEqual(a[3]['support_status'], 'ABSENT')
+            self.assertEqual(plots.contrast(b[3], a[3], projection=True)['center'], 1.)
+            self.assertIsNone(plots.contrast(b[3], a[3], projection=True, ratio=True)['center'])
+            varying = projections.complements(range(1, 11))
+            row = projections.estimate(varying, projections.complements([10]*10), 55, [])
+            diff = plots.contrast(row, row, projection=True)
+            self.assertAlmostEqual(diff['standard_error'], math.sqrt(2)*row['standard_error'])
+            ratio = plots.contrast(row, row, projection=True, ratio=True)
+            self.assertEqual(ratio['center'], 1)
+            self.assertGreater(ratio['standard_error'], 0)

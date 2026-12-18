@@ -1,13 +1,13 @@
 {
-  "figure_manifest_sha256": "ba8816aa825b163929c9e2094dfe9065611b017c90a7258d3204ae8f0bcd87b1",
+  "figure_manifest_sha256": "2065bfb6171fe4c7b9b8b8c53f132b7dfcb9a66590183eefffbd55e5ab65e3c0",
   "files": {
     "config/plot.json": {
       "bytes": 3457,
       "sha256": "2d424c421a87fda974b9e86035664e281e9998dbf985c46d82143192f8b6169b"
     },
     "figures/balance.json.gz": {
-      "bytes": 2620568,
-      "sha256": "de6ae6ddd85a980277b6571bf1b48f45860ce044a9a5bd730abcbd385d17c499"
+      "bytes": 2645732,
+      "sha256": "06a556e9884a36fc31998369dcad70a626223c0bfb4029b2285497b73e244b70"
     },
     "figures/baryon-meson-comparison.csv": {
       "bytes": 2737,
@@ -26,8 +26,8 @@
       "sha256": "1da633279ed2aafaa6dc31d2cfc55969d0899b99bab427702caf20454f501bf3"
     },
     "figures/manifest.json": {
-      "bytes": 91447,
-      "sha256": "ba8816aa825b163929c9e2094dfe9065611b017c90a7258d3204ae8f0bcd87b1"
+      "bytes": 92357,
+      "sha256": "2065bfb6171fe4c7b9b8b8c53f132b7dfcb9a66590183eefffbd55e5ab65e3c0"
     },
     "figures/pdfs/G9_-4122_eta.pdf": {
       "bytes": 30523,
@@ -707,11 +707,11 @@
     },
     "figures/tables/partners.csv": {
       "bytes": 1165006,
-      "sha256": "c6b42394cc290c34fe516a6a4bc57afbf970e69af263b3931b53340bb8664ec7"
+      "sha256": "6aa8adcb1eeab11e674dae9c72f2d127db9c6384b3f0e8107f58dc947ced918c"
     },
     "figures/tables/ratios.csv": {
-      "bytes": 906047,
-      "sha256": "d5f930f1db6fd716c84cb1f4371a46016fc04030cf1cbaf7daf4292f0a51da2d"
+      "bytes": 1074394,
+      "sha256": "03e891e95017ace244546517ea5e7749d4738d11c71b76d12429970b4f57bf08"
     },
     "figures/tables/standardized.csv": {
       "bytes": 1771,

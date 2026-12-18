@@ -20,9 +20,17 @@ class JointEstimator(unittest.TestCase):
     def test_boundary_uncertainty_propagates_and_significance(self):
         s=Series(.8,(.8,)*10,uncertainty_status='WITHHELD_INPUT',reasons=('CLASS_BOUNDARY_UNRESOLVED',))
         self.assertEqual(closure(s)['test_positive_t9_alpha_0_05'],'WITHHELD')
-        s=Series(.8,(.8,)*10)
-        self.assertEqual(closure(s)['test_positive_t9_alpha_0_05'],'REJECT_ZERO')
-        self.assertEqual(closure(Series(1.2,(1.2,)*10))['test_positive_t9_alpha_0_05'],'DO_NOT_REJECT')
+        for center in (.8, 1.2, .177, 0., 1.):
+            # The identical .823 deletions can acquire a tiny spread from averaging.
+            epsilon = closure(Series(center, (center,) * 10))
+            self.assertEqual(epsilon['uncertainty_status'], 'AVAILABLE_ZERO_DISPERSION')
+            self.assertEqual(epsilon['standard_error'], 0.)
+            self.assertIsNone(epsilon['t9_statistic'])
+            self.assertEqual(epsilon['test_positive_t9_alpha_0_05'], 'WITHHELD')
+        leaves = (.799, .801) * 5
+        self.assertEqual(closure(Series(.8, leaves))['test_positive_t9_alpha_0_05'], 'REJECT_ZERO')
+        self.assertEqual(closure(Series(1., (.99, 1.01)*5))['test_positive_t9_alpha_0_05'],
+                         'DO_NOT_REJECT')
     def test_zero_pooled_denominator_retains_defined_leaves(self):
         n=Series(2.,(2.,)*10)
         d=Series(0.,tuple(0. if i==0 else float(i) for i in range(10)))

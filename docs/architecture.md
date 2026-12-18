@@ -1,41 +1,92 @@
 # Architecture and data boundaries
 
-The current source implements raw events → analyzed rows → query workspaces and merged sparse data → numerical reduction → saved results and figures. The current published package contains numerical values, covariance information and figures; the raw, analyzed, query-support and merged inputs are retained separately for reanalysis.
+Start at [hadronization](../hadronization) to trace a command. A tune study and a paper replay share estimators and plotting conventions, but enter the analysis at different stages.
 
-`config/locations.local.json` contains machine-specific locators only. `provenance/current.json` and the checked-in source inventories hold independent content identities. The registry does not rewrite historical receipts or change their hashes. The 323 query workspaces and three merged ROOT files required by exact reduction are separate from the 170-member result package.
+| Command | Route through the code | What to keep |
+| --- | --- | --- |
+| `run` | [study.py](../pipeline/epjc/study.py) accepts raw events or analyzed ROOT rows, scans block counts and reduces the requested profiles and projections. | Study directory and printed manifest SHA-256. |
+| `run --paper` | [workflow.py](../pipeline/epjc/workflow.py) coordinates the historical reduction and full-flavour A–D analysis. The [replay](../pipeline/epjc/replay.py) checks the numerical report, exports and original drawing commands. | Inputs and receipts, the [paper package](paper.md) and its replay report. |
+| `plot list/render/verify` | [plot/cli.py](../pipeline/plot/cli.py) dispatches a verified study to `epjc/study_plot.py` and a saved numerical package to `plot/run.py`. | For paired exports, keep the whole output directory and its figure manifest digest. |
 
-Scratch/build directories are disposable only when they contain no required receipts, data or witnesses. Do not clear existing historical work areas by name alone. Storage retirement belongs to the storage owner after current-use and custody checks.
+The [production workflow](workflow.md) builds the inputs to the historical reduction. Raw events become analyzed rows, then exact query support trees and merged sparse histograms. The reducer needs both the 323 query workspaces and the three merged ROOT files with their receipts. The [published results](file-reference.md#distributed-scientific-results-and-data-access) support reading values and drawing saved quantities without those upstream inputs.
 
-The original published figure package was produced with its own historical renderer/runtime. A fresh selected replot and an exact replay of all original figures are different checks. Original-byte verification may need the historical source identity and ROOT 6.40.04; no full public historical replay is claimed here. The b2544ed development checkout and its unique unfinished code remain paused.
+## Trace a run from events to one page
+
+For this example use an [analyzed manifest](acceptance.md#equal-size-tune-samples) with two to four independent, equal-size tunes including `run-a`. Set `ANALYZED` to the shard directory, `INPUTS` to the manifest and `INPUT_SHA` to its trusted digest. Use a writable `WORK` outside the checkout and the inputs. Each output path must be new.
+
+```sh
+OUT="$WORK/study"
+./hadronization run --analyzed "$ANALYZED" --manifest "$INPUTS" \
+  --sha256 "$INPUT_SHA" --profiles 0 --reference run-a --output "$OUT"
+```
+
+Save the printed study digest as `STUDY_SHA`. Inspection verifies the directory against this digest before printing the manifest.
+
+```sh
+./hadronization study inspect "$OUT" --sha256 "$STUDY_SHA"
+./hadronization plot list --results "$OUT" --sha256 "$STUDY_SHA" --profile 0
+./hadronization plot render --results "$OUT" --sha256 "$STUDY_SHA" \
+  --profile 0 --page profile-0-overlay-c-baryon-fraction --output "$WORK/share"
+```
+
+Save the rendered manifest digest as `FIGURE_SHA` and check the pair against the study.
+
+```sh
+./hadronization plot verify "$WORK/share" --results "$OUT" \
+  --sha256 "$STUDY_SHA" --figure-sha "$FIGURE_SHA"
+```
+
+To investigate a point on this page, work backwards.
+
+1. In `share/figures/manifest.json` find the `image_pairs` entry by `stem`. Check the tunes, reference, profile, acceptance and activity estimator. The manifest links the image digests and renderer sources to `study_sha256`.
+2. In [study_figures.py](../pipeline/epjc/study_figures.py), `METRICS` maps `c-baryon-fraction` to `baryon_fraction`. `balance_views` looks up the checked estimates for each trigger and activity class. Open `study/balance-0.json` and match `tunes[<name>].observables` by `trigger_pdg` and `class_id`. Class 0 pools events. Classes 1–11 use the recorded boundaries. The companion `balance-0.csv` includes absolute estimates and tune-minus-reference differences with their statuses.
+3. In `study/manifest.json` check `selection`, `events_per_tune`, `profiles`, `reference` and `files`. `software.sources` and `software.recipes` identify the numerical code and recipes. `input.json` identifies the original shards. A raw run also saves `analyzed.json` for the rows produced by [intake](intake.md).
+4. `counts_sha256` and `projection_counts_sha256` identify intermediate streams. The combined run removes temporary shards and scan files. To reclassify the same counts later, [save the scan separately](acceptance.md#reduce-saved-counts). Changing the η windows requires a new scan.
+
+For larger comparisons `study_plot.catalogue` splits overlays into numbered groups around the reference or first tune. Single-tune stems use manifest ordinals. List with the same filters you intend to render. Omit `--profile` to include [projections](projections.md) when available.
 
 ## Extending a tune study
 
-The [study command](studies.md) is the entry point for equal-size samples.
-Tune keys come from the input manifest. Adding a tune to the comparison needs
-an input record and compatible events. The nominal producer and the paper
-report keep their own registered configurations.
+To add a tune, supply its manifest entry and compatible events. The [study interface](studies.md) takes tune names and order from that manifest. The nominal generator and paper comparison have their own registered inputs.
 
-1. `pipeline/analyze/intake` streams raw events into ordered ROOT rows. It
-   validates identity, event ranges, block assignment and particle metadata.
-   A compatible analyzed input can enter directly at the scanner.
-2. `pipeline/epjc/selection.py` defines the three windows. `scan.py` checks
-   inputs and compiles `acceptance.cpp`. Keep event predicates and the
-   recording of integer block counts together. A new pair observable needs
-   sufficient statistics for every intended class and deletion.
-3. `sample.py` and `projections.py` reduce these counts. Use the shared
-   `estimator.py` for correlated ratios and report support and uncertainty
-   status. The historical axes, species and signed definitions have fixed
-   recipes. Change the corresponding test and pin together with any new
-   compiled recipe. `study.py` checks projections against signed counts.
-4. `compare.py` and `projection_compare.py` compare independent ensembles.
-   `study_plot.py` renders a verified numerical study. The separate paper
-   workflow joins the historical reduction and matched study at the integer
-   block counts. See [publication checks](paper.md).
+### Change a style
 
-With PyROOT and the matching compiler, exercise synthetic ROOT events and
-the portable result contract from the repository root.
+For a ROOT page, copy the package's `config/plot.json` outside the package and change `layout.text_pixel_size` from 18 to 21 as in the [style example](quickstart.md#try-a-presentation-variant). Pass the same file to rendering and verification. Set `PT_SHA` to the digest printed by the first command.
 
 ```sh
-python3 -B -m unittest discover -s tests -p test_selection.py
-python3 -B -m unittest discover -s tests -p test_tune_study.py
+./hadronization plot render --results published --page G9_421_pt \
+  --plot-config "$WORK/custom-plot.json" --output "$WORK/pt"
+./hadronization plot verify "$WORK/pt" --results published \
+  --plot-config "$WORK/custom-plot.json" --figure-sha "$PT_SHA"
 ```
+
+[inputs.py](../pipeline/plot/inputs.py) validates the ROOT settings in `checked_plot_config`. Study and A–D pages use Matplotlib. Edit `PUBLICATION_STYLE` for typography and `MARKERS` for marker shapes in [style.py](../pipeline/plot/style.py). `paper_styles` reads the repository's `config/plot.json` for paper tune identities and offsets. `study_plot._styles` handles study names. Use `--plot-config` only for renders that include ROOT pages.
+
+### Add a plot of saved values
+
+* **Tune study.** For a trigger-by-class scalar, append a `METRICS` tuple in `study_figures.py` with a unique lowercase, hyphenated slug, title, saved field, axis label and optional guide value. Follow `c-baryon-fraction`. For other axes, have `balance_views` or `projection_views` yield `(slug, title, panels)` with matching `Panel` identities across tunes. [study_plot.py](../pipeline/epjc/study_plot.py) builds single-tune and overlay pages, draws status-aware points and records the selection. Test listing and rendering a single page in `tests/test_study_plot.py`.
+* **Paper A–D.** In [presentation.py](../pipeline/epjc/presentation.py), follow `trigger_plot` and `save_plot`. Register the short name, required tables and drawing function in `PLOTS`. `workflow.PAGES` derives `balancing.<name>.pdf` from that registry. Check the table dependencies and geometry in `tests/test_epjc_presentation.py`.
+* **ROOT.** Start at [drawing.py](../pipeline/plot/drawing.py) in `drawing_plan`. Follow `_view_page` to the relevant panel recipe, or `spectra.py` for G9 pages. Keep the role and filename mapping, point identities and drawing record consistent. [render.cpp](../pipeline/plot/render.cpp) checks the reopened canvases. Exercise exact-page selection and full-role rendering in `tests/test_plot_cold.py`. A new page needs a new render and manifest. The saved package catalogue describes its recorded pages.
+
+### Add an observable
+
+Start with the statistics required for the central value and every delete-one estimate.
+
+1. **Check the retained counts.** [selection.py](../pipeline/epjc/selection.py) defines the windows. Profile 0 uses the requested heavy windows, profile 1 removes the associate bound and profile 2 removes both heavy bounds. Activity is shared and projections always use the requested windows. If counts are missing, update `scan.py` and `acceptance.cpp` together with the stream reader in `sample.py` or `projections.py`. Preserve signed identities, block exposure and eligible triggers even when they have no partner. Version any changed data contract and test its reader.
+2. **Reduce within each tune.** Trace `sample.analyse` through `reduce_tune` and `controls._evaluate` to [analysis.py](../pipeline/epjc/analysis.py). Follow `_trigger_group` for a fraction or `_trigger_comparisons` for paired triggers. Use [estimator.py](../pipeline/epjc/estimator.py) to combine numerator and denominator with the same ordered deletions before computing a ratio. Keep missing support, signed cancellation, invalid denominators and zero spread distinguishable. Rounded CSV values lack the joint deletion information.
+3. **Expose and cross-check.** For a new species fraction, follow `baryon_fraction`. Pass the selected PDGs to `share` in `_trigger_group`, register the field in `compare.GROUP_ESTIMATES` and check support for the same subset in `_estimates`. Test a class in which only species outside that subset have pairs. Independent tunes combine variances without pairing their blocks. For projections update `projection_compare.py`. `study.cross_check` compares exposures and boundaries, and compares integrated identified angular yields when acceptances match. For paper outputs review `tables.table_rows` and `points.records` before adding a view.
+4. **Record dependencies.** Include new numerical sources in `study.provenance` and update affected recipe checks and tests. Renderer dependencies belong in `study_plot.renderer`, `workflow.source_pins` or `drawing_source_files` in `plot/run.py`. Preserve the historical manifests and digests.
+
+Run focused tests from the checkout. The synthetic event path requires PyROOT and a compatible compiler.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_epjc_estimator.py'
+python3 -B -m unittest discover -s tests -p 'test_tune_study.py'
+python3 -B -m unittest discover -s tests -p 'test_study_plot.py'
+```
+
+## Storage and replay
+
+[locations.py](../pipeline/locations.py) resolves machine paths from `config/locations.local.json` or the file selected by `HADRONIZATION_LOCATIONS`. [provenance/current.json](../provenance/current.json) and source inventories bind content independently. Relocation leaves the recorded receipts unchanged. Keep work areas that still hold required data, receipts or verification evidence until the storage owner checks custody.
+
+A fresh replot checks the current renderer against saved quantities. [Historical verification](reproducibility.md) also depends on the original source and runtime, including ROOT 6.40.04 for the original renderer. For a paper run, `replay.json` reports drawing-plan equality and exact image matches separately.

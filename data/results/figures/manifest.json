@@ -19,24 +19,36 @@
     "role": "balancing.full_flavour",
     "root_sha256": "f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4",
     "science_content_sha256": "6d60b120ee9d650ce1e4bf0ddfab973a81e460eef122ba215a5533226167b007",
-    "sha256": "de6ae6ddd85a980277b6571bf1b48f45860ce044a9a5bd730abcbd385d17c499",
+    "sha256": "06a556e9884a36fc31998369dcad70a626223c0bfb4029b2285497b73e244b70",
     "source_sha256": {
+      "estimator": "2f51888c5ea0ff0d0712f3ddbf5eb2c29cfa499b5420a0f9c97aa944828a7ce8",
+      "files": "66025c388f4b03d0f00433aa4f46f2ba1d671c54a169019aee09f74f37a9f238",
+      "images": "7cf819c8cb475096157f7bcd0560913d793c46a3dc7d3fc2d4a5b03f22cbfb0f",
+      "plot_config": "2d424c421a87fda974b9e86035664e281e9998dbf985c46d82143192f8b6169b",
+      "presentation": "7c10c4e9abb465488cd1f9bcae21239b6f7e43953f23951d1b3214357987317b",
+      "projection_compare": "cfddeaa3c0eeef7ecd5727297592fe1952a041e31842246ba1084fc222cb8af9",
+      "standardize": "f3fd4b2b43473e200e95e5c8ade49d061d76e7eb2e6a8baf3ece5ec3c87ec051",
+      "style": "b0e17c6fe629a80b509f40352e4ade965d39f313280cfce94c1da9826c13521e",
+      "tables": "a5e1617cc0497ed27e49c23ac7174a05a9e789296d1134526f3898c885b17116",
+      "workflow": "2537086e9bad74ffbd0e7552be6d677e35fc98007e17b3db1f7adbbb584e8393"
+    },
+    "tables": {
+      "activity_ratios": "9d7a6b68400ce17af9ba4965c6861131b4e8a8936a9a164bab73626f2e5f88d2",
+      "closure": "b859277f0644954232a225f19c11315e35af558e8a128926e2cee301627523b0",
+      "corrections": "9b8e4cac897c2a5237d8f70a34529507797c45dd5164d8c48437670e63aa6aea",
+      "partners": "6aa8adcb1eeab11e674dae9c72f2d127db9c6384b3f0e8107f58dc947ced918c",
+      "ratios": "03e891e95017ace244546517ea5e7749d4738d11c71b76d12429970b4f57bf08",
+      "standardized": "db84cf82c076eb932335f4b976d64ede9f5aad148f68e146720c9f725be553f3"
+    }
+  },
+  "balance_exports": {
+    "original_source_sha256": {
       "estimator": "420157dfa317f34b57919e3c044f3bbec6e4615002de9bd91eba404add59c7bb",
       "presentation": "da888c3c1a71a8eed2643475cd6473484052c0866ea8fb43a815067808cfa4c1",
       "projection_compare": "cfddeaa3c0eeef7ecd5727297592fe1952a041e31842246ba1084fc222cb8af9",
       "standardize": "f3fd4b2b43473e200e95e5c8ade49d061d76e7eb2e6a8baf3ece5ec3c87ec051",
       "workflow": "72e1b9cb1fa0ab95a2697088a5b883562fd0d9b2443a52e32f702a9c189335e6"
     },
-    "tables": {
-      "activity_ratios": "9d7a6b68400ce17af9ba4965c6861131b4e8a8936a9a164bab73626f2e5f88d2",
-      "closure": "b859277f0644954232a225f19c11315e35af558e8a128926e2cee301627523b0",
-      "corrections": "9b8e4cac897c2a5237d8f70a34529507797c45dd5164d8c48437670e63aa6aea",
-      "partners": "c6b42394cc290c34fe516a6a4bc57afbf970e69af263b3931b53340bb8664ec7",
-      "ratios": "d5f930f1db6fd716c84cb1f4371a46016fc04030cf1cbaf7daf4292f0a51da2d",
-      "standardized": "db84cf82c076eb932335f4b976d64ede9f5aad148f68e146720c9f725be553f3"
-    }
-  },
-  "balance_exports": {
     "pdf": {
       "ghostscript_version": "9.54.0",
       "policy": "vector_pdf_embedded_fonts_v1"
@@ -68,9 +80,9 @@
   "drawing_record_sha256": "0580363eeb9f10eb73c004cf9492b3a9d31b0b026f05f499d9aa0cc383f85505",
   "files": [
     {
-      "bytes": 2620568,
+      "bytes": 2645732,
       "name": "balance.json.gz",
-      "sha256": "de6ae6ddd85a980277b6571bf1b48f45860ce044a9a5bd730abcbd385d17c499"
+      "sha256": "06a556e9884a36fc31998369dcad70a626223c0bfb4029b2285497b73e244b70"
     },
     {
       "bytes": 2737,
@@ -940,12 +952,12 @@
     {
       "bytes": 1165006,
       "name": "tables/partners.csv",
-      "sha256": "c6b42394cc290c34fe516a6a4bc57afbf970e69af263b3931b53340bb8664ec7"
+      "sha256": "6aa8adcb1eeab11e674dae9c72f2d127db9c6384b3f0e8107f58dc947ced918c"
     },
     {
-      "bytes": 906047,
+      "bytes": 1074394,
       "name": "tables/ratios.csv",
-      "sha256": "d5f930f1db6fd716c84cb1f4371a46016fc04030cf1cbaf7daf4292f0a51da2d"
+      "sha256": "03e891e95017ace244546517ea5e7749d4738d11c71b76d12429970b4f57bf08"
     },
     {
       "bytes": 1771,

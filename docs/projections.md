@@ -25,6 +25,9 @@ count digest, axes, event total per tune, optional fixed cuts and nondefault
 selection. Each tune has block exposures, thresholds and five tables.
 Pair projections use the requested trigger and associate windows. Spectra
 use the **trigger** window. Balance profile numbers never override these cuts.
+The accepted campaign allows either heavy window to be `all` with charged
+activity `1` or `4`. Other activity windows require
+[matching counters](acceptance.md#analyzed-root-trees).
 
 | Table | Definition |
 |---|---|
@@ -43,9 +46,14 @@ contains accepted η < −4 and bin 101 accepted η > 4. The pT endpoint
 bins when summing spectral probabilities.
 
 `os_associate` identifies the opposite-sign partner. SS uses its conjugate.
-Zero selects the historical sum of 42 charm or 59 beauty OS species. These
-pair tables assign mixed charm–beauty states to beauty only. Identified
-correlations include reference mesons and trigger antiparticles. Δφ is
+Zero selects the **Angular sums** shown on study plots. These sums and
+`summed_baryon_meson` use 42 charm or 59 beauty OS species. Mixed states
+enter beauty only. **Full balance** A–D includes 19 additional mixed charm
+partners, giving 61 charm and 59 beauty. For the paper sample and cuts,
+compare the integrated charm OS−SS density with `published_sector_sum`
+in class 0 of `closure.csv`. The full charm sum also includes `mixed`.
+
+Identified correlations include reference mesons and trigger antiparticles. Δφ is
 trigger φ minus associate φ wrapped over 100 bins on [−π/2, 3π/2). Multiply
 each density by its width before summing. Numerators and denominators are
 pooled counts before width division.
@@ -58,9 +66,15 @@ when reducing matching balance tables.
 ## Comparing tunes
 
 Each estimate includes a center, ten matched deletions, support and error
-status. Absent support differs from signed cancellation. Missing denominators
-give null centers. For available estimates, within-tune covariance is 9/10
-times the sum of products of paired deviations from the deletion means.
+status. For OS−SS, `ABSENT` means no pairs, `CANCELLED` means equal nonzero
+counts and `OBSERVED` means a nonzero difference. A zero spread on an
+absent bin gives no evidence of precision. Missing denominators give null
+centers. Study plots mark absent support with × and undefined values with
+a foot tick.
+
+Study uncertainties require ten equal, nonempty event blocks per tune.
+For available estimates, within-tune covariance is 9/10 times the sum of
+products of paired deviations from the deletion means.
 
 The [contrast CSV](studies.md#verify-and-reuse-results) aligns multiplicity
 bins through each tune pair's larger observed maximum. It records acceptance,

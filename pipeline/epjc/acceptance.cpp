@@ -138,6 +138,11 @@ struct Selection {
         (activity == Activity::inclusive && extra < wide))
       throw std::runtime_error("invalid charged multiplicities");
     if (activity == Activity::custom) {
+      // Closed windows touching +/-1 can share particles at the boundary.
+      const bool inside_wide = charged.lo >= -4. && charged.hi <= 4.;
+      const bool outside_central = charged.hi < -1. || charged.lo > 1.;
+      if (inside_wide && outside_central && extra > wide - central)
+        throw std::runtime_error("inconsistent disjoint charged multiplicities");
       for (const auto& [limit, n] : {std::pair{1., central}, std::pair{4., wide}}) {
         if ((charged.lo >= -limit && charged.hi <= limit && extra > n) ||
             (charged.lo <= -limit && charged.hi >= limit && extra < n))

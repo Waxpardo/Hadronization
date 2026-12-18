@@ -8,40 +8,28 @@ The paper recipe is restricted to the authenticated HF_RUN3_V1 campaign.
 
 ## Open or render saved results
 
-The published package contains the 71 original image pairs and the full
-`balancing.full_flavour` role in the same `figures/pdfs` and `figures/pngs`
-directories. A–D are vector PDF pages. Ghostscript rasterises each final
-page at 300 dpi. Only the 71 original pages have ROOT canvases.
+The 83 pages share one catalogue and the `figures/pdfs` and `figures/pngs` directories. Each PNG is a 300 dpi raster of its final PDF. The original 71 pages also have ROOT canvases. The other 12 read signed counts and joint block estimates.
 
-Set WORK to an existing writable directory outside the checkout. Use new
-destinations. The commands below need Python 3.9+, Matplotlib, Ghostscript
-and Poppler. No external event records, TeX or manuscript files are used.
+Set WORK to an existing writable directory outside the checkout. Choose new destinations and save the printed render digest as PIN.
 
-    ./hadronization data verify --scope results
-    ./hadronization plot list --results published
-    ./hadronization plot render-cold --results published --role balancing.full_flavour \
-      --work-dir "$WORK/scratch" --output "$WORK/figures"
+    ./hadronization results verify
+    ./hadronization plot list
+    ./hadronization plot render --page balancing.integrated --page balancing.trigger-ratio \
+      --output "$WORK/figures"
+    ./hadronization plot verify "$WORK/figures" --figure-sha "$PIN"
 
-The equivalent shortcut is `./hadronization paper build --output "$WORK/figures"`.
-Save the printed digest as PIN. Check the relocated output with
+Omit the page selectors for the full set. The [installation guide](installation.md) lists the ROOT and Matplotlib dependencies. No manuscript files are needed. To check the saved tables against the independent counter implementation run
 
-    ./hadronization paper verify "$WORK/figures" --manifest-sha "$PIN"
-    python3 -B tests/epjc_oracle.py "$WORK/figures/balance.json.gz" "$WORK/figures/tables"
+    python3 tests/epjc_oracle.py data/results/figures/balance.json.gz data/results/figures/tables
 
-For all pages, omit the role and use the [ROOT environment](installation.md).
-The normal render then includes the two original comparison companions
-and the full-flavour results. Use the standard package commands for that
-complete output. The figure manifest identifies each image, its numerical
-parent and the signed-count companion. Run `plot verify-historical` for
-the exact original source and page set. The two saved manifests under
-`data/accepted` preserve that selection without duplicating its payload.
+The original manifest pair under `data/accepted` preserves the 71-page selection for `plot verify-historical` without duplicating the payload.
 
 ## Reproduce from retained merged data
 
 Run on a compute node with the attested merge, support shards and original
 execution inputs. Set up the [site runtime](usage.md) and use a fresh path.
 
-    ./hadronization paper reproduce --output "$NEW_RUN"
+    ./hadronization run --paper --output "$NEW_RUN"
 
 This verifies the reduction, nine exports and physical parents, extracts
 the 19 additional mixed charm candidates, calculates the signed counts
@@ -93,7 +81,7 @@ affects ε. A geometric interpretation needs acceptance checks.
 Ten paired block deletions recompute the sums, shares, ratios and
 class boundaries. The deficit diagnostics use a one-sided Student
 reference and Bonferroni adjustment for 144 comparisons. Open symbols
-flag unresolved precision. In activity_ratios.csv, independent tunes
+flag unresolved precision. A channel with no OS or SS entries can have a zero estimate. It has no reportable error from those deletions. Check `no_pairs`, `unstable` and `undefined` separately. A populated channel can also have zero dispersion. No t test is reported for zero spread. In activity_ratios.csv, independent tunes
 vary separately and the variances add. The standardized.csv comparison
 uses common net-pair weights to check sensitivity to activity mixtures.
 

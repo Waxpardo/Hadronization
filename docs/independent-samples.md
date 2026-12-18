@@ -1,6 +1,6 @@
 # Independent samples (experimental)
 
-[Documentation index](../README.md#documentation)
+[Project overview](../README.md) · [Study runs](studies.md)
 
 This experimental interface is unqualified for new production. The
 examples describe planning and execution controls. Validation for arbitrary
@@ -11,7 +11,9 @@ supported published 300M sample, start with the [quickstart](quickstart.md).
 
 Choose a new directory outside the checkout. The default plan uses all three
 tunes and up to 250,000 successful events per job. For 250,001 events per tune
-the two job targets are 250,000 and 1.
+the two job targets are 250,000 and 1. The definition accepts up to one
+billion events per tune. This limit describes the input format. Validate
+runtime and disk space separately.
 
 ```sh
 ./hadronization sample init --output /path/to/sample \
@@ -67,7 +69,10 @@ The full plot stage writes `figures/` and the optional package stage writes
 `package/`. Each selected render has separate figure membership. The numerical
 archive records the ten actual group populations per tune and signed covariance
 factors where defined. Samples with fewer than ten successful events in a tune
-retain defined centers and explicitly withhold its affected standard errors.
+retain defined centers and explicitly withhold affected standard errors.
+The native ROOT reduction uses exposure-aware factors for unequal, nonempty
+groups. The separate `study run` path requires equal block populations for
+errors, as described [below](#retain-charged-pseudorapidities).
 Samples without MONASH retain absolute figures and omit MONASH-reference panels.
 See the [sample command reference](cli-reference.md#hadronization-sample).
 
@@ -94,7 +99,9 @@ Use `--plot-config` to discover or draw roles with another supported style.
 
 ## Retain charged pseudorapidities
 
-Future independent sample definitions can opt in to inclusive activity.
+New independent samples can retain the charged particles needed for
+arbitrary activity windows. The accepted HF_RUN3_V1 campaign stores only
+the counts within |η| ≤ 1 and |η| ≤ 4.
 Add `"store_activity_eta": true` to the JSON passed to
 `sample init --generation-policy` before freezing the definition. Keep the
 measured CPU and wall limits. The policy digest binds the choice and the
@@ -116,10 +123,19 @@ Its length must equal `multiplicity_primary_charged_all_v1`. The validator
 and intake check both finite counts. This supports changing η after generation
 while keeping the pT threshold and particle selection fixed.
 
-After generation, point `study run` at the **sample root** and provide
-the independent definition pin. Choose `4` to recover the original analysis,
-`1` for central activity, `all` for full η or a closed interval such as
-`--activity-eta=-3:1.2`. Each selection starts from the same raw files.
+After verified generation, point `study run` at the **sample root** and
+provide the independent definition pin. For unequal tune targets, add
+`--events-per-tune N` with a common prefix available in every tune.
+Intake cycles events through ten blocks per tune. Choose a positive multiple
+of ten for equal, nonempty blocks. With 250,001 events the study retains
+defined centers and withholds errors.
+
+Choose `4` for the original activity window, `1` for central activity,
+`all` for full η or a closed interval such as `--activity-eta=-3:1.2`.
+Each selection starts from the same raw files. The examples keep both heavy
+windows at |η| ≤ 4. Add `--trigger-eta all --associate-eta all` to remove
+both heavy cuts. [Projections](projections.md) require counts below 4096
+for the selected and stored activity windows.
 
 ```sh
 ./hadronization study run --raw "$SAMPLE" --definition-sha "$DEFINITION_SHA" \

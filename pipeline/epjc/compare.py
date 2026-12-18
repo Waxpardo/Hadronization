@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 from .controls import PROFILES, _catalog
-from .estimator import K
+from .estimator import K, corrected_precision, pair_support, ratio_support, with_support
 from .sample import fixed_edges
 from .selection import CLASSES, selection
 from pipeline.dataset import ROOT, sha as digest, unique_mapping
@@ -25,9 +25,10 @@ IDENTITY = ('table', 'observable', 'class_id', 'sector', 'trigger_pdg',
             'associate_pdg', 'meson_trigger_pdg', 'meson_associate_pdg')
 FIELDS = ('kind', 'tune', 'reference', *IDENTITY, 'percentile', 'nch_min', 'nch_max', 'activity', 'acceptance',
           'events_per_tune', 'class_events', 'reference_class_events', 'reference_nch_min', 'reference_nch_max', 'center', 'standard_error',
-          'center_status', 'uncertainty_status', 'reasons', 'support_status',
+          'center_status', 'uncertainty_status', 'reasons', 'support_status', 'jackknife_standard_error',
           'test_positive_t9_alpha_0_05', 'reference_center_status', 'reference_uncertainty_status', 'reference_reasons',
-          'reference_support_status', 'balance_sha256')
+          'reference_support_status', 'numerator_support_status', 'denominator_support_status',
+          'reference_numerator_support_status', 'reference_denominator_support_status', 'balance_sha256')
 
 
 def _index(rows, tune, fields, expected):
@@ -55,7 +56,7 @@ def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def _estimate(row, support_status=''):
+def _estimate(row, support_status='', **channel_support):
     center, error = row['center'], row['standard_error']
     center_status, error_status = row['center_status'], row['uncertainty_status']
     reasons = row['reasons']
@@ -68,11 +69,15 @@ def _estimate(row, support_status=''):
             or not isinstance(reasons, list)
             or any(not isinstance(reason, str) or not reason for reason in reasons)):
         raise ValueError('invalid estimate value or status')
-    estimate = dict(center=center, standard_error=error, center_status=center_status,
-                    uncertainty_status=error_status, reasons='; '.join(reasons),
-                    support_status=support_status)
+    # Archived v1 balances retain the original zero spread on empty channels.
+    row = with_support(row, support_status)
+    estimate = dict(center=center, standard_error=row['standard_error'], center_status=center_status,
+                    uncertainty_status=row['uncertainty_status'], reasons='; '.join(row['reasons']),
+                    jackknife_standard_error=row.get('jackknife_standard_error', row['standard_error']),
+                    support_status=support_status, **channel_support)
     if 'test_positive_t9_alpha_0_05' in row:
-        estimate['test_positive_t9_alpha_0_05'] = row['test_positive_t9_alpha_0_05']
+        estimate['test_positive_t9_alpha_0_05'] = (
+            row['test_positive_t9_alpha_0_05'] if row['standard_error'] else 'WITHHELD')
     return estimate
 
 
@@ -91,10 +96,13 @@ def _difference(left, right):
     error_status = ('WITHHELD_INPUT' if error is None else
                     'AVAILABLE_ZERO_DISPERSION' if error == 0 else 'AVAILABLE')
     return dict(left, center=center, standard_error=error, center_status=center_status,
+                jackknife_standard_error=None,
                 uncertainty_status=error_status, test_positive_t9_alpha_0_05=None,
                 reference_center_status=right['center_status'],
                 reference_uncertainty_status=right['uncertainty_status'],
-                reference_reasons=right['reasons'], reference_support_status=right['support_status'])
+                reference_reasons=right['reasons'], reference_support_status=right['support_status'],
+                reference_numerator_support_status=right.get('numerator_support_status', ''),
+                reference_denominator_support_status=right.get('denominator_support_status', ''))
 
 
 def _estimates(tune, data, partners, recipe):
@@ -113,6 +121,9 @@ def _estimates(tune, data, partners, recipe):
                       for pdg in partners[trigger]}
     species = _index(data['partners'], tune, ('class_id', 'trigger_pdg', 'associate_pdg'),
                      associate_keys)
+    for (cls, trigger, pdg), row in species.items():
+        if row['support_status'] != pair_support(row['blocks_os_ss_trigger']):
+            raise ValueError(f'invalid support status for {tune}, class {cls}, PDG {pdg}')
     ratios = set()
     for cls, sector in product(classes, sectors):
         trigger = sectors[sector]['numerator_trigger']
@@ -123,32 +134,50 @@ def _estimates(tune, data, partners, recipe):
                          ratios)
     corrections = _index(data['corrections'], tune, ('class_id', 'sector'),
                          set(product(classes, sectors)))
+    total_support = {}
     for (cls, trigger), row in observables.items():
         sector = triggers[trigger]
         ids = row['displayed_associate_pdgs']
         if (row['sector'] != sector or row['state_count'] != len(partners[trigger])
                 or len(ids) != len(displayed[trigger]) or set(ids) != displayed[trigger]):
             raise ValueError(f'invalid group metadata for {tune}, class {cls}, trigger {trigger}')
+        populated = {a for a in partners[trigger]
+                     if species[cls, trigger, a]['support_status'] == 'POPULATED'}
+        total_support[cls, trigger] = 'POPULATED' if populated else 'ZERO_SUPPORT'
         for table, names in GROUP_ESTIMATES.items():
             for name in names:
-                yield (table, name, cls, sector, trigger, None, None, None), _estimate(row[name])
+                subset = populated
+                if name.startswith('displayed_'):
+                    subset = populated.intersection(ids)
+                elif name in ('baryon_fraction', 'meson_fraction'):
+                    subset = {a for a in populated
+                              if species[cls, trigger, a]['kind'] == name.split('_')[0]}
+                support = 'POPULATED' if subset else 'ZERO_SUPPORT'
+                yield (table, name, cls, sector, trigger, None, None, None), _estimate(row[name], support)
         yield ('A', 'charge_weighted_sum', cls, sector, trigger, None, None, None), _estimate(
-            weighted[cls, trigger]['total'])
+            weighted[cls, trigger]['total'], total_support[cls, trigger])
     for (cls, trigger, pdg), row in species.items():
         support = row['support_status']
-        if support not in ('ZERO_SUPPORT', 'POPULATED'):
-            raise ValueError(f'invalid support status for {tune}, class {cls}, PDG {pdg}')
         for table, name in (('common', 'yield'), ('C', 'fraction')):
             yield (table, name, cls, triggers[trigger], trigger, pdg, None, None), _estimate(row[name], support)
     for (cls, sector), row in corrections.items():
-        yield ('D', 'C', cls, sector, sectors[sector]['numerator_trigger'], None,
-               sectors[sector]['denominator_trigger'], None), _estimate(row['C'])
+        bt, mt = sectors[sector]['numerator_trigger'], sectors[sector]['denominator_trigger']
+        support = ratio_support(total_support[cls, bt], total_support[cls, mt])
+        if any(row.get(key, status) != status for key, status in support.items()):
+            raise ValueError(f'inconsistent correction support for {tune}, class {cls}, sector {sector}')
+        yield ('D', 'C', cls, sector, bt, None, mt, None), _estimate(row['C'], **support)
     for (cls, sector, baryon, meson), row in comparisons.items():
         if row['C'] != corrections[cls, sector]['C']:
             raise ValueError(f'inconsistent correction for {tune}, class {cls}, sector {sector}')
-        for name in RATIO_ESTIMATES:
-            yield ('D', name, cls, sector, sectors[sector]['numerator_trigger'],
-                   baryon, sectors[sector]['denominator_trigger'], meson), _estimate(row[name])
+        bt, mt = sectors[sector]['numerator_trigger'], sectors[sector]['denominator_trigger']
+        support = ratio_support(species[cls, bt, baryon]['support_status'],
+                                species[cls, mt, meson]['support_status'])
+        if any(row.get(key, status) != status for key, status in support.items()):
+            raise ValueError(f'inconsistent ratio support for {tune}, class {cls}, sector {sector}')
+        # Older records lack the channel labels and may screen the two forms differently.
+        corrected = corrected_precision(row['K_corrected'], row['K_raw_over_C'])
+        for name, estimate in zip(RATIO_ESTIMATES, (row['K_raw'], *corrected)):
+            yield ('D', name, cls, sector, bt, baryon, mt, meson), _estimate(estimate, **support)
 
 
 def comparison_rows(balance, reference=None):

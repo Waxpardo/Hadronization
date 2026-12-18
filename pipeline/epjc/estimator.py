@@ -5,6 +5,7 @@ estimates.  This module performs no file I/O and makes no ROOT assumptions.
 """
 import math
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Optional, Tuple
 
 K = 10
@@ -96,6 +97,9 @@ def ratio(numerator, denominator, screen=None):
 def variance(s):
     if not s.uncertainty_status.startswith('AVAILABLE') or any(x is None for x in s.leaves):
         return None
+    # Averaging ten identical floats can introduce a one-ulp deviation.
+    if all(x == s.leaves[0] for x in s.leaves):
+        return 0.0
     mean = _sum(s.leaves) / K
     return _sum(((K-1)/K * (x-mean)) * (x-mean) for x in s.leaves)
 
@@ -108,6 +112,71 @@ def result(s):
             'reasons': list(s.reasons), 'delete_one': list(s.leaves)}
 
 
+def pair_support(blocks):
+    """Presence of OS or SS pairs, including exact cancellations."""
+    return 'POPULATED' if any(os or ss for os, ss, _ in blocks) else 'ZERO_SUPPORT'
+
+
+def ratio_support(numerator, denominator):
+    """Keep both channel labels alongside the support of the ratio as a whole."""
+    return dict(numerator_support_status=numerator, denominator_support_status=denominator,
+                support_status='ZERO_SUPPORT' if 'ZERO_SUPPORT' in (numerator, denominator)
+                else 'POPULATED')
+
+
+def with_support(estimate, support_status):
+    """Withhold precision on an empty channel without erasing its measured counts.
+
+    Apply this when reporting a result. Empty species contribute exactly zero
+    counts to populated sums and should not veto those sums' uncertainties.
+    """
+    if support_status == 'ZERO_SUPPORT' and estimate['standard_error'] is not None:
+        return dict(estimate, standard_error=None, variance=None,
+                    jackknife_standard_error=estimate['standard_error'],
+                    jackknife_variance=estimate.get('variance', estimate['standard_error'] ** 2),
+                    uncertainty_status='WITHHELD_ZERO_SUPPORT',
+                    reasons=sorted(set(estimate['reasons']) | {'ZERO_SUPPORT'}))
+    return estimate
+
+
+def _count_precision(direct, reconstructed, counts):
+    """Resolve discrepant zero spreads without discarding either set of leaves.
+
+    The two floating-point division orders can disagree by one ulp on a
+    constant ratio. Compare exact signed count ratios in this case only.
+    """
+    baryon, baryon_total, meson, meson_total = counts
+    values = [Fraction(int(b) * int(mt), int(m) * int(bt))
+              for b, bt, m, mt in zip(baryon.leaves, baryon_total.leaves,
+                                     meson.leaves, meson_total.leaves)]
+    mean = sum(values) / K
+    var = float(Fraction(K - 1, K) * sum((v - mean) ** 2 for v in values))
+    status = 'AVAILABLE' if var else 'AVAILABLE_ZERO_DISPERSION'
+    return tuple(dict(estimate, variance=var, standard_error=math.sqrt(var),
+                      uncertainty_status=status) for estimate in (direct, reconstructed))
+
+
+def corrected_precision(direct, reconstructed, *, counts=None):
+    """Both forms require all denominator checks, including trigger exposures.
+
+    Preserve each calculation's own values and common-block deletions. This
+    also screens historical results where only one form checked a denominator.
+    """
+    ea, eb = direct['standard_error'], reconstructed['standard_error']
+    if ea is not None and eb is not None and counts is not None and (ea == 0) != (eb == 0):
+        return _count_precision(direct, reconstructed, counts)
+    if (ea is None) == (eb is None):
+        return direct, reconstructed
+    failed = direct if ea is None else reconstructed
+
+    def withhold(estimate):
+        return dict(estimate, standard_error=None, variance=None,
+                    uncertainty_status=failed['uncertainty_status'],
+                    reasons=sorted(set(estimate['reasons']) | set(failed['reasons'])))
+
+    return withhold(direct), withhold(reconstructed)
+
+
 def closure(total):
     """Return 1-S and the one-sided alpha=.05 t9 positive-excess test."""
     epsilon = Series(None if total.center is None else 1-total.center,
@@ -115,13 +184,11 @@ def closure(total):
                      total.center_status, total.uncertainty_status, total.reasons)
     output = result(epsilon)
     error = output['standard_error']
-    if epsilon.center is None or error is None:
-        test = 'WITHHELD'
-    elif error == 0:
-        test = 'REJECT_ZERO' if epsilon.center > 0 else 'DO_NOT_REJECT'
-    else:
-        test = 'REJECT_ZERO' if epsilon.center / error > T9_ONE_SIDED_95 else 'DO_NOT_REJECT'
-    output['test_positive_t9_alpha_0_05'] = test
-    output['t9_statistic'] = (epsilon.center / error if epsilon.center is not None and error not in (None, 0) else None)
+    statistic = None if epsilon.center is None or error in (None, 0) else epsilon.center / error
+    output['test_positive_t9_alpha_0_05'] = (
+        'WITHHELD' if statistic is None else
+        'REJECT_ZERO' if statistic > T9_ONE_SIDED_95 else 'DO_NOT_REJECT'
+    )
+    output['t9_statistic'] = statistic
     output['t9_critical_one_sided_0_05'] = T9_ONE_SIDED_95
     return output

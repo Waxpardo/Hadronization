@@ -57,3 +57,93 @@ class AnalysisContract(unittest.TestCase):
   row=next(x for x in full['comparisons'] if x['K_corrected']['center'] is not None and x['K_raw_over_C']['center'] is not None)
   self.assertAlmostEqual(row['K_corrected']['center'],row['K_raw_over_C']['center'])
   for x,y in zip(row['K_corrected']['delete_one'],row['K_raw_over_C']['delete_one']):self.assertAlmostEqual(x,y)
+
+
+class SparseBalanceTests(unittest.TestCase):
+    @staticmethod
+    def sample(ss_counts, baryon_pairs=3, balanced_pairs=0, baryon_triggers=(10,) * 10):
+        import io
+        from pipeline.epjc.sample import analyse, HEADER
+
+        rows = ['\t'.join(HEADER)]
+        for block, (ss, triggers) in enumerate(zip(ss_counts, baryon_triggers), 1):
+            for trigger, associate, count in [
+                (0, 0, 20), (421, 0, 10), (4122, 0, triggers),
+                (421, -421, 10), (4122, -421, baryon_pairs), (4122, 411, ss),
+                (4122, -431, balanced_pairs), (4122, 431, balanced_pairs),
+                (421, -431, balanced_pairs),
+            ]:
+                rows.append(f'sparse\t{block}\t0\t1\t{trigger}\t{associate}\t{count}')
+        return analyse(io.StringIO('\n'.join(rows)), ['sparse'], 200)['tunes']['sparse']
+
+    @staticmethod
+    def comparison(data, pdg=-421):
+        return next(r for r in data['comparisons'] if r['class_id'] == 0
+                    and r['baryon_associate_pdg'] == pdg and r['sector'] == 'charm')
+
+    def test_correction_sign_change_screens_both_forms(self):
+        data = self.sample([0, 4] + [3]*8)
+        row = self.comparison(data)
+        self.assertAlmostEqual(row['C']['center'], .02)
+        self.assertAlmostEqual(row['C']['delete_one'][0], -1/90)
+        self.assertIsNotNone(row['K_raw']['standard_error'])
+        for name in ('K_corrected', 'K_raw_over_C'):
+            estimate = row[name]
+            self.assertAlmostEqual(estimate['center'], 15.)
+            self.assertAlmostEqual(estimate['delete_one'][0], -27.)
+            self.assertIsNone(estimate['standard_error'])
+            self.assertEqual(estimate['uncertainty_status'], 'WITHHELD_DENOMINATOR')
+            self.assertIn('LEAVE_DENOMINATOR_SIGN_CHANGE', estimate['reasons'])
+            self.assertIn('DENOMINATOR_STATISTICALLY_UNRESOLVED', estimate['reasons'])
+        for diff in row['agreement']['delete_one_differences']:
+            self.assertAlmostEqual(diff, 0.)
+
+    def test_roundoff_on_constant_ratios_preserves_each_leaf(self):
+        # Each direct deletion is 3/2. The fourth reconstruction differs by
+        # one ulp because of the order of floating-point divisions.
+        row = self.comparison(self.sample([1] * 10, baryon_triggers=range(10, 20)))
+        self.assertEqual(row['K_corrected']['delete_one'], [1.5] * 10)
+        self.assertNotEqual(row['K_raw_over_C']['delete_one'][3], 1.5)
+        for key in ('K_corrected', 'K_raw_over_C'):
+            self.assertEqual(row[key]['standard_error'], 0.)
+            self.assertEqual(row[key]['uncertainty_status'], 'AVAILABLE_ZERO_DISPERSION')
+
+    def test_uncertain_trigger_exposure_applies_to_both_forms(self):
+        row = self.comparison(self.sample([0] * 10, baryon_triggers=(1000,) + (1,) * 9))
+        for key in ('K_corrected', 'K_raw_over_C'):
+            self.assertAlmostEqual(row[key]['center'], 1.)
+            self.assertIsNone(row[key]['standard_error'])
+            self.assertIn('DENOMINATOR_STATISTICALLY_UNRESOLVED', row[key]['reasons'])
+
+    def test_cancellation_is_distinct_from_no_observations(self):
+        data = self.sample([0] * 10, balanced_pairs=1)
+        row = self.comparison(data, -431)
+        self.assertEqual(row['numerator_support_status'], 'POPULATED')
+        self.assertEqual(row['denominator_support_status'], 'POPULATED')
+        for name in ('K_raw', 'K_corrected', 'K_raw_over_C'):
+            self.assertEqual(row[name]['standard_error'], 0)
+            self.assertEqual(row[name]['uncertainty_status'], 'AVAILABLE_ZERO_DISPERSION')
+        data = self.sample([1] * 10, baryon_pairs=0)
+        row = self.comparison(data)
+        self.assertEqual(row['numerator_support_status'], 'ZERO_SUPPORT')
+        self.assertEqual(row['denominator_support_status'], 'POPULATED')
+        for name in ('K_raw', 'K_corrected', 'K_raw_over_C'):
+            self.assertEqual(row[name]['center'], 0)
+            self.assertEqual(row[name]['delete_one'], [0] * 10)
+            self.assertIsNone(row[name]['standard_error'])
+            self.assertEqual(row[name]['jackknife_standard_error'], 0.)
+            self.assertEqual(row[name]['uncertainty_status'], 'WITHHELD_ZERO_SUPPORT')
+
+    def test_no_partners_cannot_establish_positive_epsilon(self):
+        data = self.sample([0]*10, baryon_pairs=0)
+        group = next(g for g in data['observables'] if g['class_id'] == 0 and g['trigger_pdg'] == 4122)
+        correction = next(c for c in data['corrections'] if c['class_id'] == 0 and c['sector'] == 'charm')
+        self.assertEqual(correction['numerator_support_status'], 'ZERO_SUPPORT')
+        self.assertEqual(correction['denominator_support_status'], 'POPULATED')
+        self.assertIsNone(correction['C']['standard_error'])
+        epsilon = group['epsilon']
+        self.assertEqual(epsilon['center'], 1.)
+        self.assertEqual(epsilon['delete_one'], [1.] * 10)
+        self.assertIsNone(epsilon['standard_error'])
+        self.assertIsNone(epsilon['t9_statistic'])
+        self.assertEqual(epsilon['test_positive_t9_alpha_0_05'], 'WITHHELD')

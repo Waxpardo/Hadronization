@@ -1,6 +1,6 @@
 # Compare equal-size heavy-flavour samples
 
-Use `study run` for existing simulations with unit weights and the same
+Use `./hadronization run` for existing simulations with unit weights and the same
 positive number of successful events per tune. Check beam energy, selection,
 decays, particle content and stream independence before combining tunes.
 For the 71 original and 12 A–D figure pairs, use [paper reproduction](paper.md#reproduce-from-retained-merged-data).
@@ -8,6 +8,7 @@ For the 71 original and 12 A–D figure pairs, use [paper reproduction](paper.md
 Run from the checkout with Python 3.9+, CERN ROOT, `root-config` and a
 compatible C++17 compiler. Set `WORK` to an existing writable directory
 outside the checkout and inputs. Use fresh destinations for each run.
+Add Matplotlib to render a PDF, plus Ghostscript and Poppler for PDF/PNG pairs.
 
 ## Start from the accepted 300M events
 
@@ -18,10 +19,17 @@ bundled inventory and uses 100 million events per tune.
 
 ```sh
 OUT="$WORK/all-heavy"
-./hadronization study run --analyzed "$ANALYZED" --published \
+./hadronization run --analyzed "$ANALYZED" --published \
   --trigger-eta all --associate-eta all --activity-eta 4 \
-  --reference MONASH --output "$OUT"
+  --reference MONASH --output "$OUT" \
+  --figures "$WORK/overview" --page profile-0-overlay-overview
 ```
+
+The run verifies the numerical study before rendering. Omit both
+`--figures` and `--page` for numbers alone. With `--figures`, repeat
+`--page STEM` to choose views or omit `--page` for the full catalogue.
+Use a separate new directory for paired images or a new `.pdf` path
+for one document. The parent directory must exist.
 
 **HF_RUN3_V1 supports charged activity only within |η| ≤ 1 or 4.** All
 3,000 accepted raw files report `multiplicity_audit_events=0` and lack
@@ -33,7 +41,7 @@ For a smaller technical check, set `RAW` to the accepted raw directory.
 This example uses the default heavy windows and compares three balance profiles.
 
 ```sh
-./hadronization study run --raw "$RAW" --published \
+./hadronization run --raw "$RAW" --published \
   --events-per-tune 1000000 --profiles 0 1 2 --reference MONASH \
   --output "$WORK/prefix"
 ```
@@ -42,7 +50,8 @@ The event limit applies only to raw inputs. It selects each tune's first
 successful events in manifest order and preserves the original source blocks.
 Prefixes may be unrepresentative or lack enough blocks for errors. Omit the
 limit for the full ledger. Allow scratch space under `WORK` for the selected
-events' projected ROOT shards.
+events' projected ROOT shards. Jackknife errors require ten equal nonempty
+blocks per tune. For ordinal assignment, choose a multiple of ten events.
 
 ## Bring another sample
 
@@ -52,11 +61,11 @@ command. Both examples request unrestricted heavy and charged η coverage
 and require complete input data for all three selections.
 
 ```sh
-./hadronization study run --raw "$RAW" --manifest "$INPUTS" --sha256 "$INPUT_SHA" \
+./hadronization run --raw "$RAW" --manifest "$INPUTS" --sha256 "$INPUT_SHA" \
   --trigger-eta all --associate-eta all --activity-eta all \
   --reference run-a --output "$WORK/raw-study"
 
-./hadronization study run --analyzed "$ANALYZED" --manifest "$INPUTS" --sha256 "$INPUT_SHA" \
+./hadronization run --analyzed "$ANALYZED" --manifest "$INPUTS" --sha256 "$INPUT_SHA" \
   --trigger-eta all --associate-eta all --activity-eta all \
   --reference run-a --output "$WORK/analyzed-study"
 ```
@@ -96,28 +105,55 @@ To reuse counts for other class boundaries or profiles, run the
 
 ## Verify and reuse results
 
-Save the final printed manifest digest separately as `STUDY_SHA`. Set `OUT`
-to the study directory. Use Matplotlib, Ghostscript and Poppler for paired figures.
+Set `OUT` to the study directory. Save the digest printed after
+`Verified study manifest SHA256` as `STUDY_SHA`. A paired export prints a
+second digest for `figures/manifest.json`. Save it separately as `FIGURE_SHA`.
 
 ```sh
 ./hadronization study verify "$OUT" --sha256 "$STUDY_SHA"
 ./hadronization study inspect "$OUT" --sha256 "$STUDY_SHA"
-./hadronization study plot "$OUT" --sha256 "$STUDY_SHA" --output "$WORK/study-figures"
+./hadronization plot list --results "$OUT" --sha256 "$STUDY_SHA" \
+  --tune MONASH --tune JUNCTIONS --reference MONASH --profile 0
+./hadronization plot render --results "$OUT" --sha256 "$STUDY_SHA" \
+  --tune MONASH --tune JUNCTIONS --reference MONASH --profile 0 \
+  --page profile-0-overlay-a-full-balance \
+  --page profile-0-overlay-d-corrected-ratios-beauty-mesons \
+  --output "$WORK/comparison"
 ```
 
-The output directory must be new, with an existing parent. It contains paired
-images in `figures/pdfs` and `figures/pngs`. The `figures/manifest.json` file
-records the input study SHA-256, the tune for each pair, and both image SHA-256
-digests. Balance pairs also record the profile. Tune numbers in filenames follow
-the manifest's tune order.
+For this verification, set `FIGURE_SHA` to the digest from the comparison
+render above. Each export has its own manifest.
 
-The balance figures show the full integrated balance and closure deficit,
-displayed coverage, baryon and meson fractions, and closure correction across
-activity classes. The displayed channel fractions and raw and corrected
-trigger ratios use the pooled class. Points use the stored centers and
-jackknife standard errors. Foot marks identify missing estimates and absent
-support. The projection summaries are included when available. A new
-`.pdf` output path still writes the legacy single-PDF summary.
+```sh
+./hadronization plot verify "$WORK/comparison" --results "$OUT" \
+  --sha256 "$STUDY_SHA" --figure-sha "$FIGURE_SHA"
+```
+
+Use the same selectors for `plot list` and `plot render`. Repeat `--tune`
+to compare selected tunes and `--profile` to restrict output to balance
+profiles, which excludes the separate projections. Name a selected
+`--reference` to change the comparison without a scan. By default overlays
+use the stored reference when selected. Tune numbers follow manifest order.
+
+`plot render` accepts repeated `--page` stems or filenames. It renders every
+selected page by default for both directories and single PDFs. Only the
+legacy `study plot` command defaults to a compact summary for a `.pdf`
+output. Use `study plot "$OUT" --sha256 "$STUDY_SHA" --output "$WORK/summary.pdf"`
+for that summary. Add `--all-pages` or repeat `--page STEM` to override it.
+
+Directory exports contain `figures/pdfs`, `figures/pngs` and a manifest with
+the study digest, renderer and style hashes, tune and profile selections,
+and both image digests per pair. `plot verify` checks that manifest and
+the exact image inventory. Single PDFs have no paired-image manifest.
+
+Balance pages cover closure, displayed yields, fractions, the correction
+and raw and corrected trigger ratios, including displayed channels by
+activity. Angular sums use 42 charm partners and full balance uses 61.
+Both use 59 beauty partners. Reference panels show differences and, for
+projections with saved numerator deletions, ratios. They propagate the
+independent tune errors. Filled points show one SE, open points mark
+withheld errors or zero spread, diamonds flag unstable centers, crosses
+mark absent support and foot ticks mark undefined centers.
 
 The `hadronization_tune_study_v2` manifest records the selection, requested
 and actual exposure, source and recipe hashes, Python and ROOT versions,

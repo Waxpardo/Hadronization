@@ -56,6 +56,9 @@ class CliContract(unittest.TestCase):
     def test_plot_cold_cli_loads_statistics_reader_from_external_cwd(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory).resolve()
+            # Page selection is read before the protected numerical payload.
+            (base / "output").mkdir()
+            (base / "output/manifest.json").write_text("{}", encoding="utf-8")
             result = self.run_cli(
                 "plot", "verify-render-cold", "--numerics-root",
                 str(base / "missing.root"),

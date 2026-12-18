@@ -1,28 +1,45 @@
 # Heavy-flavour balancing
 
-Compare [equal-size samples](docs/studies.md) with any tune identifiers from an authenticated manifest. Choose independent trigger, associate and charged-activity pseudorapidity windows. To extend charged activity beyond the two stored windows, see [future samples](docs/independent-samples.md#retain-charged-pseudorapidities).
+Compare PYTHIA hadronisation tunes using signed heavy-flavour yields, correlations, spectra, activity classes and trigger comparisons. The included paper sample has 100 million accepted events each for Monash, SJ and CP. Its 83 PDF/PNG pairs include closure, displayed coverage, species fractions and corrected trigger ratios.
+
+## Start with the saved results
+
+From a Git checkout with Python 3.9 or newer, verify the archive and list available numbers and pages.
 
 ```sh
-./hadronization study run --raw "$RAW" --manifest "$MANIFEST" --sha256 "$SHA" \
-  --reference "$BASELINE" --output "$RESULT"
-./hadronization study plot "$RESULT" --sha256 "$RESULT_SHA" --output "$FIGURES"
+./hadronization results verify
+./hadronization results list
+./hadronization plot list
 ```
 
-Use a new output directory and save the reported manifest digest as `RESULT_SHA`.
-
-See the [full-flavour paper workflow](docs/paper.md) for closure, displayed coverage, balancing fractions and trigger comparisons.
-
-This project analyzes the accepted 300 million PYTHIA 8 events in `HF_RUN3_V1` (100 million each for MONASH, JUNCTIONS and CLOSEPACKING). The published archive includes the original 71 pages and 12 A–D pages as PDF/PNG pairs. Run `./hadronization paper build --output "$FIGURES"` for A–D alone. Use `paper reproduce` for the complete replay.
-
-Start with [usage](docs/usage.md) and [architecture](docs/architecture.md). The full [command reference](docs/cli-reference.md) and [scientific definitions](docs/science.md) remain available.
+Choose a fresh destination outside the checkout. The following example needs the [rendering dependencies](docs/installation.md).
 
 ```sh
-./hadronization data inspect
-./hadronization data verify --scope results
-./hadronization results list --results published
-./hadronization plot list --results published
+./hadronization doctor --task render
+./hadronization plot render --page G9_421_pt --page balancing.trigger-ratio --output "$WORK/figures"
+./hadronization plot verify "$WORK/figures" --figure-sha "$FIGURE_SHA"
 ```
 
-The location registry separates file locations from their independent identities. It never changes scientific values or automatically selects another dataset. See [retained provenance](provenance/current.json) and [data access](data/README.md).
+Set `FIGURE_SHA` to the digest printed by the render. Omit `--page` for the full set. Use `./hadronization results inspect --tree points --rows 1` to inspect ROOT values.
+
+## Analyse another sample
+
+Use equal accepted event counts per tune. Tune names come from the input manifest. For jackknife errors supply ten equal, independent blocks per tune.
+
+```sh
+./hadronization doctor --task study
+./hadronization run --raw "$RAW" --manifest "$MANIFEST" --sha256 "$SHA" \
+  --reference "$BASELINE" --trigger-eta all --associate-eta all --activity-eta 4 \
+  --output "$WORK/study" --figures "$WORK/study-figures"
+```
+
+This removes both heavy-particle η cuts and retains the finite charged estimator. Other charged intervals require the [corresponding charged data](docs/acceptance.md). To replay the fixed paper analysis from retained inputs, use [`run --paper`](docs/paper.md#reproduce-from-retained-merged-data).
+
+## Documentation
+
+- [Saved results and figure selection](docs/quickstart.md) · [Tune studies](docs/studies.md) · [Data access](data/README.md)
+- [Scientific definitions](docs/science.md) · [Paper workflow](docs/paper.md) · [Reproduction](docs/reproducibility.md)
+- [Architecture](docs/architecture.md) · [Configuration](docs/configuration.md) · [Command reference](docs/cli-reference.md)
+- [Site setup and retained inputs](docs/usage.md) · [Provenance](provenance/current.json)
 
 The repository has no license file; access alone does not grant a redistribution license. See [CITATION.cff](CITATION.cff).

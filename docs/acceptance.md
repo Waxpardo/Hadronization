@@ -52,6 +52,13 @@ events. Keep globally disjoint event IDs and all heavy rows needed for
 the widest selection. Verify compatible physics settings and independent
 streams before comparing tunes.
 
+`--trigger-eta`, `--associate-eta` and `--activity-eta` default to `4`.
+Each accepts a positive symmetric bound, a closed `LOW:HIGH` interval or
+`all`. Removing heavy cuts leaves the charged counter unchanged.
+HF_RUN3_V1 stores charged activity only for |η| ≤ 1 and |η| ≤ 4.
+Other samples need a matching analyzed counter for a new window
+or [raw charged information](intake.md#charged-activity).
+
 ## Analyzed ROOT trees
 
 Use [raw intake](intake.md) or provide compatible ROOT shards. The scanner
@@ -77,7 +84,11 @@ charged activity adds `events.a15_all`. Other custom windows require
 `events.a15_custom` and file-level `TParameter<double>` objects
 `a15_custom_eta_low` and `a15_custom_eta_high` exactly matching the requested
 bounds. Both additional counters use Int_t. Counts must be nonnegative and
-consistent across nested windows.
+consistent across nested windows. A window wholly inside [−4, 4] and
+disjoint from [−1, 1] can contain at most `a15_eta4 - a15_eta1` particles.
+With ten in each stored window, [2, 3] must therefore be empty. Closed
+windows touching ±1 can share particles at the endpoint. Projections require
+all charged counts used by the scan to lie in 0–4095.
 
 With the default `block_rule` of `fixed`, each source has `assignment_id=0`
 and `block` in 1–10. For `"block_rule":"event_ordinal"`, each source covers
@@ -86,6 +97,10 @@ zero-based tune-local ordinal. Each event takes block 1 + (ordinal modulo 10).
 Ordinals must cover each tune exactly and support up to one billion events
 per tune. Fixed assignments use 64-bit exposure. Large-count arithmetic
 tests do not establish throughput.
+
+Check `block_events` for each tune. Study standard errors require ten equal,
+nonempty blocks. For ordinal assignment, 1,000,000 events meet this condition
+and 1,000,001 do not. A prefix of a fixed assignment may omit entire blocks.
 
 ## Reduce saved counts
 
@@ -116,8 +131,11 @@ alone denotes trigger exposure. Omitted cells count as zero.
 Positive-PDG triggers include all final origins and triggers without partners.
 Distinct final open associates require status 81–89. OS and SS refer to
 opposite and same net flavour signs. Mixed charm–beauty states enter each
-applicable balance sector. Inspect block and class exposures, pooled and
-deleted thresholds, `uncertainty_status` and `reasons`. Empty or unequal
-blocks, moving or unresolved boundaries and unstable denominators can
-withhold errors. Undefined centers stay missing. Use saved deletions for
-paired changes when boundaries move. Raw block triples use pooled classes.
+applicable balance sector, giving 61 charm and 59 beauty OS partners.
+The [angular sums](projections.md#bins-and-normalization) use 42 and 59.
+
+Inspect `uncertainty_status` and `reasons`. Moving or unresolved boundaries,
+unstable denominators and empty channels can withhold errors. Undefined
+centers stay missing. For paired changes use the stored deletion estimates.
+Raw OS/SS/trigger triples follow the pooled class boundaries. See
+[zero support and zero dispersion](science.md#jackknife-and-covariance).

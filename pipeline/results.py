@@ -17,7 +17,7 @@ from pipeline.dataset import (PARENTS, ROOT, accepted_receipt, accepted_revision
 
 PUBLISHED = ROOT / "data/results"
 ACCEPTED_SHA256 = "7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e"
-PUBLISHED_SHA256 = "18dcb50ef529878bd7d5a3cb79e129c10ddb5d01731f002e78d22d61d5789122"
+PUBLISHED_SHA256 = "926a8ba0094de5c0c5c63d148723909532975980bb3d7c4f639384d7e371e77f"
 PACKAGE_SCHEMA = "hadronization_portable_collaboration_package_v2"
 INDEPENDENT_PACKAGE_SCHEMA = "hadronization_independent_results_package_v1"
 TRIGGER_COMPARISON = "balancing.trigger_comparison"
@@ -90,10 +90,25 @@ class SavedResults:
                     roles.setdefault(role, []).append(filename)
         figures = read_json(self.file("figures/manifest.json"))
         if "balance" in figures:
-            from pipeline.epjc.workflow import ROLE, PAGES
-            if figures["balance"]["pages"] != list(PAGES) or ROLE in roles:
-                raise ValueError("full-flavour page domain differs")
-            roles[ROLE] = list(PAGES)
+            # The independently pinned archive owns its historical page domain.
+            # A later plotting recipe may legitimately add or retire a page.
+            bind = figures["balance"]
+            names = [p for group in roles.values() for p in group] + bind["pages"]
+            pairs = {(r["pdf"], r["png"]) for r in figures["image_pairs"]}
+            expected = {("pdfs/"+p, "pngs/"+Path(p).stem+".png") for p in names}
+            if (not bind["pages"] or bind["role"] != "balancing.full_flavour"
+                    or bind["role"] in roles or len(set(names)) != len(names)
+                    or len(pairs) != len(names) or pairs != expected
+                    or len(figures["image_pairs"]) != len(names)
+                    or any(Path(p).name != p or not p.endswith(".pdf") for p in names)):
+                raise ValueError("archive page domain differs from its paired figures")
+            roles[bind["role"]] = list(bind["pages"])
+        return roles
+
+    def figure_roles(self):
+        roles = self.roles()
+        for pdf in roles.pop("balancing.full_flavour", []):
+            roles[Path(pdf).stem] = [pdf]
         return roles
 
     def verify_bytes(self):
@@ -389,7 +404,7 @@ def open_results(source='published', manifest_sha=None):
     return SavedResults(source,manifest_sha)
 
 
-def export_selection(value, roles=(), tunes=(), quantities=(), triggers=(), associates=()):
+def export_selection(value, roles=(), tunes=(), quantities=(), triggers=(), associates=(), *, allow_empty=False):
     """Export saved point keys and their signed, jointly keyed covariance factors."""
     available = {point["key"]["curve"]["role_id"] for point in value["points"]}
     if set(roles) - available:
@@ -404,7 +419,7 @@ def export_selection(value, roles=(), tunes=(), quantities=(), triggers=(), asso
         points.append({field: point[field] for field in (
             "semantic_id", "key", "units", "center", "center_status",
             "standard_error", "variance", "uncertainty_status", "reasons")})
-    if not points:
+    if not points and not allow_empty:
         raise ValueError("no saved numerical points match the requested filters")
     indexes = {json.dumps(point["key"], sort_keys=True): point for point in points}
     factors = []
@@ -450,19 +465,78 @@ def export_family(family, slot, point_valid):
     }
 
 
+def inspect_root(path, tree=None, limit=0):
+    """List ROOT objects without deserialising the point archive or drawing a GUI."""
+    import ROOT as root
+    root.gROOT.SetBatch(True)
+    f = root.TFile.Open(str(path), 'READ')
+    if not f or f.IsZombie():
+        raise ValueError(f'unreadable ROOT file: {path}')
+    try:
+        if not tree:
+            return {key.GetName(): key.GetClassName() for key in f.GetListOfKeys()}
+        t = f.Get(tree)
+        if not t or not t.InheritsFrom('TTree'):
+            raise ValueError(f'unknown tree {tree!r}, omit --tree to list keys')
+        fields = [b.GetName() for b in t.GetListOfBranches()]
+        rows = []
+        for i in range(min(limit, t.GetEntries())):
+            t.GetEntry(i)
+            record = {}
+            for field in fields:
+                value = getattr(t, field)
+                if field+'_present' in fields and not getattr(t, field+'_present'):
+                    value = None
+                record[field] = value if value is None or isinstance(value, (int, float, str)) else str(value)[:160]
+            rows.append(record)
+        return dict(tree=tree, entries=t.GetEntries(), branches=fields, preview=rows)
+    finally:
+        f.Close()
+
+
+def export_points(saved, args):
+    from pipeline.epjc import points
+    args.tune = [t.upper() for t in args.tune]
+    has_balance = points.INPUT in getattr(saved, 'manifest', {}).get('files', {})
+    ordinary = [r for r in args.role if r not in points.ROLES]
+    companion = has_balance and (not args.role or set(args.role).intersection(points.ROLES))
+    if not has_balance and len(ordinary) != len(args.role):
+        raise ValueError('source lacks the requested full-flavour quantities')
+    only_signed = has_balance and args.quantity and set(args.quantity) <= points.QUANTITIES
+    if ordinary or not (args.role or only_signed):
+        value = export_selection(saved.read(), ordinary, args.tune, args.quantity,
+                                 args.trigger, args.associate, allow_empty=bool(companion))
+    else:
+        science = read_json(saved.file('figures/manifest.json'))['balance']['science_content_sha256']
+        value = dict(schema='hadronization_saved_points_v1', points=[], covariance=[],
+                     value_encoding='binary64 hexadecimal or null', science_content_sha256=science)
+    if companion:
+        value['points'].extend(points.selected(saved, args))
+        value['balance_sha256'] = saved.manifest['files'][points.INPUT]['sha256']
+    if not value['points']:
+        raise ValueError('no saved numerical points match the requested filters')
+    return value
+
+
 def add_source(parser, default="published"):
     parser.add_argument("--results", default=default, metavar="SOURCE",
                         help="published (default), an independent sample, or a portable package")
-    parser.add_argument("--result-manifest-sha256",
+    parser.add_argument("--result-manifest-sha256", "--sha256",
                         help=RESULT_PIN_HELP)
 
 
 def add_parser(sub):
     results = sub.add_parser("results", help="inspect and export saved numerical results")
     commands = results.add_subparsers(dest="results_command", required=True)
-    for name in ("list", "verify", "export"):
+    for name in ("list", "inspect", "verify", "export"):
         parser = commands.add_parser(name)
         add_source(parser)
+        if name == "inspect":
+            source = parser.add_mutually_exclusive_group()
+            source.add_argument("--file", default=NUMERICS, help="ROOT member path within the selected package")
+            source.add_argument("--root-file", type=Path, help="inspect a local ROOT file directly")
+            parser.add_argument("--tree", help="list branches and entry count of a tree")
+            parser.add_argument("--rows", type=int, default=0, help="preview up to 20 entries")
         if name == "export":
             parser.add_argument("--role", action="append", default=[])
             parser.add_argument("--tune", action="append", default=[])
@@ -474,8 +548,15 @@ def add_parser(sub):
 
 def command(args):
     try:
-        saved = open_results(args.results, args.result_manifest_sha256)
-        if args.results_command == "list":
+        direct = args.results_command == "inspect" and args.root_file is not None
+        saved = None if direct else open_results(args.results, args.result_manifest_sha256)
+        if args.results_command == "inspect":
+            if direct and (args.results != "published" or args.result_manifest_sha256):
+                raise ValueError('use --root-file alone for local inspection')
+            if not 0 <= args.rows <= 20 or (args.rows and not args.tree):
+                raise ValueError('use --tree NAME with --rows between 0 and 20')
+            value = inspect_root(args.root_file if direct else saved.file(args.file), args.tree, args.rows)
+        elif args.results_command == "list":
             counts = {}
             def append(row):
                 role = counts.setdefault(row["role_id"], {"points": 0, "tunes": set(), "quantities": set()})
@@ -491,7 +572,12 @@ def command(args):
                 with saved.file("numerical/exports/points.csv").open(newline="",encoding="utf-8") as stream:
                     for row in csv.DictReader(stream):
                         append(row)
-                roles = {"figure_roles": saved.roles()}
+                from pipeline.epjc import points
+                if points.INPUT in saved.manifest['files']:
+                    for (tune, _, _), role, quantity, _, _ in points.records(saved):
+                        append(dict(tune_id=tune, role_id=role, quantity=quantity))
+                roles = {"figure_roles": saved.figure_roles(),
+                         "root_files": sorted(n for n in saved.manifest['files'] if n.endswith('.root'))}
             value = {"numerical_roles": {
                 key: {field: sorted(item) if isinstance(item, set) else item
                       for field, item in role.items()} for key, role in counts.items()},
@@ -510,8 +596,7 @@ def command(args):
             saved.guard_write_destinations(args.output)
             if args.output.exists() or args.output.is_symlink():
                 raise ValueError(f"export output already exists: {args.output}")
-            value = export_selection(saved.read(), args.role, [item.upper() for item in args.tune],
-                                     args.quantity, args.trigger, args.associate)
+            value = export_points(saved, args)
             value["result_manifest_sha256"] = saved.manifest_sha
             with args.output.open("x", encoding="utf-8") as stream:
                 json.dump(value, stream, indent=2, sort_keys=True, allow_nan=False)
@@ -519,6 +604,6 @@ def command(args):
             value = {"output": str(args.output), "points": len(value["points"])}
         print(json.dumps(value, indent=2, sort_keys=True))
         return 0
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, ImportError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2

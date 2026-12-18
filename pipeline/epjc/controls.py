@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 from pipeline.epjc.analysis import TRIGGERS, _count_series, _observables, _stable_boundaries
-from pipeline.epjc.estimator import K, Series, ratio, result
+from pipeline.epjc.estimator import K, Series, pair_support, ratio, ratio_support, result, with_support
 from pipeline.epjc.supplement import CATALOG_PIN, TUNES
 
 HEADER = 'tune block profile nch trigger associate count'.split()
@@ -138,7 +138,7 @@ def _validate_reference(baseline, reference, partners):
 
 def _evaluate(counts, reference, partners, states, *, series_for=None):
     groups, net, raw, semantic = (defaultdict(dict) for _ in range(4))
-    display, triggers, weighted = {}, {}, []
+    display, total_support, weighted = {}, {}, []
     denominators = {}
     template = Series(0, (0,) * K)
     for key, saved in sorted(reference.items()):
@@ -147,8 +147,7 @@ def _evaluate(counts, reference, partners, states, *, series_for=None):
         if display.setdefault(trigger, shown) != shown:
             raise ValueError(f'baseline displayed domain changes for trigger {trigger}')
         denominator = [counts[tune, block, cls, trigger, 0] for block in BLOCKS]
-        for block, count in zip(BLOCKS, denominator):
-            triggers[tune, block, cls, trigger] = count
+
         def additive(values, coefficients):
             if series_for is None:
                 return _count_series(values, template)
@@ -167,21 +166,28 @@ def _evaluate(counts, reference, partners, states, *, series_for=None):
         coefficients = {sign * a: sign * q for a, q in partners[trigger].items()
                         for sign in (1, -1)}
         charge_sum = additive(weighted_blocks, coefficients)
+        support = total_support[key] = pair_support(block for rows in raw[key].values() for block in rows)
         weighted.append(dict(tune=tune, class_id=cls, trigger_pdg=trigger,
-                             total=result(ratio(charge_sum, den, den))))
-    observables, comparisons = _observables(groups, net, raw, semantic, triggers, display, states, denominators=denominators)
+                             total=with_support(result(ratio(charge_sum, den, den)), support)))
+    observables, comparisons = _observables(groups, net, raw, semantic, None, display, states,
+                                            denominators=denominators)
     partners_rows = []
     for row in observables:
         for species in row.pop('species'):
             species['source_kind'] = 'control_counts'
             partners_rows.append(dict(tune=row['tune'], class_id=row['class_id'],
                                       trigger_pdg=row['trigger_pdg'], **species))
-    corrections = {(row['tune'], row['class_id'], row['sector']): row['C'] for row in comparisons}
+    corrections = {}
+    for row in comparisons:
+        key = tune, cls, sector = row['tune'], row['class_id'], row['sector']
+        if key not in corrections:
+            bt, mt = (4122, 421) if sector == 'charm' else (5122, 521)
+            support = ratio_support(total_support[tune, cls, bt], total_support[tune, cls, mt])
+            corrections[key] = dict(tune=tune, class_id=cls, sector=sector, C=row['C'], **support)
     return {
         'observables': observables,
         'partners': partners_rows,
-        'corrections': [dict(tune=t, class_id=c, sector=s, C=estimate)
-              for (t, c, s), estimate in corrections.items()],
+        'corrections': list(corrections.values()),
         'comparisons': comparisons,
         'charge_weighted_sum': weighted,
     }

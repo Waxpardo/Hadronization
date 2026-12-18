@@ -166,8 +166,14 @@ def prepend(current, values):
 
 
 def resolve(values=None, base_environment=None, require_root=False,
-            require_pythia=False, verify=True, allow_static_pythia=False):
+            require_pythia=False, verify=True, allow_static_pythia=False, root_only=False):
     values = dict(site_values() if values is None else values)
+    # Analysis-only machines may have an unrelated PYTHIA on PATH. Use
+    # PYTHIA only when configured or explicitly required by a producer.
+    configured = any(values.get(k) for k in ("PYTHIA8_CONFIG", "PYTHIA8_PREFIX"))
+    root_only = root_only or not (configured or require_pythia)
+    if root_only and require_pythia:
+        raise ValueError("ROOT-only runtime cannot generate events")
     base = dict(os.environ if base_environment is None else base_environment)
     environment = {}
     diagnostics = []
@@ -204,7 +210,9 @@ def resolve(values=None, base_environment=None, require_root=False,
         diagnostics.append("ROOT=unavailable")
 
     pythia_prefix = Path(values["PYTHIA8_PREFIX"]).resolve() if values.get("PYTHIA8_PREFIX") else None
-    pythia_config = existing_executable(
+    if root_only:
+        pythia_prefix = None
+    pythia_config = None if root_only else existing_executable(
         values.get("PYTHIA8_CONFIG"),
         str(pythia_prefix / "bin/pythia8-config") if pythia_prefix else shutil.which("pythia8-config"))
     pythia_cxxflags = []
@@ -276,7 +284,7 @@ def resolve(values=None, base_environment=None, require_root=False,
     elif require_pythia:
         raise ValueError("generation runtime requires PYTHIA8_CONFIG or PYTHIA8_PREFIX")
     else:
-        diagnostics.append("PYTHIA=unavailable")
+        diagnostics.append("PYTHIA=not requested" if root_only else "PYTHIA=unavailable")
 
     cxx = existing_executable(values.get("CXX"), shutil.which("c++") or shutil.which("g++"))
     python = existing_executable(values.get("PYTHON"), sys.executable)
@@ -289,7 +297,7 @@ def resolve(values=None, base_environment=None, require_root=False,
     path_prefixes = []
     library_prefixes = []
     include_prefixes = []
-    pythia_gcc = Path(values["PYTHIA8_GCC_PREFIX"]).resolve() if values.get("PYTHIA8_GCC_PREFIX") else None
+    pythia_gcc = Path(values["PYTHIA8_GCC_PREFIX"]).resolve() if not root_only and values.get("PYTHIA8_GCC_PREFIX") else None
     root_gcc = Path(values["ROOT_GCC_PREFIX"]).resolve() if values.get("ROOT_GCC_PREFIX") else None
     if root_prefix:
         path_prefixes.append(str(root_prefix / "bin"))

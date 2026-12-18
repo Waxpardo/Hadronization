@@ -36,9 +36,9 @@ def check_figures(old, new, *, require_balance=False):
         if info['state'] != 'COMPLETE' or len(result) != len(rows):
             raise ValueError('incomplete historical page domain')
         if 'balance' in info:
-            if info['balance']['pages'] != list(PAGES):
+            if path == new and info['balance']['pages'] != list(PAGES):
                 raise ValueError('unexpected balance page domain')
-            for name in PAGES:
+            for name in info['balance']['pages']:
                 key = 'pdfs/'+name, 'pngs/'+Path(name).stem+'.png'
                 if key not in result or not all((path/item).is_file() for item in key):
                     raise ValueError('incomplete balance page domain')

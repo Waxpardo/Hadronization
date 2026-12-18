@@ -16,8 +16,13 @@ interface documents its separate Condor actions below.
 
 ## Tune comparisons and publication
 
+Use `run` for a new comparison, `results` for archived numbers and `plot` for figures. Commands below the table also support individual production stages and existing scripts.
+
 | Command | Guide |
 |---|---|
+| `./hadronization run` with optional `--figures DIR` and repeated `--page STEM` | [Raw or analyzed input, independent η windows and tune selection](studies.md) |
+| `./hadronization run --paper --output DIR` | [Full replay from the attested reduction or merge](paper.md) |
+| `./hadronization plot list`, `render`, `verify` | [Saved results and verified studies](#hadronization-plot-list) |
 | `./hadronization study run`, `verify`, `inspect`, `contrasts`, `plot` | [Study configuration and examples](studies.md) |
 | `./hadronization intake` | [Raw projection and activity fields](intake.md) |
 | `./hadronization balance-scan`, `balance`, `compare` | [Signed counts, class boundaries and contrasts](acceptance.md) |
@@ -99,11 +104,7 @@ tools for synthetic tests.
 
 ### `./hadronization doctor`
 
-Report Git, Python and resolved runtime. This is not a complete stage check.
-
-**Side effects:** Read-only.
-
-No command-specific options.
+Report Git, Python and the resolved runtime. Add `--task study`, `inspect`, `figures`, `render` or `paper` to require the corresponding [runtime dependencies](installation.md). These probes do not read scientific inputs.
 
 Inspect its syntax before use:
 
@@ -224,17 +225,19 @@ record available alongside the sample until collection finishes.
 
 ### `./hadronization results`
 
-All three subcommands default to `--results published`. Published
+The subcommands default to `--results published`. Published
 `list` reads the saved point and drawing indexes. Published `verify`
 checks exact membership and bytes against the built-in manifest pin.
 These two operations use Python's standard library. `export` reads the
 saved numerical ROOT with PyROOT and preserves keys, values, statuses
-and covariance factors.
+and covariance factors. Signed-count exports retain their ordered delete-one estimates. For the paper these roles are `balancing.closure`, `balancing.coverage`, `balancing.fractions`, `balancing.channels` and `balancing.trigger_ratios`. Select one of these roles or its quantities alone to avoid the ROOT read. `inspect` lists keys, branches or a small sample of rows using PyROOT.
 
 | Option | Applies to | Meaning |
 | --- | --- | --- |
 | `--results SOURCE` | All | Published release, saved independent sample directory or portable package directory. |
 | `--result-manifest-sha256 SHA256` | All | Independent digest of a copied package's `manifest.json`, or of a saved sample's `receipts/reduce.json`. Omitting the sample pin trusts its local receipt. |
+| `--file PATH`, `--root-file PATH` | Inspect | Package member (default numerical ROOT) or standalone ROOT file. |
+| `--tree NAME`, `--rows N` | Inspect | Inspect a tree and optionally print rows. |
 | `--role ROLE` | Export | Repeatable numerical role filter. |
 | `--tune TUNE` | Export | Repeatable tune filter, matched in uppercase. |
 | `--quantity QUANTITY` | Export | Repeatable observable filter. |
@@ -961,6 +964,10 @@ See [summed baryon-to-meson comparison](workflow.md#compare-summed-baryon-and-me
 
 ### `./hadronization plot list`
 
+The same source flags apply to `plot render` and `plot verify`. The default is the paper. For a study or copied package add `--results DIR --sha256 PIN`. To render, add `--output NEW_DIR`. Select one or more `--page STEM` entries from the list. For saved results, `--role ROLE` selects groups. Use either page or role selection. The legacy `--figure` spelling in the low-level renderer denotes a role.
+
+For a study, `--tune NAME`, `--profile ID` and `--reference NAME` control the catalogue and rendering. Repeat tune and profile selectors as needed. Profile selection excludes separate projections. A directory produces verified pairs. A study PDF collects the same selected pages for reading. Verify a directory with `plot verify DIR --figure-sha FIGURE_PIN` and the original source flags.
+
 List published figure roles from the saved drawing index using Python's
 standard library. Pass `--results` and
 `--result-manifest-sha256` to inspect an independent sample or package.
@@ -974,7 +981,7 @@ Comparison roles require their saved numerical or family inputs.
 Render verified numerical ROOT and publish matching PDFs and PNGs at 300 dpi.
 Use `--results published`, a saved sample, a pinned portable package, or the
 explicit numerical ROOT and both numerical pins. Select repeatable `--role`
-values from `plot list`. Independent packages can render supported roles
+values or select exact `--page` names with `--results`. For old scripts the role `balancing.full_flavour` expands to the signed-count pages. Independent packages can render supported roles
 for the first time into a fresh `--output` directory.
 When reading a portable package, put new output and all work directories
 outside the package. Plot commands resolve explicit relative paths from

@@ -15,19 +15,23 @@ import time
 ROOT = Path(__file__).resolve().parent
 
 
-def doctor():
+def doctor(task=None):
     try:
         study = json.loads((ROOT / "config/study.json").read_text(encoding="utf-8"))
         campaign = json.loads((ROOT / "data/campaign.json").read_text(encoding="utf-8"))
         sys.path.insert(0, str(ROOT / "pipeline/generate"))
         import runtime as runtime_contract
-        runtime = runtime_contract.resolve()
+        if task:
+            # Replotting and analysis of existing samples do not require PYTHIA.
+            runtime = dict(diagnostics=["ROOT=" + (shutil.which("root-config") or "unavailable")],
+                           site_configured=(ROOT / "config/site.conf").is_file())
+        else:
+            runtime = runtime_contract.resolve()
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print("REQUIRED configuration: FAIL ({})".format(error))
         return 1
-    head = subprocess.check_output(
-        ["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
-        text=True).strip()
+    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
     python_ok = sys.version_info >= (3, 9)
     # A linked worktree has a .git file, while a primary checkout has a
     # directory.  Both are valid repository roots for the public commands.
@@ -40,7 +44,29 @@ def doctor():
         print("RUNTIME {}".format(diagnostic))
     print("RUNTIME site: {}".format(
         ROOT / "config/site.conf" if runtime["site_configured"] else "portable defaults"))
+    if task:
+        modules, tools = requirements(task)
+        missing = [tool for tool in tools if not shutil.which(tool)]
+        for name in modules:
+            probe = subprocess.run([sys.executable, "-B", "-c", "import " + name], capture_output=True)
+            if probe.returncode:
+                missing.append(name)
+        print(task, "missing " + ", ".join(missing) if missing else "dependencies available")
+        if missing:
+            return 1
     return 0 if python_ok and repository_ok else 1
+
+
+def requirements(task):
+    modules, tools = [], []
+    if task in ("study", "render", "paper"):
+        tools.extend(("root-config", "c++"))
+    if task in ("inspect", "render", "paper"):
+        modules.append("ROOT")
+    if task in ("figures", "render", "paper"):
+        modules.append("matplotlib")
+        tools.extend(("gs", "pdfinfo", "pdffonts"))
+    return modules, tools
 
 
 def is_within(path, parent):
@@ -146,53 +172,17 @@ def generate(submit, purpose):
     return subprocess.run(command, cwd=str(ROOT)).returncode
 
 
-def analyze(arguments):
-    command = [sys.executable, str(ROOT / "pipeline/analyze/run.py")] + arguments
-    return subprocess.run(command, cwd=str(ROOT)).returncode
-
-
-def query(arguments):
-    command = [sys.executable, str(ROOT / "pipeline/query/run.py")] + arguments
-    return subprocess.run(command, cwd=str(ROOT)).returncode
-
-
-def collection(arguments):
-    command = [sys.executable, str(ROOT / "pipeline/query/collection.py")] + arguments
-    return subprocess.run(command, cwd=str(ROOT)).returncode
-
-
-def fine(arguments):
-    command = [sys.executable, "-m", "pipeline.query.fine"] + arguments
-    return subprocess.run(command, cwd=str(ROOT)).returncode
-
-
-def merge(arguments):
-    command = [sys.executable, str(ROOT / "pipeline/query/merge.py")] + arguments
-    return subprocess.run(command, cwd=str(ROOT)).returncode
-
-
-def condor(arguments):
-    command = [sys.executable, str(ROOT / "pipeline/query/condor.py")] + arguments
-    return subprocess.run(command, cwd=str(ROOT)).returncode
-
-
-def reduce(arguments):
-    command = [sys.executable, "-m", "pipeline.reduce.public_v4"] + arguments
-    return subprocess.run(command, cwd=str(ROOT)).returncode
-
-
-def plot(arguments):
-    if arguments and arguments[0] == "verify-historical":
-        from pipeline.plot.historical import main as historical_main
-        return historical_main(arguments[1:])
-    command = [sys.executable, str(ROOT / "pipeline/plot/run.py")] + arguments
-    return subprocess.run(command).returncode
-
-
-def package(arguments):
-    command = [sys.executable, "-m", "pipeline.release"] + arguments
-    return subprocess.run(command, cwd=str(ROOT)).returncode
-
+# Native stages retain process isolation and their existing entry points.
+STAGES = {
+    "analyze": ("analyze/run.py", "prepare and verify analysis shards"),
+    "query": ("query/run.py", "build and verify ROOT query shards"),
+    "collection": ("query/collection.py", "create or verify a collection locator"),
+    "fine": ("query.fine", "verify and export signed-species content"),
+    "merge": ("query/merge.py", "build or verify the merged collection"),
+    "condor": ("query/condor.py", "operate an admitted query DAG"),
+    "reduce": ("reduce.public_v4", "build or verify numerical ROOT results"),
+    "package": ("release", "build or verify portable results"),
+}
 
 SCIENCE = {
     "study": ("epjc.study", "run, inspect or verify a tune study"),
@@ -209,107 +199,75 @@ SCIENCE = {
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        prog="hadronization",
-        description="Generate, analyze, reduce and render heavy-flavour ROOT data.")
-    sub = parser.add_subparsers(dest="command", required=True)
-    for command, (_, description) in SCIENCE.items():
+        prog="hadronization", description="Compare heavy-flavour hadronisation tunes",
+        epilog="Start with results list or plot list. Use run --help for new samples.")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    for command, description in [
+            ("run", "analyse a sample or use --paper for the reference replay"),
+            ("plot", "list, render and verify specific figures"),
+            ("results", "list, inspect, export and verify saved results"),
+            ("data", "inspect and verify retained data"),
+            ("sample", "define and run independent samples")]:
         sub.add_parser(command, help=description, add_help=False)
-    sub.add_parser("data", help="inspect and verify retained current data", add_help=False)
-    sub.add_parser("sample", help="define and run independent samples", add_help=False)
-    sub.add_parser("results", help="inspect and export saved results", add_help=False)
-    sub.add_parser("doctor", help="report required and optional capabilities")
-    generate_parser = sub.add_parser("generate", help="build/describe nominal generation work")
-    generate_parser.add_argument("--submit", action="store_true",
-                                 help="contact the configured scheduler explicitly")
-    generate_parser.add_argument(
-        "--purpose", choices=("inventory", "continuation", "recovery", "new"),
-        default=None, help="declare inventory or continuation semantics")
-    analyze_parser = sub.add_parser(
-        "analyze", help="plan, build, verify, and explain lossless analysis shards",
-        add_help=False)
-    analyze_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    query_parser = sub.add_parser("query", help="build and verify ROOT query shards", add_help=False)
-    query_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    collection_parser = sub.add_parser("collection", help="create and verify one ROOT collection locator", add_help=False)
-    collection_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    fine_parser = sub.add_parser("fine", help="verify and export all-heavy signed-species content", add_help=False)
-    fine_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    reduce_parser = sub.add_parser(
-        "reduce", help="build, verify and explain numerical ROOT results",
-        add_help=False)
-    reduce_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    plot_parser = sub.add_parser(
-        "plot", help="render and verify figures from numerical ROOT results",
-        add_help=False)
-    plot_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    package_parser = sub.add_parser("package", help="assemble and verify the exact portable numerical/figure set", add_help=False)
-    package_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    merge_parser = sub.add_parser("merge", help="build or verify block-resolved physical THnSparse collection", add_help=False)
-    merge_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    condor_parser = sub.add_parser("condor", help="prepare and operate an admitted native query DAG bundle", add_help=False)
-    condor_parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    sub.add_parser("verify", help="run the focused active-contract suite")
-    clean_parser = sub.add_parser("clean", help="remove reproducible checkout residue")
-    clean_mode = clean_parser.add_mutually_exclusive_group()
-    clean_mode.add_argument("--dry-run", action="store_true")
-    clean_mode.add_argument("--apply", action="store_true")
+    health = sub.add_parser("doctor", help="check runtime capabilities")
+    health.add_argument("--task", choices=("study", "inspect", "figures", "render", "paper"),
+                        help="fail when dependencies for this task are absent")
+    for command, (_, description) in {**SCIENCE, **STAGES}.items():
+        sub.add_parser(command, help=description, add_help=False)
+    producer = sub.add_parser("generate", help="describe nominal generation work")
+    producer.add_argument("--submit", action="store_true", help="contact the configured scheduler")
+    producer.add_argument("--purpose", choices=("inventory", "continuation", "recovery", "new"))
+    sub.add_parser("verify", help="run the regression suite")
+    mode = sub.add_parser("clean", help="remove reproducible residue").add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--apply", action="store_true")
     return parser
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] == "data":
-        from pipeline.locations import main as data_main
-        return data_main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] in ("sample", "results"):
-        if sys.argv[1] == "sample":
-            from pipeline import dataset as interface
+    from importlib import import_module
+    command, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else (None, [])
+    if command == "run":
+        if args[:1] == ["--paper"]:
+            command, args = "paper", ["reproduce", *args[1:]]
         else:
-            from pipeline import results as interface
+            command, args = "study", ["run", *args]
+    if command == "data":
+        from pipeline.locations import main as data_main
+        return data_main(args)
+    if command in ("sample", "results"):
+        interface = import_module("pipeline." + ("dataset" if command == "sample" else "results"))
         parser = argparse.ArgumentParser(prog="hadronization")
         interface.add_parser(parser.add_subparsers(dest="command", required=True))
         return interface.command(parser.parse_args())
-    if len(sys.argv) > 1 and sys.argv[1] == "analyze":
-        return analyze(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "query":
-        return query(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "collection":
-        return collection(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "fine":
-        return fine(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "merge":
-        return merge(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "condor":
-        return condor(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] in SCIENCE:
-        from importlib import import_module
-        module, _ = SCIENCE[sys.argv[1]]
-        return import_module("pipeline." + module).main(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "reduce":
-        return reduce(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "plot":
-        return plot(sys.argv[2:])
-    if len(sys.argv) > 1 and sys.argv[1] == "package":
-        return package(sys.argv[2:])
-    args = build_parser().parse_args()
-    if args.command == "doctor":
-        return doctor()
-    if args.command == "generate":
-        purpose = args.purpose or ("continuation" if args.submit else "inventory")
-        return generate(args.submit, purpose)
-    if args.command == "analyze":
-        return analyze(args.arguments)
-    if args.command == "fine":
-        return fine(args.arguments)
-    if args.command == "reduce":
-        return reduce(args.arguments)
-    if args.command == "plot":
-        return plot(args.arguments)
-    if args.command == "verify":
+    if command == "plot":
+        if args[:1] == ["verify-historical"]:
+            from pipeline.plot.historical import main as historical
+            return historical(args[1:])
+        if args and args[0] in ("render-cold", "verify-render-cold", "verify-review-packet"):
+            return subprocess.run([sys.executable, str(ROOT/"pipeline/plot/run.py"), *args]).returncode
+        from pipeline.plot.cli import main as figures
+        return figures(args)
+    if command in SCIENCE:
+        return import_module("pipeline." + SCIENCE[command][0]).main(args)
+    if command in STAGES:
+        target = STAGES[command][0]
+        invocation = [str(ROOT/"pipeline"/target)] if target.endswith(".py") else ["-m", "pipeline."+target]
+        return subprocess.run([sys.executable, *invocation, *args], cwd=str(ROOT)).returncode
+    options = build_parser().parse_args()
+    if command == "doctor":
+        return doctor(options.task)
+    if command == "generate":
+        return generate(options.submit, options.purpose or ("continuation" if options.submit else "inventory"))
+    if command == "verify":
         return verify()
-    if args.command == "clean":
-        return clean(args.apply)
+    if command == "clean":
+        return clean(options.apply)
     return 2
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, ImportError, KeyError) as error:
+        sys.exit("ERROR: " + str(error))

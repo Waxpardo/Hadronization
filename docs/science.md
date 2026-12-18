@@ -1,6 +1,6 @@
 # Scientific definitions
 
-[Documentation index](../README.md#documentation)
+[Project overview](../README.md) · [Study runs](studies.md) · [Paper figures](paper.md)
 
 ## Sample and interpretation
 
@@ -26,7 +26,7 @@ Each source has a tune, logical job ID, attempt ID and original block. Block mem
 
 The selected-state registry in [study.json](../config/study.json) contains signed PDG identities, heavy valence, electric charge and structural eligibility. The generated [C++ contract](../pipeline/generate/study_contract.hpp) binds those exact bytes. Version 2.2 products use [analysis.json](../config/analysis.json); the current complete fine-species construction uses [analysis-all-origin.json](../config/analysis-all-origin.json) and its independently pinned [heavy catalog](../config/heavy-catalog.json).
 
-The default displayed triggers are D0 (421), Lambda_c+ (4122), B+ (521) and Lambda_b0 (5122). D+ (411) can replace D0 through `--charm-trigger 411`. The matching presentation configuration is `config/plot-dplus.json`.
+The four study and paper triggers are D0 (421), Lambda_c+ (4122), B+ (521) and Lambda_b0 (5122). In the original ROOT reduction, D+ (411) can replace D0 through `--charm-trigger 411`. The matching presentation configuration is `config/plot-dplus.json`.
 
 A paper trigger is a final hadron of one of the registered signed trigger identities, with finite nonnegative pT and |eta| <= 4. The default selection includes all production origins. The query retains selected-hard ancestry and the direct-state predicate for a separate control selection. Both modes retain trigger denominators even when no associate qualifies.
 
@@ -46,9 +46,11 @@ For example, B+ (521) contains an antibeauty quark. Positive-PDG Lambda_b0 (5122
 
 ## Pair selection
 
-The default `inclusive` profile imposes no fixed final-hadron pT floor. Particle pT must be finite and nonnegative. Both particles must have |eta| <= 4. There is no event-wise comparison between trigger and associate pT.
+The original ROOT reduction uses `inclusive` to describe pT. It imposes no fixed final-hadron pT floor. Particle pT must be finite and nonnegative. Both particles must have |eta| <= 4. There is no event-wise comparison between trigger and associate pT.
 
-An optional rectangular profile specifies two finite, nonnegative minima. The trigger minimum must be greater than or equal to the associate minimum. Each cut uses `pT >= minimum`. Each minimum must coincide with a regular query-bin lower edge. High-pT overflow remains included.
+[Study runs](studies.md) set trigger, associate and charged-activity η windows independently. Profile 0 uses the requested heavy windows, profile 1 removes the associate cut and profile 2 removes both heavy cuts. All retain the chosen activity definition. Projection tables always use the requested windows.
+
+An optional rectangular profile in the ROOT reduction specifies two finite, nonnegative minima. The trigger minimum must be greater than or equal to the associate minimum. Each cut uses `pT >= minimum`. Each minimum must coincide with a regular query-bin lower edge. High-pT overflow remains included.
 
 The model accepts equal minima. A pair with associate pT above trigger pT can pass. The model refuses a non-null `relative_pt` field. It also refuses strict thresholds and off-edge minima for this sparse projection route.
 
@@ -70,7 +72,7 @@ A separate supported recipe groups 82 signed saved states into 42 signed family 
 
 Grouped membership follows configured PYTHIA 8.317 decay endpoints. Unit endpoint probability in that configuration is not a measured physical branching fraction. States outside a recipe remain in the fine collection. Version 2.2 remains compatible with its matching versioned products and input contract.
 
-The activity axis stores integers from 0 through 4095. Each integer occupies one regular bin. Values outside the supported domain fail the scientific contract rather than silently extending the axis.
+The original ROOT activity axis and [study projections](projections.md) admit counts from 0 through 4095. The standalone study balance uses nonnegative integer counts without this bin limit.
 
 ## Multiplicity classes
 
@@ -88,9 +90,16 @@ Every aggregate activity bin must be nonnegative and the total must be positive.
 
 ### Identified balancing species
 
-The numerical request contains 84 signed charm states and 118 signed beauty states. The trigger's heavy-flavour sign selects the opposite-sign identity and its same-sign conjugate. Each charge and excitation remains separate.
+The original ROOT request contains 84 signed charm states and 118 signed beauty states. The trigger's heavy-flavour sign selects the opposite-sign identity and its same-sign conjugate. Each charge and excitation remains separate.
 
-Each hadron contributes one count, including multiply-heavy states. These species yields are not weighted heavy-quark-charge closure sums. The sector rule assigns states with net beauty to beauty, including Bc. Charm observables exclude states with beauty constituents.
+Each eligible hadron counts once per applicable sector, including multiply-heavy states. The partner domain depends on the observable. Counts below refer to opposite-sign identities per trigger, with the conjugates supplying the same-sign counts.
+
+| Observable | Charm | Beauty | Mixed charm–beauty states |
+|---|---:|---:|---|
+| Original ROOT sums, study angular sums and summed baryon/meson projections | 42 | 59 | Beauty only |
+| [Full balance A–D](paper.md#reading-the-results) and study balance | 61 | 59 | Both applicable sectors |
+
+The 19 additional charm partners include mixed mesons and baryons. Integrating the angular sum recovers the original charm yield for matching cuts. Use the full set of 61 to compute charm closure and normalized shares. The study captions identify these domains as **Angular sums** and **Full balance**.
 
 The paired overview selects seven charm and eight beauty ground-state identities per trigger. These comprise ground-state mesons, Lambda and Sigma states. Separate single-trigger figures select 28 charm and 43 beauty ground, star and prime identities. The display omits higher orbital and mass-labelled states, but the numerical ROOT retains them.
 
@@ -138,17 +147,17 @@ Additional figures compare meson and Lambda triggers in separate columns for eac
 
 Each ratio cancels its common trigger denominator algebraically. The estimator still requires that denominator to exist. Joint deletion factors preserve the numerator-reference covariance and the covariance between ratios.
 
-A tune comparison divides the complete observable by the corresponding reference-tune observable. MONASH is the default reference. Shared references create covariance between ratios.
+The original ROOT tune comparison divides by the reference-tune observable, usually MONASH. Shared references create covariance between ratios. The study balance CSV reports tune minus reference. Projection contrasts include differences and ratios.
 
 The multiplicity distribution divides each weighted activity-bin count by the total event weight. Signed heavy-hadron spectra divide each weighted species-bin count by the selected same-species total. These two histogram families report probabilities per bin. They do not divide by bin width.
 
-Signed spectra select final registered direct-hadronization states with |eta| <= 4 and no fixed pT floor. They include all origins. The pT denominator includes overflow. Eta and phi use inclusive physical endpoints in the last regular bin.
+Published signed spectra select final registered direct-hadronization states with |eta| <= 4 and no fixed pT floor. They include all origins. The pT denominator includes overflow. Eta and phi use inclusive physical endpoints in the last regular bin.
 
 Natural-heavy accounting has no kinematic acceptance cut. It counts final stored heavy hadrons and their charm and beauty constituents. Hidden heavy flavour contributes both constituents. Raw counts have no sampling error attached. Per-successful-event yields use the statistical estimator below.
 
 ## Jackknife and covariance
 
-The authoritative estimator uses ten original source blocks per tune. It first pools additive counts and weights across the complete selected sample. It evaluates each nonlinear observable from these pooled primitives. The reported center is not the mean of block estimates or a bias-corrected jackknife center.
+The published estimator uses ten original source blocks per tune. It first pools additive counts and weights across the complete selected sample. It evaluates each nonlinear observable from these pooled primitives. The reported center is not the mean of block estimates or a bias-corrected jackknife center.
 
 For tune f and omitted block k, let theta_(f,-k) denote the recomputed estimator. Other tunes remain at their complete-sample values. Each deletion recomputes affected class boundaries, trigger denominators, signed differences and ratios.
 
@@ -164,13 +173,20 @@ The archive stores joint deletion factors with point keys and validity masks. Ea
 
 A denominator must pass numerical existence checks. Denominators that survive algebraic cancellation also undergo statistical-resolution and deletion-sign checks. The statistical screen uses a two-sided t quantile of 2.2621571628540993 for nine degrees of freedom. Algebraically cancelled denominators still require numerical existence.
 
-A finite negative center can be valid. A missing uncertainty is not zero. Exact zero dispersion is valid only after all prerequisites pass. The archive distinguishes materialization, center validity, uncertainty validity and covariance validity. See [status semantics](data-model.md#status-semantics).
+A finite negative center can be valid. Read [center and uncertainty status](data-model.md#status-semantics) separately. Study balance and projection errors require ten equal, nonempty blocks **within each tune**. Equal event totals across tunes alone do not ensure this. With ordinal assignment, choose a positive multiple of ten. Use the stored deletions when percentile boundaries move, since the raw block counts follow the pooled boundaries.
+
+For each balance channel, check the OS and SS counts in all ten blocks.
+
+- `ZERO_SUPPORT` means no pairs of either sign. A defined zero center and ten zero deletions provide no estimate of rare-channel precision. Otherwise eligible errors become `WITHHELD_ZERO_SUPPORT` with blank SE (`no_pairs` in current paper tables). The descriptive spread remains in `jackknife_standard_error`.
+- `POPULATED` includes OS and SS counts that cancel. Identical supported deletions can give `AVAILABLE_ZERO_DISPERSION`. This describes the sample spread. The one-sided deficit test needs a positive SE and returns `WITHHELD` for zero spread.
+
+Older tables can label both cases valid with SE zero. In the original 4,320 corrected ratios, 17 of the 18 zero-spread results had no numerator pairs. The other had observed support.
 
 This block jackknife estimates finite-sample variability under the original block design. It does not measure model uncertainty. There is no production switch to ordinary subsampling in the public CLI.
 
 ## Comparison between trigger species
 
-The supplementary trigger comparison divides the baryon-trigger balancing yield by the meson-trigger yield, within each tune:
+The original ROOT trigger comparison divides the baryon-trigger balancing yield by the meson-trigger yield within each tune.
 
 $$R_a=\frac{(N_{\mathrm{OS}}-N_{\mathrm{SS}})_{B,a}/T_B}{(N_{\mathrm{OS}}-N_{\mathrm{SS}})_{M,a'}/T_M}.$$
 
@@ -182,22 +198,36 @@ The center uses pooled counts. Each uncertainty deletes the same original block 
 
 The shipped recipe selects inclusive pair pT and the integrated multiplicity class. The command currently requires ten original blocks with unit event weights. Its ROOT companion binds the parent numerical archive, signed recipe and native statistics source. The figure renderer verifies these bindings before drawing the stored values.
 
+### Full-flavour trigger ratios
+
+For a fixed tune, activity class and acceptance, let $S_t=\sum_a B_{t,a}$ over the full partner domain, $\epsilon_t=1-S_t$ and $b_{t,a}=B_{t,a}/S_t$. The displayed coverage sums $b_{t,a}$ over just the seven charm or eight beauty channels. The full sum is a signed hadron yield. Finite acceptance and counting multiply-heavy partners once can both affect the deficit.
+
+In D the raw comparison is $K_a^{\mathrm{raw}}=R_a$. With $C=S_B/S_M$, the corrected comparison is
+
+$$K_a=\frac{b_{B,a}}{b_{M,a'}}=\frac{K_a^{\mathrm{raw}}}{C}.$$
+
+**The null $K_a=1$ assumes equal signed shares for the matched channel** under those selections. This predicts $K_a^{\mathrm{raw}}=C$, which may differ from one. Normalizing each set of shares to sum to one leaves each individual share free to differ. Neither the normalization nor heavy-flavour conservation implies this null.
+
+For a defined ratio, both forms use the same uncertainty requirements. The meson channel, both full signed sums and trigger exposures must pass their denominator checks. In particular, dividing by $C$ screens the baryon-trigger sum. A sign change after deletion can leave the pooled ratio defined while withholding its SE. Check `numerator_support_status` and `denominator_support_status` in study records. The current paper CSV calls these `numerator_support` and `denominator_support`, with `K_dispersion` recording the corrected uncertainty status.
+
 ## Summed baryon-to-meson balancing yields
 
-The all-trigger comparison sums every eligible retained open-heavy fine associate once into baryon and meson sets. For trigger $t$,
+The original ROOT comparison and study summed projections use the 42/59 partner domain. Each retained open-heavy associate contributes once to its baryon or meson set. For trigger $t$,
 
 $$Y_{B,t}=\frac{\sum_{a\in B}[N(t,a)-N(t,\bar a)]}{T_t},\qquad
 Y_{M,t}=\frac{\sum_{a\in M}[N(t,a)-N(t,\bar a)]}{T_t},$$
 
 and the displayed observable is $R_t=Y_{B,t}/Y_{M,t}$. The sums contain 42 opposite-heavy-sign charm states, comprising 18 mesons and 24 baryons, or 59 beauty states, comprising 24 mesons and 35 baryons. Charm excludes states that contain beauty. Mixed-heavy states remain eligible in the beauty sector. Heavy-flavour sign defines OS and SS. An independently pinned PYTHIA particle-data registry supplies the meson and baryon classes, and the reducer cross-checks those classes against the PDG encoding.
 
-The implementation first sums additive OS, SS and trigger counts within each original source block. It then evaluates every pooled center and deletion with the native ten-block estimator. The shared trigger denominator cancels algebraically in $R_t$, while it remains explicit in $Y_{B,t}$, $Y_{M,t}$ and the provenance. Deletions are joint across all four observables and four triggers within a tune. Independent tunes have separate covariance blocks.
+The original ROOT reduction first sums additive OS, SS and trigger counts within each source block. It then evaluates every pooled center and deletion with the native ten-block estimator. The shared trigger denominator cancels algebraically in $R_t$, while it remains explicit in $Y_{B,t}$, $Y_{M,t}$ and the provenance. Deletions are joint across all four observables and four triggers within a tune. Independent tunes have separate covariance blocks.
 
 These values describe finite-acceptance OS-minus-SS yields of production-stage stable heavy hadrons. They are not unique-partner probabilities, global baryon-number closure tests or post-decay fragmentation fractions.
 
 ## Definition authority
 
 [physics.hpp](../pipeline/generate/physics.hpp) implements raw particle and ancestry rules. [model.py](../pipeline/query/model.py) validates downstream selections and the signed registry. [native_engine.cpp](../pipeline/reduce/native_engine.cpp) and [statistics.hpp](../pipeline/reduce/statistics.hpp) evaluate observables and covariance.
+
+For the full balance, [analysis.py](../pipeline/epjc/analysis.py) constructs signed sums and ratios, while [estimator.py](../pipeline/epjc/estimator.py) evaluates joint deletions and uncertainty checks.
 
 The numerical archive records the resolved model, source identities, class boundaries and estimator policy. The renderer consumes that archive. Presentation configuration controls layout, display selection and labelled scale factors. It does not change the estimator or its stored statistical uncertainty.
 

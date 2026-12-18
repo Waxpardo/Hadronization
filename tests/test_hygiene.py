@@ -1,10 +1,6 @@
 from pathlib import Path
-import importlib.util
-import json
 import re
-import shutil
 import subprocess
-import tempfile
 import unittest
 
 from helpers import ROOT
@@ -48,7 +44,7 @@ class LeanTreeContract(unittest.TestCase):
             ROOT / "pipeline/generate/producer.cpp",
             ROOT / "pipeline/generate/physics.hpp",
             ROOT / "pipeline/plot/render.cpp",
-            ROOT / "pipeline/plot/run.py",
+            *sorted((ROOT / "pipeline/plot").glob("*.py")),
             ROOT / "config/study.json",
             ROOT / "config/plot.json",
         ]
@@ -103,40 +99,24 @@ class LeanTreeContract(unittest.TestCase):
                          expected_config)
         self.assertEqual({path for path in paths if path.startswith("provenance/")},
                          {"provenance/current.json"})
-        self.assertEqual(
-            {path for path in paths if path.startswith("pipeline/analyze/")},
-            {"pipeline/analyze/analyze.cpp", "pipeline/analyze/run.py",
-             "pipeline/analyze/intake.cpp", "pipeline/analyze/intake.py"})
-        self.assertEqual(
-            {path for path in paths if path.startswith("pipeline/query/")},
-            {"pipeline/query/collection.py",
-             "pipeline/query/fine.py",
-             "pipeline/query/condor.py", "pipeline/query/merge.py",
-             "pipeline/query/merge_sparse.hpp",
-             "pipeline/query/model.py", "pipeline/query/query.cpp",
-             "pipeline/query/row_schema.hpp", "pipeline/query/run.py",
-             "pipeline/query/selection.hpp", "pipeline/query/sparse.hpp",
-             "pipeline/query/support.py", "pipeline/query/site_probe.py",
-             "pipeline/query/publication.py"})
-        self.assertEqual(
-            {path for path in paths if path.startswith("pipeline/reduce/")},
-            {"pipeline/reduce/accounting.py",
-             "pipeline/reduce/archive.py", "pipeline/reduce/archive_v4.py",
-             "pipeline/reduce/native.py", "pipeline/reduce/support_scan.cpp",
-             "pipeline/reduce/native_engine.cpp", "pipeline/reduce/native_runner.py",
-             "pipeline/reduce/native_v4.py", "pipeline/reduce/native_v4_result.py",
-             "pipeline/reduce/family.py", "pipeline/reduce/family_products.py",
-             "pipeline/reduce/family_product_stream.hpp",
-             "pipeline/reduce/projection.py", "pipeline/reduce/public_v4.py",
-             "pipeline/reduce/statistics.hpp", "pipeline/reduce/typed_nodes.py",
-             "pipeline/reduce/trigger_comparison.py",
-             "pipeline/reduce/baryon_meson_comparison.py"})
-        self.assertEqual(
-            {path for path in paths if path.startswith("pipeline/plot/")},
-            {"pipeline/plot/render.cpp", "pipeline/plot/run.py",
-             "pipeline/plot/historical.py", "pipeline/plot/historical_worker.py",
-             "pipeline/plot/historical-conservation.cpp",
-             "pipeline/plot/historical-source-index.json"})
+        # Keep the public entry points and non-Python build inputs explicit.
+        # Splitting implementation modules must not require editing this inventory.
+        stages = {
+            "analyze": {"run.py", "analyze.cpp", "intake.cpp", "intake.py"},
+            "query": {"run.py", "query.cpp", "merge_sparse.hpp", "row_schema.hpp",
+                      "selection.hpp", "sparse.hpp"},
+            "reduce": {"projection.py", "archive.py", "native_engine.cpp", "support_scan.cpp",
+                       "family_product_stream.hpp", "statistics.hpp"},
+            "plot": {"run.py", "render.cpp", "historical.py", "historical_worker.py",
+                     "historical-conservation.cpp", "historical-source-index.json"},
+        }
+        for stage, required in stages.items():
+            prefix = f"pipeline/{stage}/"
+            files = {path[len(prefix):] for path in paths if path.startswith(prefix)}
+            self.assertFalse(required - files, (stage, required - files))
+            for name in files - required:
+                self.assertRegex(name, r"^[a-z][a-z0-9_]*\.py$", stage)
+                self.assertFalse((ROOT / prefix / name).is_symlink(), name)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ ROOT_CONFIG = shutil.which(os.environ.get("ROOT_CONFIG", "root-config"))
 COUNTER = Path(__file__).resolve().parents[1] / "pipeline/epjc/acceptance.cpp"
 
 
-def make_fixture(path, first, tune, block, assignment=0, weight=1, *, particles=None):
+def make_fixture(path, first, tune, block, assignment=0, weight=1, *, particles=None, custom=None):
     with ROOT.TFile.Open(str(path), "RECREATE"):
         def tree(name, schema, rows):
             result = ROOT.TTree(name, name)
@@ -48,6 +48,14 @@ def make_fixture(path, first, tune, block, assignment=0, weight=1, *, particles=
         heavy = [event, ("heavy_index", "i", "I"), ("pdg", "i", "I"),
                  ("status", "i", "I"), ("final", "B", "b"),
                  ("open", "B", "b"), ("eta", "d", "D")]
+        if custom is not None:
+            lo, hi, central, wide, extra = custom
+            ROOT.TParameter("double")("a15_custom_eta_low", lo).Write()
+            ROOT.TParameter("double")("a15_custom_eta_high", hi).Write()
+            tree("events", [*events, ("a15_eta1", "i", "I"), ("a15_custom", "i", "I")],
+                 [(first, weight, wide, central, extra), (first + 1, 1, 0, 0, 0)])
+            tree("heavy", heavy, [])
+            return
         if particles is not None:
             tree("events", [*events, ("a15_eta1", "i", "I")],
                  [(first, weight, 8, 2), (first + 1, 1, 0, 0)])
@@ -126,6 +134,28 @@ class AcceptanceTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(error, result.stderr)
 
+
+    def test_custom_charged_window_checks_disjoint_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shard = Path(directory) / "analyzed.root"
+            for index, (lo, hi, central, wide, extra, valid) in enumerate([
+                (2., 3., 10, 10, 5, False),
+                (-4., -2., 8, 10, 3, False),
+                (2., 4., 8, 10, 2, True),
+                (1., 3., 10, 10, 5, True),    # inclusive endpoint can be shared
+                (-3., -1., 10, 10, 5, True),
+                (2., 5., 10, 10, 20, True),   # can include particles outside |eta| <= 4
+            ]):
+                with self.subTest(lo=lo, hi=hi, extra=extra):
+                    output = Path(directory) / f"counts-{index}.tsv"
+                    make_fixture(shard, 10, 0, 1, custom=(lo, hi, central, wide, extra))
+                    cmd = [self.executable, output, "--windows", "-4", "4", "-4", "4",
+                           f"{lo}:{hi}", shard]
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(proc.returncode, 0 if valid else 2, proc.stderr)
+                    self.assertEqual(output.exists(), valid)
+                    if not valid:
+                        self.assertIn("inconsistent disjoint charged", proc.stderr)
 
     def test_heavy_validation_before_selection(self):
         def particle(index=1, pdg=-421, status=81, final=1, open_flag=1,

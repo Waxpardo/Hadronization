@@ -2,9 +2,13 @@
 import json
 import hashlib
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
-from pipeline.epjc.estimator import Series, combine, ratio, closure, result, _sum
+from pipeline.epjc.estimator import (
+    K, Series, _sum, closure, combine, corrected_precision, pair_support,
+    ratio, ratio_support, result, with_support,
+)
 from pipeline.epjc.supplement import TUNES, read_mixed, CATALOG_PIN
 
 TRIGGERS = (421, 4122, 521, 5122)
@@ -60,8 +64,11 @@ def _trigger_blocks(points):
 
 
 def _count_series(values, template):
-    if len(values)!=10:raise ValueError('count block domain differs')
-    return Series(_sum(values),tuple(_sum(v for i,v in enumerate(values) if i!=j) for j in range(10)),template.center_status,template.uncertainty_status,template.reasons)
+    if len(values) != K:
+        raise ValueError('count block domain differs')
+    leaves = tuple(_sum(v for i, v in enumerate(values) if i != j) for j in range(K))
+    return Series(_sum(values), leaves, template.center_status,
+                  template.uncertainty_status, template.reasons)
 
 
 def _supplement_series(rows, tune, cls, trigger, associate, template):
@@ -146,49 +153,134 @@ def build(data, catalog_path, recipe_path, mixed_path=None, mixed_sha256=None):
             'observables':out,'comparisons':comparisons}
 
 
+@dataclass
+class _TriggerBalance:
+    """Joint series reused in the comparison of two trigger species."""
+    yields: dict
+    counts: dict
+    fractions: dict
+    support: dict
+    total: Series
+    total_counts: Series
+
+
+def _trigger_group(key, yields, counts, blocks, semantic_ids, triggers, display, catalog):
+    tune, cls, trigger = key
+    if not display.issubset(yields):
+        raise ValueError('display domain not in full group')
+    ids = sorted(yields)
+    total_counts = combine([counts[a] for a in ids])
+    total = ratio(total_counts, triggers, triggers)
+    visible = combine([counts[a] for a in sorted(display)])
+    fractions = {}
+    support = {}
+    species = []
+    kinds = {'baryon': [], 'meson': []}
+    for pdg in ids:
+        if pdg not in catalog:
+            raise ValueError('associate missing in catalog')
+        kind = 'baryon' if abs(pdg) // 1000 % 10 else 'meson'
+        kinds[kind].append(pdg)
+        support[pdg] = pair_support(blocks[pdg])
+        fractions[pdg] = ratio(counts[pdg], total_counts, total_counts)
+        species.append({
+            'associate_pdg': pdg, 'name': catalog[pdg]['name'], 'kind': kind,
+            'source_semantic_id': semantic_ids.get(pdg),
+            'source_kind': 'published' if pdg in semantic_ids else 'mixed_supplement',
+            'support_status': support[pdg], 'blocks_os_ss_trigger': blocks[pdg],
+            'yield': with_support(result(yields[pdg]), support[pdg]),
+            'fraction': with_support(result(fractions[pdg]), support[pdg]),
+        })
+
+    def subset_support(pdgs):
+        return 'POPULATED' if any(support[a] == 'POPULATED' for a in pdgs) else 'ZERO_SUPPORT'
+
+    def share(pdgs):
+        numerator = combine([counts[a] for a in pdgs])
+        return with_support(result(ratio(numerator, total_counts, total_counts)), subset_support(pdgs))
+
+    full_support = subset_support(ids)
+    visible_support = subset_support(display)
+    row = {
+        'tune': tune, 'class_id': cls, 'trigger_pdg': trigger,
+        'sector': 'charm' if trigger in (421, 4122) else 'beauty',
+        'state_count': len(ids), 'displayed_associate_pdgs': sorted(display),
+        'total': with_support(result(total), full_support),
+        'epsilon': with_support(closure(total), full_support),
+        'displayed_sum': with_support(result(ratio(visible, triggers, triggers)), visible_support),
+        'displayed_fraction': with_support(
+            result(ratio(visible, total_counts, total_counts)), visible_support),
+        'baryon_fraction': share(kinds['baryon']),
+        'meson_fraction': share(kinds['meson']),
+        'species': species,
+    }
+    return row, _TriggerBalance(yields, counts, fractions, support, total, total_counts)
+
+
+def _agreement(reconstructed, direct):
+    def difference(a, b):
+        return None if a is None or b is None else a - b
+
+    return {
+        'center_difference': difference(reconstructed.center, direct.center),
+        'delete_one_differences': [difference(a, b) for a, b in
+                                   zip(reconstructed.leaves, direct.leaves)],
+    }
+
+
+def _trigger_comparisons(tune, cls, sector, baryon, meson):
+    sign = 1 if sector == 'charm' else -1
+    correction = ratio(baryon.total, meson.total, meson.total_counts)
+    correction_result = result(correction)
+    if 'POPULATED' not in baryon.support.values():
+        correction_result = with_support(correction_result, 'ZERO_SUPPORT')
+    for bp in sorted(baryon.yields):
+        mp = sign * bp
+        if mp not in meson.yields:
+            raise ValueError('comparison associate domain differs')
+        support = ratio_support(baryon.support[bp], meson.support[mp])
+        raw = ratio(baryon.yields[bp], meson.yields[mp], meson.counts[mp])
+        direct = ratio(baryon.fractions[bp], meson.fractions[mp], meson.counts[mp])
+        # C = S_b/S_m already screens the meson sum. Dividing by C introduces
+        # the baryon sum as a denominator, just as in the direct fraction.
+        reconstructed = ratio(raw, correction, baryon.total_counts)
+        direct_result, via_result = corrected_precision(
+            result(direct), result(reconstructed),
+            counts=(baryon.counts[bp], baryon.total_counts, meson.counts[mp], meson.total_counts))
+        yield {
+            'tune': tune, 'class_id': cls, 'sector': sector,
+            'baryon_associate_pdg': bp, 'meson_associate_pdg': mp,
+            **support,
+            'K_raw': with_support(result(raw), support['support_status']),
+            'C': correction_result,
+            'K_corrected': with_support(direct_result, support['support_status']),
+            'K_raw_over_C': with_support(via_result, support['support_status']),
+            'agreement': _agreement(reconstructed, direct),
+        }
+
+
 def _observables(groups, count_groups, raw_groups, semantic_ids, trigger_counts,
                  display, bypdg, *, denominators=None, tune_order=None):
     """Evaluate the common balance observables for one acceptance profile."""
-    out=[]; series={}; sums={}
+    out, balances = [], {}
     for key, group in sorted(groups.items()):
         tune, cls, trigger = key
-        counts = count_groups[key]
-        sector_name = 'charm' if trigger in (421, 4122) else 'beauty'
-        if not display[trigger].issubset(group):raise ValueError('display domain not in full group')
-        total_counts=combine([counts[a] for a in sorted(counts)])
-        template=next(iter(group.values()))
-        trigger_series = (denominators[key] if denominators is not None else
-                          _count_series([trigger_counts[tune,b,cls,trigger] for b in range(1,11)],template))
-        total=ratio(total_counts,trigger_series,trigger_series)
-        visible_counts=combine([counts[a] for a in sorted(display[trigger])])
-        visible=ratio(visible_counts,trigger_series,trigger_series)
-        sums[key]=(total,total_counts)
-        baryons=[];mesons=[];species=[]
-        for a,s in sorted(group.items()):
-            if a not in bypdg:raise ValueError('associate missing in catalog')
-            kind='baryon' if abs(a)//1000%10 else 'meson'
-            (baryons if kind=='baryon' else mesons).append(counts[a])
-            species.append({'associate_pdg':a,'name':bypdg[a]['name'],'kind':kind,'source_semantic_id':semantic_ids[key].get(a),'source_kind':'published' if a in semantic_ids[key] else 'mixed_supplement','support_status':'ZERO_SUPPORT' if all(b[0]==0 and b[1]==0 for b in raw_groups[key][a]) else 'POPULATED','blocks_os_ss_trigger':raw_groups[key][a],'yield':result(s),'fraction':result(ratio(counts[a],total_counts,total_counts))})
-            series[tune,cls,trigger,a]=(s,counts[a])
-        out.append({'tune':tune,'class_id':cls,'trigger_pdg':trigger,'sector':sector_name,'state_count':len(group),'displayed_associate_pdgs':sorted(display[trigger]),'total':result(total),'epsilon':closure(total),'displayed_sum':result(visible),'displayed_fraction':result(ratio(visible_counts,total_counts,total_counts)),'baryon_fraction':result(ratio(combine(baryons),total_counts,total_counts)),'meson_fraction':result(ratio(combine(mesons),total_counts,total_counts)),'species':species})
-    comparisons=[]
+        if denominators is None:
+            blocks = [trigger_counts[tune, b, cls, trigger] for b in range(1, K + 1)]
+            triggers = _count_series(blocks, next(iter(group.values())))
+        else:
+            triggers = denominators[key]
+        row, balances[key] = _trigger_group(key, group, count_groups[key], raw_groups[key],
+                                            semantic_ids[key], triggers, display[trigger], bypdg)
+        out.append(row)
+
     available = dict.fromkeys(k[0] for k in groups)
     if tune_order is not None and available.keys() != set(tune_order):
         raise ValueError('comparison tune domain differs')
+    comparisons = []
     for tune in (available if tune_order is None else tune_order):
-        for cls in sorted({c for t,c,_ in groups if t == tune}):
-            for sector_name,bt,mt in [('charm',4122,421),('beauty',5122,521)]:
-                factor=1 if sector_name=='charm' else -1
-                btotal,bcounts=sums[tune,cls,bt];mtotal,mcounts=sums[tune,cls,mt]
-                c=ratio(btotal,mtotal,mcounts)
-                for a in sorted(groups[tune,cls,bt]):
-                    y,baryon_counts=series[tune,cls,bt,a]
-                    match=series.get((tune,cls,mt,factor*a))
-                    if match is None:raise ValueError('comparison associate domain differs')
-                    meson,meson_counts=match
-                    raw=ratio(y,meson,meson_counts);corr=ratio(ratio(baryon_counts,bcounts,bcounts),ratio(meson_counts,mcounts,mcounts),meson_counts)
-                    reconstructed=ratio(raw,c,mcounts)
-                    differences=[None if a is None or b is None else a-b for a,b in zip(reconstructed.leaves,corr.leaves)]
-                    comparisons.append({'agreement':{'center_difference':None if reconstructed.center is None or corr.center is None else reconstructed.center-corr.center,'delete_one_differences':differences},'tune':tune,'class_id':cls,'sector':sector_name,'baryon_associate_pdg':a,'meson_associate_pdg':factor*a,'K_raw':result(raw),'C':result(c),'K_corrected':result(corr),
-                                        'K_raw_over_C':result(reconstructed)})
+        for cls in sorted({c for t, c, _ in groups if t == tune}):
+            for sector, bt, mt in (('charm', 4122, 421), ('beauty', 5122, 521)):
+                comparisons.extend(_trigger_comparisons(
+                    tune, cls, sector, balances[tune, cls, bt], balances[tune, cls, mt]))
     return out, comparisons

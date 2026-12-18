@@ -1,8 +1,8 @@
 # Raw-v7 intake for tune studies
 
-[Study runs](studies.md) handle intake automatically. Use `intake` separately
-to keep ROOT shards for later scans. It requires ROOT, `root-config` and a
-matching C++17 compiler.
+[Study runs](studies.md) handle raw intake automatically. Run `intake`
+separately to keep ROOT shards for later scans. Both routes require ROOT,
+`root-config` and a matching C++17 compiler.
 
 ## Raw input manifest
 
@@ -21,8 +21,21 @@ recorded digest of the exact JSON bytes.
 }
 ```
 
-Choose a fresh `ANALYZED` directory outside the raw directory and checkout.
-This example selects the first 100 successful events per tune.
+To compare these tunes in one run, set `WORK` to a writable directory
+outside the checkout and raw inputs. Use new output paths. This example
+takes the first 100 successful events per tune and renders one overlay.
+
+```sh
+./hadronization run --raw "$RAW" --manifest "$INPUTS" --sha256 "$INPUT_SHA" \
+  --events-per-tune 100 --reference run-a --output "$WORK/study" \
+  --figures "$WORK/overview.pdf" --page profile-0-overlay-overview
+```
+
+Omit `--figures` and `--page` for numbers alone. A PDF requires Matplotlib. See
+[plot selection and verification](studies.md#verify-and-reuse-results)
+to replot the study. For standalone intake, choose a fresh `ANALYZED`
+directory outside the raw directory and checkout. This low-level command
+uses `--manifest-sha` for the same input digest.
 
 ```sh
 ./hadronization intake --raw "$RAW" --manifest "$INPUTS" \
@@ -51,7 +64,9 @@ assignments for larger totals.
 Intake always copies the η1 and η4 counters and checks
 0 ≤ `a15_eta1` ≤ `a15_eta4`. Add `--activity-eta all` or, for example,
 `--activity-eta=-5.125:-2.25` to prepare an additional counter. Pass the same
-window to [the scan](acceptance.md#reduce-saved-counts).
+window to [the scan](acceptance.md#reduce-saved-counts). With `run --raw`,
+supply the activity window once. The independent `--trigger-eta` and
+`--associate-eta` cuts apply during the scan.
 
 | Requested window | Raw requirement | Additional event branch |
 |---|---|---|

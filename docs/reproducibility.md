@@ -2,6 +2,20 @@
 
 [Documentation index](../README.md#documentation)
 
+## Check the published analysis
+
+Run `./hadronization results verify` for exact membership and digests of the 201 shipped artifacts. The independent pin is in [the quickstart](quickstart.md). The earlier 170-member package is identified separately by `data/accepted/manifest.json`. Its numerical files and 71 image pairs remain unchanged.
+
+```sh
+./hadronization package verify --package "$PWD/data/results" \
+  --manifest-sha256 "$PACKAGE_SHA" --work-dir "$WORK/check"
+python3 tests/epjc_oracle.py data/results/figures/balance.json.gz data/results/figures/tables
+```
+
+Only the two pinned releases qualify for the archive check. This verifies the numerical ROOT, historical source identities, canvas key inventory, image pairs and applicable signed-count tables. Its renderer status is `HISTORICAL_PIN_ONLY`. A package built with current code must pass live renderer verification. For a reconstruction use [the paper replay](paper.md). Compare the original drawing records and numerical exports separately from runtime-dependent PDF bytes.
+
+The signed archive preserves the pre-refinement balance digest, original rendering source digests and reporting code digests. Updated support decisions retain all centers, count blocks and delete-one estimates. For channels without observed pairs the raw dispersion is retained in JSON when available. A blank quoted error prevents interpreting a zero spread as rare-channel precision. Verify the six CSVs against newly computed ones before accepting a replay.
+
 ## Preserve identities
 
 Record the source commit and tree before execution:
@@ -75,7 +89,7 @@ The prebuilt [query fixture](../tests/fixtures/query_multitune/TEST_ONLY.md) exe
 | `reduce verify --mode producer` | Numerical data plus source and external execution bindings | Future availability of external storage |
 | `reduce verify --mode portable` | Self-contained numerical content and exact exports | External execution inputs |
 | `plot verify-render-cold` | Reopened canvas semantics, file hashes and source/runtime bindings | Human readability or scientific model adequacy |
-| `package verify` | Exact package files, numerical verification and canvas verification | External execution revalidation |
+| `package verify` | Exact files, numerical verification and either historical inventory or current renderer verification | External execution revalidation |
 
 ## Copy outputs
 

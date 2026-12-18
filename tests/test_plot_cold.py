@@ -1,5 +1,6 @@
 """Cold drawing boundary mutants; no published result cache is required."""
 
+import gzip
 import importlib.util
 import json
 import math
@@ -20,6 +21,211 @@ SPEC = importlib.util.spec_from_file_location(
     "phasea_plot_cold_contract", ROOT / "pipeline/plot/run.py")
 plot = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(plot)
+
+
+class ExactPageSelection(unittest.TestCase):
+    def arguments(self, directory, *options, command="render-cold"):
+        return plot.parser().parse_args([
+            command, "--results", "published", "--work-dir", str(directory / "work"),
+            "--output", str(directory / "figures"), *options])
+
+    def test_resolve_repeated_stems_and_extensions_in_catalogue_order(self):
+        pages = [("one.pt.pdf", "a"), ("two.pdf", "b"), ("three.pdf", "a")]
+        selected = plot._resolve_pages(["three.pdf", "two", "one.pt.png"], pages)
+        self.assertEqual(list(selected.items()), pages)
+        for request in ([], ["one"], ["../two.pdf"], ["/two.pdf"], ["two.pdf.png"],
+                        ["*"], ["two", "two.png"], ["two.pdf", "two"], ["Two.pdf"]):
+            with self.subTest(request=request), self.assertRaises(ValueError):
+                plot._resolve_pages(request, pages)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            plot._resolve_pages(["two"], [*pages, ("two.pdf", "c")])
+
+    @unittest.skipUnless((ROOT / "data/results/manifest.json").is_file(), "no saved package")
+    def test_every_frozen_root_page_retains_its_drawing_header_when_selected(self):
+        from pipeline.results import SavedResults
+
+        saved = SavedResults()
+        catalogue = [(name, role) for role, names in saved.roles().items() for name in names]
+        pages, headers = [], {}
+        with gzip.open(saved.file("figures/" + plot.RECORD_NAME), "rb") as stream:
+            schema, request_id = stream.readline().decode("ascii").strip().split("\t")
+            for line in stream:
+                if not line.startswith(b"PAGE\t"):
+                    continue
+                fields = line.decode("ascii").rstrip("\n").split("\t")
+                _, name, role, index, count, text, info, title, width, height, top, science, style = fields
+                headers[name] = plot.normalized_drawing_record(line)
+                pages.append(dict(filename=name, role=role, page_index=int(index), page_count=int(count),
+                                  text_pixels=int(text), information=info, title=title, width=int(width),
+                                  height=int(height), header_bottom=float.fromhex(top),
+                                  scientific_header=science, style_header=style, panels=[]))
+        self.assertEqual(schema, plot.DRAWING_SCHEMA)
+        self.assertEqual(len(headers), 71)
+        for name, header in headers.items():
+            with self.subTest(page=name):
+                plan = dict(request_id=request_id, pages=pages)
+                plot._filter_pages(plan, plot._resolve_pages([name], catalogue))
+                self.assertEqual(plot.drawing_payload(plan).splitlines(keepends=True)[1], header)
+
+    def test_independent_multiplicity_plan_preserves_the_drawing_protocol(self):
+        config,_=plot.checked_plot_config(plot.PLOT_CONFIG)
+        role="multiplicity.composite"
+        metadata=dict(
+            scientific_provenance=dict(generator=dict(name="PYTHIA",version="8.317"),
+                                       collision_system=dict(beam="pp",sqrt_s_gev=13600.)),
+            selection_definitions=dict(pair_acceptance=dict(eta=dict(operator="abs<=",value=4.)),
+                                       activities=[dict(id="mult",eta_window=4.)]),
+            activity_boundaries=[])
+        manifest = dict(request_id="unit",roles=[dict(id=role,family="multiplicity")],presentation=metadata)
+        base = dict.fromkeys(plot.TYPED_POINT_FIELDS, "")
+        base.update(role_id=role, family="multiplicity", quantity="normalized_distribution", tune="MONASH",
+                    axis="nch", flow="REGULAR", value_status="AVAILABLE", uncertainty_status="AVAILABLE",
+                    finite_mc_error="0.01")
+        rows = [dict(base,semantic_id=f"point{i}",bin_index=str(i),bin_low=str(i),bin_high=str(i+1),value=v)
+                for i,v in enumerate(("0.7","0.2","0.1"))]
+        context = SimpleNamespace(
+            cold=True, synthetic=True, independent=True, request_id="unit", profile_definition={},
+            numerics_schema=plot.INDEPENDENT_NUMERICS, package_state="VALIDATED_COMPLETE",
+            campaign_state="INDEPENDENT_SAMPLE_COMPLETE", profile_caption="inclusive",
+            target_analysis_caption="unit", sample_caption=[], block_ids=list(range(10)), events=100,
+            parent_artifact_digests=[config["layout"]["balancing_species_views"]["grouping_recipe_sha256"]],
+            public_rows=rows, classes=[dict(id=0,integrated=True,percentile_interval=[0.,100.])],
+            tunes=["MONASH"], reference_tune=None, activity_threshold=.15, activity_id="mult",
+            p1_occupied_support=dict(low=0.,positive_low=1.,high=3.),
+            activity_selection=dict(charged=True,final=True,exclude_heavy_constituents=True,
+                                    pt=dict(low=.15.hex(),low_operator="GT"),eta_window=4.0.hex()))
+        plan = plot.drawing_plan(context, manifest, config)
+        self.assertEqual([p["filename"] for p in plan["pages"]], ["multiplicity.composite.pdf"])
+        points = plan["pages"][0]["panels"][0]["series"][0]["points"]
+        self.assertEqual([point["scientific_x"] for point in points], [.5, 1.5, 2.5])
+        # This small drawing was serialized with the original v10 planner.
+        self.assertEqual(plot.sha_bytes(plot.drawing_payload(plan)),
+                         "55559cfbf7db341cf718f2262f520ddd6d6333f6fb5e0b28305fbb36cb791a21")
+
+    def test_selection_requires_a_saved_source_and_is_exclusive_with_roles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.arguments(Path(tmp), "--page", "one")
+            args.results = None
+            with self.assertRaisesRegex(ValueError, "--page requires --results"):
+                plot.resolve_cold_inputs(args)
+            args.results = "published"
+            args.role = ["spectra.signed_heavy"]
+            with self.assertRaisesRegex(ValueError, "either --page or --role"):
+                plot.resolve_cold_inputs(args)
+
+    @unittest.skipUnless((ROOT / "data/results/manifest.json").is_file(), "no saved package")
+    def test_published_page_loads_only_its_companions_and_preserves_original_numbering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.arguments(Path(tmp), "--page", "G9_421_pt")
+            plot.resolve_cold_inputs(args)
+            self.assertEqual(args.role, ["spectra.signed_heavy"])
+            self.assertIsNone(args.balance)
+            self.assertIsNone(args.trigger_comparison_root)
+            self.assertIsNone(args.baryon_meson_comparison_root)
+            self.assertEqual(plot._figure_identity(args),
+                             (plot.SUBSET_FIGURE_SCHEMA, "1.1.0", "VERIFIED_SELECTED_FIGURES"))
+            rows = [dict(filename="G9_421_" + axis + ".pdf", role=args.role[0],
+                         page_index=i, page_count=3) for i, axis in enumerate(("eta", "pt", "phi"), 1)]
+            with mock.patch.object(plot, "drawing_plan", return_value={"pages": rows}):
+                plan = plot.selected_drawing_plan(args, None, None, None, None)
+            self.assertEqual(plan["pages"], rows[1:2])
+            self.assertEqual(plan["pages"][0]["page_index"], 2)
+            self.assertEqual(plan["pages"][0]["page_count"], 3)
+            for changed in ([], [rows[1], rows[1]], [dict(rows[1], role="changed")]):
+                with self.assertRaisesRegex(ValueError, "role differ"):
+                    plot._filter_pages({"pages": changed}, args._page_roles)
+            self.assertFalse(args.output.exists())
+
+    @unittest.skipUnless((ROOT / "data/results/manifest.json").is_file(), "no saved package")
+    def test_mixed_and_standalone_balance_routes(self):
+        api = plot.balance_api()
+        page = api.PAGES[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.arguments(Path(tmp), "--page", page, "--page", "G9_421_pt.png")
+            plot.resolve_cold_inputs(args)
+            self.assertEqual(args.role, ["spectra.signed_heavy", api.ROLE])
+            self.assertEqual(args._balance_pages, [page])
+            self.assertTrue(args.balance.is_file())
+            row = dict(filename="G9_421_pt.pdf", role="spectra.signed_heavy")
+            with mock.patch.object(plot, "drawing_plan", return_value={"pages": [row]}):
+                self.assertEqual(plot.selected_drawing_plan(args, None, None, None, None)["pages"], [row])
+            standalone = self.arguments(Path(tmp), "--page", page)
+            with mock.patch.object(api, "build") as build, mock.patch.object(plot, "cold_numerics") as read:
+                plot.render_cold(standalone)
+                build.assert_called_once_with(standalone.balance, standalone.expected_balance_sha256,
+                                              standalone.output, standalone.expected_root_sha256,
+                                              pages=[page])
+                read.assert_not_called()
+            for selector, value in (("--role", api.ROLE), ("--page", page)):
+                configured = self.arguments(Path(tmp), selector, value, "--plot-config", str(plot.PLOT_CONFIG))
+                with self.assertRaisesRegex(ValueError, "--plot-config is unsupported"):
+                    plot.render_cold(configured)
+
+    def test_independent_page_selects_only_the_requested_comparison(self):
+        role = "balancing.trigger_comparison"
+        filename = plot.COMPANION_PAGES[role]
+        payload = {"request_echo": {"scope": {"ordered_triggers": [421, 4122, 521, 5122]},
+                                    "profiles": [{"id": "inclusive"}]}}
+        args = SimpleNamespace(page=[filename], role=None, _sample_independent=True,
+                               _has_saved_family=True, _saved_family_inputs=mock.Mock())
+        page = dict(filename=filename, role=role)
+
+        def add(*params, **kwargs):
+            params[-1]["pages"].append(page)
+
+        with mock.patch.object(plot, "drawing_plan", return_value={"pages": [
+                dict(filename="other.pdf", role="other")]}), \
+                mock.patch.object(plot, "add_trigger_comparison", side_effect=add):
+            result = plot.selected_drawing_plan(args, payload, None, None, None)
+        self.assertEqual(result["pages"], [page])
+        self.assertEqual(args.role, [role])
+        args._saved_family_inputs.assert_not_called()
+
+    def test_page_verifier_infers_scope_only_from_the_pinned_subset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.arguments(Path(tmp), command="verify-render-cold")
+            args.output.mkdir()
+            path = args.output / "manifest.json"
+            path.write_text(json.dumps(dict(schema=plot.SUBSET_FIGURE_SCHEMA, version="1.1.0",
+                                            resolved_pages=["G9_421_pt.pdf"], roles=["spectra.signed_heavy"])))
+            args.expected_manifest_sha256 = "0" * 64
+            with self.assertRaisesRegex(ValueError, "trusted cold render manifest"):
+                plot.verify_render_cold(args)
+            args.expected_manifest_sha256 = plot.sha_file(path)
+            with mock.patch.object(plot, "resolve_cold_inputs", side_effect=ValueError("captured")):
+                with self.assertRaisesRegex(ValueError, "captured"):
+                    plot.verify_render_cold(args)
+            self.assertEqual(args.page, ["G9_421_pt.pdf"])
+            self.assertIsNone(args.role)
+
+    def test_explicit_root_default_uses_the_admitted_charm_trigger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.arguments(Path(tmp))
+            args.results = None
+            args.numerics_root = Path(tmp) / "input.root"
+            args.expected_root_sha256 = "a" * 64
+            args.expected_value_sha256 = "b" * 64
+            plot.resolve_cold_inputs(args)
+            self.assertIsNone(args.plot_config)
+            for pdg, filename in ((411, "plot-dplus.json"), (421, "plot.json")):
+                payload = {"request_echo": {"scope": {"ordered_triggers": [pdg, 4122, 521, 5122]}}}
+                self.assertEqual(plot.sample_plot_config(payload), ROOT / "config" / filename)
+
+    def test_drawing_attests_the_imported_render_modules(self):
+        import ast
+        inputs = set(plot.drawing_source_files(plot.INDEPENDENT_NUMERICS, {}))
+        self.assertIn("pipeline/plot/images.py", inputs)
+        self.assertIn("pipeline/plot/drawing.py", inputs)
+        for name in inputs:
+            if not name.startswith("pipeline/plot/") or not name.endswith(".py"):
+                continue
+            for node in ast.walk(ast.parse((ROOT / name).read_text())):
+                if not isinstance(node, ast.ImportFrom) or not node.module:
+                    continue
+                if node.level == 1 or node.module.startswith("pipeline.plot."):
+                    module = node.module.split(".")[-1]
+                    if module != "review":
+                        self.assertIn("pipeline/plot/" + module + ".py", inputs)
 
 
 class ColdDrawingBoundary(unittest.TestCase):
@@ -1693,7 +1899,7 @@ int main(int argc, char** argv) {
         config['presets']['paper_default']['trigger_pdgs'][0] = 411
         config['presets']['paper_default']['baryon_meson_trigger_pdgs'][0] = 411
         config['layout']['correlation_view'] = 'all_tune_ratio'
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'plot.json'
             path.write_text(json.dumps(config), encoding='utf-8')
             checked, _ = plot.checked_plot_config(path)
@@ -2609,7 +2815,7 @@ class DualFormatFigures(unittest.TestCase):
                           for i in (1, 2)]
             for name in names: self._pdf(pages / name)
             # This fixture already has embedded fonts; native ROOT export has its own test.
-            with mock.patch.object(plot, 'publication_pdf', side_effect=plot.verify_pdf_fonts):
+            with mock.patch('pipeline.plot.images.publication_pdf', side_effect=plot.verify_pdf_fonts):
                 plot.export_page_images(pages, names)
             self.assertEqual({p.name for p in (pages / 'pdfs').iterdir()}, set(names))
             self.assertEqual({p.stem + '.pdf' for p in (pages / 'pngs').iterdir()}, set(names))

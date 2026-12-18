@@ -1,7 +1,6 @@
 """Assemble and verify one exact portable numerical/figure file set."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -10,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 
+from pipeline.dataset import sha
 from pipeline.query.run import publish_directory
+from pipeline.results import ACCEPTED_SHA256, PUBLISHED_SHA256, SavedResults
 from pipeline.plot.run import (FIGURE_SCHEMA, IMAGE_LAYOUT, image_pair_records,
                                relative_artifact_name, render_artifacts,
                                reject_symlink_components, verify_nested_fileset,
@@ -18,14 +19,6 @@ from pipeline.plot.run import (FIGURE_SCHEMA, IMAGE_LAYOUT, image_pair_records,
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "hadronization_portable_collaboration_package_v2"
-
-
-def sha(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def read_pinned(path, expected):
@@ -48,7 +41,7 @@ def config_locator(path):
 
 
 def file_map(numerical, figures, numerical_manifest, figures_manifest,
-             plot_config=None, plot_config_name=None):
+             plot_config=None, plot_config_name=None, *, archived=False):
     plot_config = Path(plot_config) if plot_config is not None else ROOT / "config/plot.json"
     for path in (numerical, figures, plot_config):
         reject_symlink_components(path, "package input")
@@ -71,7 +64,12 @@ def file_map(numerical, figures, numerical_manifest, figures_manifest,
     if fact(plot_config)["sha256"] != figures_manifest["plot_config_sha256"]:
         raise ValueError("selected plot configuration differs from figure manifest")
     source_hashes = figures_manifest.get("source_sha256")
-    if (not isinstance(source_hashes, dict) or not source_hashes or
+    if archived:
+        from pipeline.plot.historical import FIGURE_SHA
+        historical = read_pinned(ROOT/'data/accepted/figures/manifest.json', FIGURE_SHA)
+        if historical['source_sha256'] != source_hashes:
+            raise ValueError("historical renderer source identity differs")
+    elif (not isinstance(source_hashes, dict) or not source_hashes or
             any(relative_artifact_name(name) != name or
                 not (ROOT / name).is_file() or sha(ROOT / name) != digest
                 for name, digest in source_hashes.items())):
@@ -79,8 +77,10 @@ def file_map(numerical, figures, numerical_manifest, figures_manifest,
     if "balance" in figures_manifest:
         from pipeline.epjc.workflow import verify_members, PAGES
         verify_members(figures, figures_manifest["balance"], numerical_manifest["root_sha256"],
-                       sha(numerical/"package-manifest.json"))
-        if not set(PAGES).issubset({Path(r["pdf"]).name for r in figures_manifest["image_pairs"]}):
+                       sha(numerical/"package-manifest.json"), archived=archived)
+        required = figures_manifest["balance"]["pages"] if archived else PAGES
+        if (not required or set(required) != set(figures_manifest["balance"]["pages"])
+                or not set(required).issubset({Path(r["pdf"]).name for r in figures_manifest["image_pairs"]})):
             raise ValueError("incomplete full-flavour figure set")
     elif (figures/"balance.json.gz").exists():
         raise ValueError("unbound full-flavour input")
@@ -120,6 +120,21 @@ def file_map(numerical, figures, numerical_manifest, figures_manifest,
     return names
 
 
+def check_archive(saved):
+    """Match the original drawing record to the saved ROOT keys and image pairs."""
+    from pipeline.results import inspect_root
+    accepted = read_pinned(ROOT/'data/accepted/manifest.json', ACCEPTED_SHA256)
+    for name, item in accepted['files'].items():
+        if name != 'figures/manifest.json' and saved.manifest['files'][name] != item:
+            raise ValueError('accepted member differs: '+name)
+    roles = saved.roles()
+    roles.pop('balancing.full_flavour', None)
+    pages = {Path(pdf).stem for group in roles.values() for pdf in group}
+    keys = inspect_root(saved.file('figures/canvases.root'))
+    if len(pages) != 71 or pages != {k for k, v in keys.items() if v == 'TCanvas'}:
+        raise ValueError('historical canvas keys differ from the drawing record')
+
+
 def verify(package, manifest_sha, work_dir):
     reject_symlink_components(package, "collaboration package")
     package = package.resolve(strict=True)
@@ -150,8 +165,11 @@ def verify(package, manifest_sha, work_dir):
             config["sha256"] != manifest["files"][config["path"]]["sha256"]):
         raise ValueError("collaboration selected plot config locator/pin differs")
     selected_config = package / config["path"]
+    # A pinned historical render cannot honestly claim a current-source replay.
+    # Only exact approved package identities are eligible for the archive check.
+    archived = manifest_sha in (ACCEPTED_SHA256, PUBLISHED_SHA256)
     expected_names = file_map(numerical, figures, numeric_manifest, figure_manifest,
-                              selected_config, config["path"])
+                              selected_config, config["path"], archived=archived)
     if set(expected_names) != set(manifest["files"]):
         raise ValueError("collaboration manifest is not complete")
     commands = [
@@ -180,11 +198,17 @@ def verify(package, manifest_sha, work_dir):
             "--family-products", str(numerical / "family-products"),
             "--family-manifest-sha256",
             baryon_meson["family_manifest_sha256"]])
+    if archived:
+        check_archive(SavedResults(package, manifest_sha))
+        commands.pop()  # The live renderer requires its own original build.
     for command in commands:
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode:
             raise ValueError("portable authority rejected package: " + result.stderr[-1000:])
-    return {"schema": SCHEMA, "status": "PORTABLE_SCIENCE_AND_FIGURES_VERIFIED",
+    status = ("ARCHIVED_NUMERICS_AND_FIGURE_INVENTORY_VERIFIED" if archived else
+              "PORTABLE_SCIENCE_AND_FIGURES_VERIFIED")
+    return {"schema": SCHEMA, "status": status,
+            "renderer": "HISTORICAL_PIN_ONLY" if archived else "CURRENT_SOURCE_VERIFIED",
             "external_execution": "NOT_CHECKED_EXTERNAL",
             "file_count": len(manifest["files"]), "manifest_sha256": manifest_sha}
 
@@ -249,7 +273,7 @@ def main():
         else:
             print(json.dumps(verify(args.package, args.manifest_sha256, args.work_dir),
                              sort_keys=True))
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ImportError, ValueError, KeyError, TypeError) as error:
         print("ERROR: " + str(error), file=sys.stderr)
         return 2
     return 0
