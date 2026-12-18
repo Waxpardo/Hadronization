@@ -391,7 +391,7 @@ Keep the output and work directory under the separate `RUN_ROOT`.
   --output "$RUN_ROOT/trigger-comparison.root"
 ```
 
-Preserve the reported physical hash as `TRIGGER_COMPARISON_SHA256`. Add both options below to the `plot render-cold` command before rendering into a fresh directory:
+Preserve the reported physical hash as `TRIGGER_COMPARISON_SHA256`. Pass both options to `plot render-cold` and `plot verify-render-cold` when using explicit numerical inputs.
 
 ```sh
 --trigger-comparison-root "$RUN_ROOT/trigger-comparison.root" \
@@ -426,7 +426,7 @@ from the package.
   --csv-output "$RUN_ROOT/baryon-meson-comparison.csv"
 ```
 
-Preserve the reported physical hash as `BARYON_MESON_COMPARISON_SHA256`. Add these options to `plot render-cold`:
+Preserve the reported physical hash as `BARYON_MESON_COMPARISON_SHA256`. Pass all four options to both `plot render-cold` and `plot verify-render-cold` when using explicit numerical inputs.
 
 ```sh
 --baryon-meson-comparison-root "$RUN_ROOT/baryon-meson-comparison.root" \

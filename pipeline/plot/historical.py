@@ -168,7 +168,19 @@ def verify_original(args,saved,source,work,receipt):
  rootconfig=env.get('ROOT_CONFIG');compiler=env.get('CXX')
  if not rootconfig or not compiler or not shutil.which(rootconfig) or not shutil.which(compiler):raise ValueError('historical verification needs ROOT and a C++ compiler')
  rootlib=subprocess.check_output([rootconfig,'--libdir'],text=True,timeout=30,env=env).strip();cflags=shlex.split(subprocess.check_output([rootconfig,'--cflags'],text=True,timeout=30,env=env));libs=shlex.split(subprocess.check_output([rootconfig,'--libs'],text=True,timeout=30,env=env))
- runtime_identity={'compiler_invocation':compiler,'compiler_sha256':sha(Path(shutil.which(compiler)).resolve()),'compiler_version':subprocess.check_output([compiler,'--version'],text=True,timeout=30,env=env).splitlines()[0],'root_config_invocation':rootconfig,'root_config_sha256':sha(Path(shutil.which(rootconfig)).resolve()),'root_version':subprocess.check_output([rootconfig,'--version'],text=True,timeout=30,env=env).strip(),'root_libdir':rootlib,'root_cflags':cflags,'root_libs':libs,'python_executable':sys.executable,'python_version':sys.version} 
+ runtime_identity = {
+  'compiler_invocation':compiler,
+  'compiler_sha256':sha(Path(shutil.which(compiler)).resolve()),
+  'compiler_version':subprocess.check_output([compiler,'--version'],text=True,timeout=30,env=env).splitlines()[0],
+  'root_config_invocation':rootconfig,
+  'root_config_sha256':sha(Path(shutil.which(rootconfig)).resolve()),
+  'root_version':subprocess.check_output([rootconfig,'--version'],text=True,timeout=30,env=env).strip(),
+  'root_libdir':rootlib,
+  'root_cflags':cflags,
+  'root_libs':libs,
+  'python_executable':sys.executable,
+  'python_version':sys.version,
+ }
  work.mkdir();historical=work/'source';historical.mkdir()
  scratch=work/'tmp';scratch.mkdir();cache=work/'cache';cache.mkdir();clang_cache=cache/'clang';clang_cache.mkdir()
  env['TMPDIR']=str(scratch);env['XDG_CACHE_HOME']=str(cache);env['CLANG_MODULE_CACHE_PATH']=str(clang_cache)

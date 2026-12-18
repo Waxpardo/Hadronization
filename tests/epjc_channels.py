@@ -6,6 +6,32 @@ from pipeline.epjc.controls import _catalog
 from pipeline.epjc.estimator import T9_TWO_SIDED_95
 
 
+def _archive_row(key, row):
+    """Compare the historical jackknife spread without changing the study's quoted SE."""
+    blocks = row['blocks_os_ss_trigger']
+    populated = any(os or ss for os, ss, _ in blocks)
+    require(row['support_status'] == ('POPULATED' if populated else 'ZERO_SUPPORT'),
+            f'channel support differs {key}')
+    value = row['yield']
+    if populated:
+        require(value['uncertainty_status'] != 'WITHHELD_ZERO_SUPPORT',
+                f'invalid zero-support mask {key}')
+        return row
+    # Only the new reporting mask on a wholly absent channel can be undone.
+    # A populated OS−SS cancellation still goes through the original comparison.
+    require(value['uncertainty_status'] == 'WITHHELD_ZERO_SUPPORT'
+            and value['reasons'] == ['ZERO_SUPPORT']
+            and value['center_status'] == 'AVAILABLE' and value['center'] == 0
+            and value['delete_one'] == [0] * 10
+            and value['standard_error'] is None and value['variance'] is None
+            and value.get('jackknife_standard_error') == value.get('jackknife_variance') == 0,
+            f'invalid zero-support yield {key}')
+    archive = dict(value, variance=value['jackknife_variance'],
+                   standard_error=value['jackknife_standard_error'],
+                   uncertainty_status='AVAILABLE_ZERO_DISPERSION', reasons=[])
+    return {**row, 'yield': archive}
+
+
 def _blocks(key, point, rows):
     expected = {(t,i):triple for t,row in rows.items()
                 for i,triple in enumerate(row['blocks_os_ss_trigger'],1)}
@@ -80,6 +106,9 @@ def check_channels(original, balance, audit, slots, families):
             if sector=='charm' and states[a]['nb'] != states[a]['nbbar']:
                 audit.coverage[role]['additional_mixed_charm'] += 1
                 continue
+            rows[k] = _archive_row(k, row)
+            if row['support_status'] == 'ZERO_SUPPORT':
+                audit.coverage[role]['zero_support_spread_checked'] += 1
             wanted.add((role,*k,None))
             if t != 'MONASH':
                 wanted.add((role,*k,'MONASH'))

@@ -13,6 +13,40 @@ from pipeline.epjc.estimator import Series, ratio
 
 
 class ProjectionCompareTests(unittest.TestCase):
+    def test_historical_channel_spread_is_separate_from_reported_precision(self):
+        from epjc_channels import _archive_row, _screen
+        from epjc_projection_parity import Audit
+        from pipeline.epjc.estimator import result, with_support
+
+        key = ('balancing.integrated.charm', 'CLOSEPACKING', 0, 4122, -10411, None)
+        zero = result(Series(0., (0.,) * 10))
+        absent = {'blocks_os_ss_trigger': [[0, 0, 100]] * 10, 'support_status': 'ZERO_SUPPORT',
+                  'yield': with_support(zero, 'ZERO_SUPPORT')}
+        archived = _archive_row(key, absent)
+        self.assertEqual(archived['yield']['uncertainty_status'], 'AVAILABLE_ZERO_DISPERSION')
+        self.assertIsNone(absent['yield']['standard_error'])
+        audit = Audit()
+        audit.direct(key, archived['yield'], zero, zero['delete_one'])
+        reference = {'blocks_os_ss_trigger': [[10, 0, 100]] * 10,
+                     'yield': result(Series(.1, (.1,) * 10))}
+        _screen((*key[:-1], 'MONASH'), archived, reference, zero, audit)
+        self.assertFalse(audit.errors)
+
+        cancelled = {'blocks_os_ss_trigger': [[1, 1, 100]] + [[0, 0, 100]] * 9,
+                     'support_status': 'POPULATED', 'yield': zero}
+        self.assertIs(_archive_row(key, cancelled), cancelled)
+        for change in (dict(standard_error=0), dict(variance=0), dict(jackknife_variance=1e-20),
+                       dict(jackknife_standard_error=None), dict(center=1e-20),
+                       dict(delete_one=[0] * 9 + [None]), dict(reasons=['MOVING_CLASS_BOUNDARY'])):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'zero-support'):
+                _archive_row(key, {**absent, 'yield': dict(absent['yield'], **change)})
+        with self.assertRaisesRegex(ValueError, 'channel support'):
+            _archive_row(key, dict(cancelled, support_status='ZERO_SUPPORT'))
+        with self.assertRaisesRegex(ValueError, 'zero-support'):
+            _archive_row(key, {**absent, 'yield': zero})
+        with self.assertRaisesRegex(ValueError, 'zero-support'):
+            _archive_row(key, {**cancelled, 'yield': absent['yield']})
+
     def test_independent_ratio_and_difference(self):
         a = Series(4.,tuple(4.+(i-4.5)*.08 for i in range(10)))
         b = Series(2.,tuple(2.+(i-4.5)*.04 for i in range(10)))

@@ -60,7 +60,8 @@ def doctor(task=None):
 def requirements(task):
     modules, tools = [], []
     if task in ("study", "render", "paper"):
-        tools.extend(("root-config", "c++"))
+        compiler = os.environ.get("CXX", "c++") if task == "study" else "c++"
+        tools.extend(("root-config", compiler))
     if task in ("inspect", "render", "paper"):
         modules.append("ROOT")
     if task in ("figures", "render", "paper"):

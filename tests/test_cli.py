@@ -29,6 +29,13 @@ class CliContract(unittest.TestCase):
                         "merge", "reduce", "plot", "verify", "clean"):
             self.assertIn(command, help_result.stdout)
 
+    def test_study_doctor_checks_selected_compiler(self):
+        missing = "/nonexistent/hadronization-test-compiler"
+        result = subprocess.run([str(ROOT / "hadronization"), "doctor", "--task", "study"],
+                                env=dict(os.environ, CXX=missing), capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(missing, result.stdout)
+
     def test_merge_stage_is_implemented_without_fallthrough(self):
         result = self.run_cli("merge", "--help")
         self.assertEqual(result.returncode, 0, result.stderr)

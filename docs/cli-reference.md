@@ -1021,8 +1021,10 @@ Inspect its syntax before use:
 Reopen every canvas in the selected output and verify the figure payload
 against the saved numerical authority and requested style. This includes
 PDF/PNG checks and an attestation in scratch.
-Shipped figures may serve as read-only verification input. Put the work
-directory and its renderer cache and attestations outside the package.
+Use this check for output produced by the current renderer. For the shipped
+archive use `package verify`. For original drawing provenance use
+[`plot verify-historical`](usage.md). Keep renderer caches and attestations
+outside the package.
 For a selected output, the verifier uses its manifest roles when no roles
 are specified. Supply the same `--plot-config` used for a styled render.
 
@@ -1101,7 +1103,9 @@ Inspect its syntax before use:
 
 ### `./hadronization package verify`
 
-Check exact package files and invoke numerical and canvas verifiers.
+Verify exact package membership, payload hashes and numerical identities.
+The pinned releases use archived renderer identities. Fresh packages also
+undergo live rendering checks. See [reproduction](reproducibility.md).
 This deeper verification needs the ROOT, compiler and PDF/PNG runtime
 described in [installation](installation.md). For byte verification of the
 shipped 300M package with Python alone, use `results verify --results published`.

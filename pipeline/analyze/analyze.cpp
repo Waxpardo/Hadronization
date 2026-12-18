@@ -36,6 +36,7 @@ namespace {
 
 constexpr const char* kSpecSchema = "hadronization_analysis_source_spec_v1";
 constexpr const char* kOrdinalSpecSchema = "hadronization_analysis_source_spec_v2";
+constexpr const char* kActivityEtaSpecSchema = "hadronization_analysis_source_spec_v3";
 constexpr ULong64_t kMaximumTuneEvents = 1000000000ULL;
 constexpr const char* kSchemaDigest =
     "3a83a7550c27c3f59989b84eea0204bce45bd9c401744f321758e56f3bf422c9";
@@ -60,6 +61,7 @@ constexpr std::array<const char*, kFamilyCount> kTableNames{{
     "sources", "triggers"}};
 
 struct SourceSpec {
+  bool activityEta = false;
   UInt_t sourceId = 0;
   UInt_t tuneOrdinal = 0;
   UInt_t campaignOrdinal = 0;
@@ -267,15 +269,18 @@ std::vector<SourceSpec> LoadSpecs(const std::string& path) {
   std::ifstream in(path);
   if (!in) throw std::runtime_error("cannot open source spec");
   std::string line;
-  if (!std::getline(in, line) || (line != kSpecSchema && line != kOrdinalSpecSchema))
+  if (!std::getline(in, line) ||
+      (line != kSpecSchema && line != kOrdinalSpecSchema && line != kActivityEtaSpecSchema))
     throw std::runtime_error("source spec schema differs");
-  const bool eventOrdinal = line == kOrdinalSpecSchema;
+  const bool eventOrdinal = line != kSpecSchema;
+  const bool activityEta = line == kActivityEtaSpecSchema;
   std::vector<SourceSpec> result;
   while (std::getline(in, line)) {
     const auto p = Split(line, '\t');
     if (p.size() != (eventOrdinal ? 22U : 21U))
       throw std::runtime_error("source spec field count differs");
     SourceSpec s;
+    s.activityEta = activityEta;
     s.sourceId = ParseUnsigned<UInt_t>(p[0], "source id");
     s.tuneOrdinal = ParseUnsigned<UInt_t>(p[1], "tune ordinal");
     s.campaignOrdinal = ParseUnsigned<UInt_t>(p[2], "campaign ordinal");
@@ -303,6 +308,7 @@ std::vector<SourceSpec> LoadSpecs(const std::string& path) {
     }
     if (!LowerHex(s.producerCommit, 40) || s.events == 0 || s.events >= (1ULL << 20) || s.bytes == 0 ||
         ((s.block == 0) != eventOrdinal) ||
+        (s.activityEta && (s.campaignOrdinal < 1024 || s.campaignOrdinal > 32767)) ||
         s.tuneOrdinal > 3 || s.campaignOrdinal > 65535 || s.logicalId > 16383 ||
         s.attempt > 4095) throw std::runtime_error("source spec identity is outside raw-v7 domain");
     result.push_back(std::move(s));
@@ -438,7 +444,7 @@ struct RawEvent {
   const std::vector<double>& D(const char* name) const { auto found=doubles.find(name); if(found==doubles.end()||!found->second) throw std::runtime_error(std::string("null raw vector ")+name); return *found->second; }
 };
 
-void BindRaw(TTree* tree, RawEvent& r) {
+void BindRaw(TTree* tree, RawEvent& r, bool activityEta) {
   if (!tree) throw std::runtime_error("raw event tree is absent");
   for (const char* name : kRawIntVectors) r.ints.emplace(name, nullptr);
   for (const char* name : kRawDoubleVectors) r.doubles.emplace(name, nullptr);
@@ -462,7 +468,26 @@ void BindRaw(TTree* tree, RawEvent& r) {
   expected.insert("multiplicity_central_by_species"); expected.insert("light_charge3_grid"); expected.insert("light_baryon_grid");
   for (const char* name : kRawIntVectors) expected.insert(name);
   for (const char* name : kRawDoubleVectors) expected.insert(name);
-  if (BranchNames(tree) != expected) throw std::runtime_error("raw event branch set differs");
+  if (activityEta) {
+    constexpr const char* eta = "activityChargedEtaV1";
+    constexpr const char* count = "multiplicity_primary_charged_all_v1";
+    RequireVector(tree, eta, "vector<double>");
+    RequireScalar(tree, count, "Int_t");
+    auto* scalar = tree->GetBranch(count);
+    if (scalar->GetNleaves() != 1 || scalar->GetLeaf(count)->GetLeafCount() ||
+        scalar->GetEntries() != tree->GetEntries() ||
+        tree->GetBranch(eta)->GetEntries() != tree->GetEntries())
+      throw std::runtime_error("raw charged activity branch layout or entry count differs");
+    expected.insert(eta);
+    expected.insert(count);
+    // The validator already checked the vector against both stored finite counts.
+    // Only raw intake uses these additional branches for new activity windows.
+    tree->SetBranchStatus(eta, false);
+    tree->SetBranchStatus(count, false);
+  }
+  if (BranchNames(tree) != expected ||
+      tree->GetListOfBranches()->GetEntries() != static_cast<int>(expected.size()))
+    throw std::runtime_error("raw event branch set differs");
   tree->SetBranchAddress("event_id",&r.eventId); tree->SetBranchAddress("process_code",&r.processCode);
   tree->SetBranchAddress("hard_channel",&r.hardChannel); tree->SetBranchAddress("event_weight",&r.weight);
   tree->SetBranchAddress("pthat",&r.pthat); tree->SetBranchAddress("hard_scale",&r.hardScale);
@@ -1035,7 +1060,7 @@ void WriteShard(const std::string& specPath,const std::string& outputPath,const 
     ValidateMetadata(raw, s, trees.sources);
     auto* tree = dynamic_cast<TTree*>(raw.Get("tree"));
     RawEvent event;
-    BindRaw(tree, event);
+    BindRaw(tree, event, s.activityEta);
     std::array<ULong64_t, kFamilyCount> counts{};
     trees.sources.sumabsw = 0;
     const ULong64_t firstId = Hadronization::EventId(

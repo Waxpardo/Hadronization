@@ -1046,9 +1046,12 @@ def hexadecimal(value):
 def write_spec(path, source_entries, source_paths, source_metadata, campaign,
                attempt_digest):
     ordinal = ordinal_assignment(campaign["blocks"])
-    lines = ["hadronization_analysis_source_spec_v2" if ordinal else
-             "hadronization_analysis_source_spec_v1"]
     accepted = campaign["accepted_source"]
+    # v3 uses v2's ordinal layout and requires the validated independent-eta-v1 extension.
+    version = 2 if ordinal else 1
+    if ordinal and accepted.get("activity_eta"):
+        version = 3
+    lines = [f"hadronization_analysis_source_spec_v{version}"]
     for local_source_id, (entry, raw_path, metadata) in enumerate(
             zip(source_entries, source_paths, source_metadata)):
         row = entry["manifest_row"]

@@ -134,8 +134,22 @@ def fixture_source():
             '  const std::string fixtureTune = argc >= 6 ? argv[5] : "MONASH";\n'
             '  const int fixtureTuneOrdinal = argc >= 7 ? std::stoi(argv[6]) : 0;\n'
             '  const int fixtureCampaignOrdinal = argc >= 8 ? std::stoi(argv[7]) : 3;\n'
-            '  const int fixtureSeed = 100000001 + fixtureCampaignOrdinal * 10000000 +\n'
+            '  const int fixtureSeed = fixtureCampaignOrdinal == 1024 ? 400000001 :\n'
+            '      100000001 + fixtureCampaignOrdinal * 10000000 +\n'
             '      fixtureTuneOrdinal * 1000000 + fixtureAttempt * 100000 + fixtureLogical;',
+        'ms["campaign"] = "HF_RUN3_V1";':
+            'ms["campaign"] = fixtureCampaignOrdinal == 1024 ? '
+            '"12345678-1234-4321-8123-123456789abc" : "HF_RUN3_V1";',
+        '  TH1D hMultiplicity("hMULTIPLICITY",': r'''  std::vector<double> activity;
+  std::vector<float> wrongActivity;
+  Int_t count = 0;
+  if (mode.rfind("eta_", 0) == 0) {
+    if (mode == "eta_type") tree.Branch("activityChargedEtaV1", &wrongActivity);
+    else tree.Branch("activityChargedEtaV1", &activity);
+    if (mode != "eta_partial")
+      tree.Branch("multiplicity_primary_charged_all_v1", &count, "multiplicity_primary_charged_all_v1/I");
+  }
+  TH1D hMultiplicity("hMULTIPLICITY",''',
         'EventId(3, 0, 0, 0, static_cast<std::uint64_t>(row))':
             'EventId(fixtureCampaignOrdinal, fixtureTuneOrdinal, fixtureLogical, '
             'fixtureAttempt, static_cast<std::uint64_t>(row))',
@@ -342,7 +356,12 @@ def fixture_source():
 '''
     source = source.replace(finality_marker, finality + finality_marker)
     audit_marker = '    tree.Fill(); hMultiplicity.Fill(mult10, weight);'
-    audit = r'''    if (mode == "nonempty_mult_audit" && row == 0) {
+    audit = r'''    if (mode.rfind("eta_", 0) == 0) {
+      activity.assign(mult10, 0.5);
+      activity.push_back(-5.0);
+      count = mult10 + 1;
+    }
+    if (mode == "nonempty_mult_audit" && row == 0) {
       integerVectors["multAuditParticleIndex"] = {1};
       integerVectors["multAuditPdg"] = {211};
       integerVectors["multAuditStatus"] = {1};
@@ -1040,6 +1059,57 @@ class AnalysisShardContract(unittest.TestCase):
             self.assertEqual(result.returncode, 2, mode)
             self.assertIn(diagnostic, result.stderr, (mode, result.stderr))
             self.assertFalse((output / "HF_RUN3_V1").exists())
+
+    def test_independent_activity_spec_and_native_shard(self):
+        from pipeline.analyze import run
+
+        campaign = json.loads(self.campaign_path.read_text())
+        campaign["campaign"] = "12345678-1234-4321-8123-123456789abc"
+        campaign["seed"]["campaign_ordinal"] = 1024
+        campaign["blocks"] = {"partition": run.ORDINAL_ASSIGNMENT, "count": 10}
+        row = json.loads(self.manifest_path.read_text().splitlines()[0])
+        row.update(block=0, ordinal_start=0, accepted_seed=400000001,
+                   block_counts=run.success_ordinal_counts(0, 3))
+        _, env, analyzer, validator, _, _ = run.build_tools(self.work_root)
+        spec = self.base / "independent.tsv"
+        contract = self.base / "independent.json"
+        contract.write_text(run.canonical(dict(
+            completion="COMPLETE_INDEPENDENT_SHARD", schema_digest=run.SCHEMA_DIGEST,
+            registries_digest=run.REGISTRIES_DIGEST, scientific_content_digest="X" * 64,
+            source_scientific_digests="__SOURCE_DIGESTS__", source_metadata="__SOURCE_METADATA__")))
+        outputs = {}
+        for mode, enabled, diagnostic in (
+                ("valid", False, None), ("eta_valid", True, None),
+                ("eta_valid", False, "raw event branch set differs"),
+                ("valid", True, "activityChargedEtaV1"),
+                ("eta_partial", True, "multiplicity_primary_charged_all_v1"),
+                ("eta_type", True, "raw branch type differs")):
+            with self.subTest(mode=mode, enabled=enabled):
+                raw = self.base / f"independent-{mode}.root"
+                if not raw.exists():
+                    subprocess.run([self.base / "fixture", raw, mode, "0", "0", "MONASH", "0", "1024"],
+                                   check=True, env=env)
+                campaign["accepted_source"]["activity_eta"] = enabled
+                row.update(raw_sha256=sha256(raw), bytes=raw.stat().st_size)
+                metadata = run.inspect_raw(analyzer, env, raw)
+                if diagnostic is None:
+                    run.validate_raw(validator, env, raw, row, campaign, metadata)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "raw validator rejected"):
+                        run.validate_raw(validator, env, raw, row, campaign, metadata)
+                # Challenge the native reader independently of the validator.
+                run.write_spec(spec, [{"manifest_row": row}], [raw], [metadata], campaign, "a" * 64)
+                output = self.base / f"shard-{mode}-{enabled}.root"
+                result = subprocess.run([analyzer, "write", spec, output, contract],
+                                        env=env, capture_output=True, text=True)
+                if diagnostic:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(diagnostic, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs[mode] = self._read_oracle(output)
+        self.assertEqual(outputs["eta_valid"]["schemas"], outputs["valid"]["schemas"])
+        self.assertEqual(outputs["eta_valid"]["rows"], outputs["valid"]["rows"])
 
     def test_source_scientific_identity_survives_regrouping(self):
         combined = json.loads(self.receipt.read_text(encoding="utf-8"))

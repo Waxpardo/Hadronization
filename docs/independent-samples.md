@@ -123,7 +123,12 @@ Its length must equal `multiplicity_primary_charged_all_v1`. The validator
 and intake check both finite counts. This supports changing η after generation
 while keeping the pT threshold and particle selection fixed.
 
-After verified generation, point `study run` at the **sample root** and
+The native `sample run --stage analyze` accepts the extended raw files
+when the frozen policy enables them. Its shards and downstream queries
+still use the two validated counts within |η| ≤ 1 and |η| ≤ 4. Keep the raw
+files for studies with other charged activity windows.
+
+After verified generation, point `study run --raw` at the **sample root** and
 provide the independent definition pin. For unequal tune targets, add
 `--events-per-tune N` with a common prefix available in every tune.
 Intake cycles events through ten blocks per tune. Choose a positive multiple

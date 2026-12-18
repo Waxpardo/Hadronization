@@ -129,8 +129,17 @@ uses common net-pair weights to check sensitivity to activity mixtures.
 
 ## Matched study controls
 
-Run the [published study](studies.md) with `--profiles 0 1 2`. To recompute
-1,188 paired acceptance estimates from that verified study, use
+Set `ANALYZED` to the directory containing the 323 accepted ROOT shards and
+their receipts. Choose a new external `STUDY` directory. Use the full sample
+and leave the η windows and percentile boundaries at their defaults. This
+[study](studies.md) also supplies the numerical comparison below.
+
+    ./hadronization run --analyzed "$ANALYZED" --published --profiles 0 1 2 \
+      --reference MONASH --output "$STUDY"
+
+Save the printed manifest digest as `STUDY_SHA`. Set `FIGURES` to
+`data/results/figures` and `NEW_CSV` to a fresh external path. To recompute
+the 1,188 paired acceptance estimates, run
 
     ./hadronization inference "$FIGURES/balance.json.gz" "$STUDY" "$NEW_CSV" \
       --study-sha "$STUDY_SHA"
@@ -141,21 +150,24 @@ both heavy-particle η cuts are removed. The intervals are exploratory.
 
 ## Compare the portable study against the accepted numerical archive
 
-For this regression use the full published ledger, all three tunes, profile
-0, the original percentiles and MONASH as reference. Keep the printed study
-pin. Run these checks from the checkout on a compute node with PyROOT.
+Use profile 0 and the projection contrasts from the [matched study](#matched-study-controls).
+Run these checks from the checkout on a compute node with PyROOT.
 
-    ./hadronization study verify "$OUT" --sha256 "$STUDY_SHA"
+    ./hadronization study verify "$STUDY" --sha256 "$STUDY_SHA"
     N=data/results/numerical/numerics.root
     python3 -B tests/epjc_projection_parity.py data/results/figures "$N" \
-      "$OUT/projections.json" --balance "$OUT/balance-0.json" \
-      --contrasts "$OUT/projection-comparisons.csv"
+      "$STUDY/projections.json" --balance "$STUDY/balance-0.json" \
+      --contrasts "$STUDY/projection-comparisons.csv"
     python3 -B tests/epjc_accounting.py "$ANALYZED" "$N"
 
 The first numerical check covers 57,710 archived points and 48 companion
-values. This includes 12,120 signed-yield points and their ratios. The extra
-charm channels with beauty content, second activity window, integrated
-baryon-to-meson ratios and additional angular channels extend the archive.
+values. These include 7,272 signed yields and 4,848 ratios between tunes. For the
+3,374 yields with no pairs, `zero_support_spread_checked` counts comparisons
+of the retained zero jackknife spread with the historical archive. The study
+withholds their quoted errors. The one populated channel with zero spread
+keeps its original precision status. The extra charm channels with beauty
+content, second activity window, integrated baryon-to-meson ratios and
+additional angular channels extend the archive.
 An empty common multiplicity tail has a defined probability of zero in
 each tune and an undefined ratio. Count those bins separately from explicit
 CSV rows.
