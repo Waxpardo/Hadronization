@@ -3808,6 +3808,16 @@ def canonical_root_archive(path, drawing_record):
     finally:
         temporary.unlink(missing_ok=True)
 
+def balance_api():
+    # The CLI can also run as a script from an unrelated working directory.
+    sys.path.insert(0, str(ROOT))
+    try:
+        from pipeline.epjc import workflow
+        return workflow
+    finally:
+        sys.path.pop(0)
+
+
 def render_artifacts(pages):
     paths = list((pages / 'pdfs').glob('*.pdf')) + list((pages / 'pngs').glob('*.png'))
     pdfs = {p.stem for p in paths if p.suffix == '.pdf'}
@@ -3815,6 +3825,10 @@ def render_artifacts(pages):
     if not pdfs or pdfs != pngs:
         raise ValueError('PDF/PNG stem correspondence differs')
     paths += [pages / CANVAS_NAME, pages / RECORD_NAME]
+    if (pages / 'balance.json.gz').exists():
+        api = balance_api()
+        paths.append(pages / api.INPUT)
+        paths.extend(pages / 'tables' / (key+'.csv') for key in api.TABLES)
     for name in ('trigger-comparison.root', 'baryon-meson-comparison.root',
                  'baryon-meson-comparison.csv'):
         companion = pages / name
@@ -3833,11 +3847,15 @@ def promote_render_pages(pages, output):
     try:
         for name in IMAGE_LAYOUT.values():
             (output / name).mkdir(mode=0o700)
+        if (pages / 'tables').exists():
+            (output / 'tables').mkdir(mode=0o700)
         for path in paths:
             regular_file(path, "staged render page")
             target = output / path.relative_to(pages)
             os.link(str(path), str(target))
             fsync_file(target)
+        if (output / 'tables').exists():
+            fsync_directory(output / 'tables')
         for name in IMAGE_LAYOUT.values():
             fsync_directory(output / name)
         fsync_directory(output)
@@ -3998,6 +4016,13 @@ def cold_render_manifest(args, payload, config, config_sha, build, plan,
             'csv_sha256': sha_file(pages / 'baryon-meson-comparison.csv'),
             'recipe_sha256': baryon_meson['recipe_sha256'],
             'family_manifest_sha256': baryon_meson['family_manifest_sha256']}
+    balance = getattr(args, '_balance', None)
+    if balance is not None:
+        result["balance"] = balance
+        if not getattr(args, 'role', None):
+            result["roles"].append(balance['role'])
+        else:
+            result["resolved_pages"].extend(balance['pages'])
     result["source_sha256"] = {name: sha_file(ROOT / name)
                                for name in drawing_source_files(payload["schema"], result)}
     return result
@@ -4287,6 +4312,8 @@ def selected_drawing_plan(args, payload, context, adapter, config, *, verify=Fal
         if len(requested) != len(set(requested)):
             raise ValueError("duplicate figure role; select each role only once")
         known = {page["role"] for page in plan["pages"]} | set(COMPANION_ROLES)
+        if getattr(args, 'balance', None):
+            known.add(balance_api().ROLE)
         if set(requested) - known:
             raise ValueError("unknown figure role(s): " + ", ".join(sorted(set(requested) - known))
                              + "; use plot list")
@@ -4297,6 +4324,8 @@ def selected_drawing_plan(args, payload, context, adapter, config, *, verify=Fal
         add_baryon_meson_comparison(args, payload, context, adapter, config, plan, verify=verify)
     if requested:
         unavailable = set(requested) - {page["role"] for page in plan["pages"]}
+        if getattr(args, 'balance', None):
+            unavailable.discard(balance_api().ROLE)
         if unavailable:
             raise ValueError("requested figure requires its saved comparison companion: "
                              + ", ".join(sorted(unavailable)))
@@ -4311,7 +4340,7 @@ def resolve_cold_inputs(args, *, verify=False):
         fields = ("numerics_root", "expected_root_sha256", "expected_value_sha256",
                   "trigger_comparison_root", "expected_trigger_comparison_sha256",
                   "baryon_meson_comparison_root", "expected_baryon_meson_comparison_sha256",
-                  "family_products", "family_manifest_sha256")
+                  "family_products", "family_manifest_sha256", "balance", "expected_balance_sha256")
         if any(getattr(args, field, None) is not None for field in fields):
             raise ValueError("use --results or explicit numerical and companion pins")
         saved = saved_results(args)
@@ -4338,6 +4367,16 @@ def resolve_cold_inputs(args, *, verify=False):
                 setattr(args, name, value)
     elif getattr(args, "result_manifest_sha256", None):
         raise ValueError("--result-manifest-sha256 requires --results")
+    balance = getattr(args, 'balance', None)
+    if bool(balance) != bool(getattr(args, 'expected_balance_sha256', None)):
+        raise ValueError("pair --balance with --expected-balance-sha256")
+    if balance:
+        reject_symlink_components(balance, "balance")
+        regular_file(balance, "full-flavour balance")
+        if sha_file(balance) != args.expected_balance_sha256:
+            raise ValueError("balance differs from its trusted pin")
+        if getattr(args, 'role', None) and balance_api().ROLE not in args.role:
+            raise ValueError("balance input supplied without its selected figure role")
     for destination in work_destinations:
         reject_symlink_components(destination, "plot work directory")
     # Recursive mkdir must use the checked destination without discarded prefixes.
@@ -4385,6 +4424,9 @@ def render_cold(args):
     output = args.output.resolve(strict=False)
     if output.exists():
         raise ValueError("no-overwrite cold plot output collision")
+    if getattr(args, 'balance', None) and args.role == [balance_api().ROLE]:
+        return balance_api().build(args.balance, args.expected_balance_sha256, output,
+                                   args.expected_root_sha256)
     payload = cold_numerics(args)
     if args.plot_config is None:
         args.plot_config = sample_plot_config(payload)
@@ -4425,6 +4467,9 @@ def render_cold(args):
                             pages / 'baryon-meson-comparison.root')
             (pages / 'baryon-meson-comparison.csv').write_bytes(
                 comparison_api.csv_bytes(args._baryon_meson))
+        if getattr(args, 'balance', None):
+            args._balance = balance_api().render(pages, args.balance, args.expected_balance_sha256,
+                                                 args.expected_root_sha256)
         manifest = cold_render_manifest(args, payload, config, config_sha,
                                         build, plan, pages, record, pdf_export, png_export)
         atomic_json(pages / "manifest.json", manifest)
@@ -4456,8 +4501,27 @@ def verify_cold_files(args, payload, config_sha, build, plan, output,
     expected_pages = {page["filename"] for page in plan["pages"]}
     actual_pages = {path.name for path in (output / 'pdfs').glob("*.pdf")}
     actual_pngs = {path.stem + '.pdf' for path in (output / 'pngs').glob('*.png')}
-    if (expected_pages != actual_pages or expected_pages != actual_pngs or
-            len(expected_pages) != len(plan['pages'])):
+    if len(expected_pages) != len(plan['pages']):
+        raise ValueError("duplicate ROOT page")
+    if 'balance' in manifest:
+        api = balance_api()
+        binding = manifest['balance']
+        if (expected_pages.intersection(api.PAGES) or
+                binding['science_content_sha256'] != payload['science_content_sha256'] or
+                (getattr(args, 'role', None) and api.ROLE not in args.role)):
+            raise ValueError("inconsistent full-flavour page scope")
+        api.verify_members(output, binding, args.expected_root_sha256)
+        if getattr(args, 'balance', None):
+            saved = args.balance.read_bytes()
+            if args.balance.suffix == '.gz':
+                saved = gzip.decompress(saved)
+            if saved != gzip.decompress((output/api.INPUT).read_bytes()):
+                raise ValueError("balance differs from the saved input")
+        args._balance = binding
+        expected_pages.update(api.PAGES)
+    elif getattr(args, 'balance', None) or (output/'balance.json.gz').exists():
+        raise ValueError("full-flavour binding missing")
+    if expected_pages != actual_pages or expected_pages != actual_pngs:
         raise ValueError("cold page role/fileset differs")
     record = gzip.decompress((output / RECORD_NAME).read_bytes())
     if (manifest["drawing_record_sha256"] != sha_bytes(record) or
@@ -4782,6 +4846,15 @@ def verify_render_cold(args):
         manifest = json_file(locator)
         if manifest.get("schema") == SUBSET_FIGURE_SCHEMA and not args.role:
             args.role = manifest["roles"]
+    if locator.is_file() and manifest.get('schema') == 'hadronization_full_flavour_figures_v1':
+        api = balance_api()
+        if args.role and args.role != [api.ROLE]:
+            raise ValueError('incorrect balance role')
+        args.role = [api.ROLE]
+        resolve_cold_inputs(args, verify=True)
+        api.verify(args.output, args.expected_manifest_sha256, args.expected_root_sha256)
+        print('Full-flavour figures verified')
+        return
     resolve_cold_inputs(args, verify=True)
     payload = cold_numerics(args)
     if args.plot_config is None:
@@ -4808,6 +4881,8 @@ def cold_inputs(parser, *, comparison=True):
         parser.add_argument("--result-manifest-sha256", help=RESULT_PIN_HELP)
         parser.add_argument("--role", "--figure", action="append",
                             help="select a figure role (repeat to add more); see plot list")
+        parser.add_argument('--balance', type=Path, help='full-flavour numerical companion (JSON or gzip)')
+        parser.add_argument('--expected-balance-sha256', help='trusted balance digest')
         parser.add_argument('--trigger-comparison-root', type=Path,
                             help='optional numerical ROOT from reduce compare-triggers')
         parser.add_argument('--expected-trigger-comparison-sha256',

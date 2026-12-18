@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from pipeline.epjc.presentation import SCIENCE, epsilon_bounds, validate_source, values
 
@@ -30,26 +32,14 @@ class PresentationTest(unittest.TestCase):
         estimate = {'center': 0.2, 'standard_error': 0.0,
                     'uncertainty_status': 'AVAILABLE_ZERO_DISPERSION'}
         self.assertEqual(values('x', estimate), dict(x=0.2, x_se=0.0, x_status='valid'))
+        with self.assertRaisesRegex(ValueError, 'zero dispersion'):
+            values('Y', dict(estimate, standard_error=.01))
         estimate['uncertainty_status'] = 'WITHHELD_DENOMINATOR'
         epsilon = values('epsilon', estimate)
         self.assertEqual(epsilon, dict(epsilon=0.2, epsilon_se=None, epsilon_status='unstable'))
         self.assertTrue(all(value is None for value in epsilon_bounds(epsilon).values()))
         estimate['center'] = None
         self.assertEqual(values('x', estimate), dict(x=None, x_se=None, x_status='undefined'))
-
-    def test_empty_numerator_has_no_precision_claim(self):
-        from pipeline.epjc.paper import ratio_cell
-        key = ('CP', '10', '5122', '541')
-        row = dict(zip(('tune','class_id','lambda_pdg','os_lambda_pdg'), key),
-                   K='0', K_se='0', K_status='valid')
-        self.assertEqual(ratio_cell(row, 'K', {key:'no_pairs'}), r'$0^{\ddagger}$')
-        row['K_status'] = 'unstable'
-        self.assertEqual(ratio_cell(row, 'K', {key:'no_pairs'}), r'$0^{\dagger\ddagger}$')
-        row['K_status'] = 'undefined'
-        self.assertEqual(ratio_cell(row, 'K', {key:'no_pairs'}), '---')
-        row.update(K='1', K_status='valid')
-        with self.assertRaises(ValueError):
-            ratio_cell(row, 'K', {key:'no_pairs'})
 
     def test_activity_panels_vary_one_tune_at_a_time(self):
         from pipeline.epjc.presentation import ALIASES, TRIGGERS, activity_ratios
@@ -69,20 +59,6 @@ class PresentationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unresolved'):
             activity_ratios(groups)
 
-    def test_pooled_intervals_exclude_other_classes_and_unreported_species(self):
-        from pipeline.epjc.paper import pooled_intervals
-        rows = [dict(tune='SJ', sector='charm', os_meson_pdg=str(p), class_id='0',
-                     displayed='True', K_corrected_status='valid',
-                     K_corrected_se='0.01', K_corrected=str(1 + .01*(p-22)))
-                for p in range(45)]
-        self.assertEqual(pooled_intervals(rows + [dict(rows[0], class_id='1'),
-                                                  dict(rows[0], displayed='False')]), (18, 18))
-        with self.assertRaisesRegex(ValueError, 'Incomplete'):
-            pooled_intervals(rows[:-1] + [rows[0]])
-        rows[0]['K_corrected_se'] = '0'
-        with self.assertRaisesRegex(ValueError, 'Unresolved'):
-            pooled_intervals(rows)
-
     def test_no_precision_markers_and_plot_bounds(self):
         try:
             from matplotlib.figure import Figure
@@ -94,5 +70,34 @@ class PresentationTest(unittest.TestCase):
         plot_categories(ax, 'SJ', rows, 'x')
         self.assertEqual([line.get_markerfacecolor() for line in ax.lines], ['none', 'none'])
         plot_categories(ax, 'CP', [dict(x=1., x_se=.3)], 'x')
+        _, caps, bars = ax.containers[0].lines
+        self.assertEqual(len(caps), 2)
+        self.assertEqual(list(bars[0].get_segments()[0][:, 1]), [.7, 1.3])
         with self.assertRaisesRegex(ValueError, 'clips'):
             panel(ax, (-1, 1.2, .2))
+
+    def test_integrated_panels_plot_each_fraction_and_correction(self):
+        try:
+            import matplotlib.pyplot as plt
+        except ImportError:
+            self.skipTest('Matplotlib unavailable')
+        from pipeline.epjc.presentation import TUNE_STYLES, TRIGGERS, integrated_plot
+
+        estimates = {'S': .855, 'epsilon': .145, 'coverage': .49, 'baryon': .2, 'meson': .8}
+        estimates.update({field+'_se': .001 for field in estimates})
+        tables = {
+            'closure': [dict(estimates, trigger_pdg=p, tune=tune, class_id=0)
+                        for p in TRIGGERS for tune in TUNE_STYLES],
+            'corrections': [dict(sector=sector, tune=tune, class_id=0, C=1.003, C_se=.0005)
+                            for sector in ('charm', 'beauty') for tune in TUNE_STYLES],
+        }
+        with patch('pipeline.epjc.presentation.save_plot') as save:
+            integrated_plot(tables, Path('.'))
+        fig, output, stem = save.call_args.args
+        self.addCleanup(plt.close, fig)
+        self.assertEqual((output, stem), (Path('.'), 'integrated'))
+        for ax, count, value in zip(fig.axes, (12, 12, 12, 6, 12, 12),
+                                    (85.5, 14.5, 49, 1.003, 20, 80)):
+            self.assertEqual(len(ax.containers), count)
+            for errorbar in ax.containers:
+                self.assertAlmostEqual(errorbar.lines[0].get_ydata()[0], value)

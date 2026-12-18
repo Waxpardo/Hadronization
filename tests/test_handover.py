@@ -348,7 +348,10 @@ class SavedResultSelection(unittest.TestCase):
     def test_published_catalog_roles_and_no_manual_pins(self):
         saved = results.SavedResults()
         roles = saved.roles()
+        from pipeline.epjc.workflow import ROLE, PAGES
+        self.assertEqual(roles.pop(ROLE), list(PAGES))
         self.assertEqual(sum(map(len, roles.values())), 71)
+        self.assertIn("balance", saved.plot_inputs([ROLE]))
         self.assertIn(results.TRIGGER_COMPARISON, roles)
         self.assertIn(results.BARYON_MESON_COMPARISON, roles)
         resolved = saved.plot_inputs(["multiplicity.composite"])

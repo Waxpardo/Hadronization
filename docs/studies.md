@@ -3,7 +3,7 @@
 Use `study run` for existing simulations with unit weights and the same
 positive number of successful events per tune. Check beam energy, selection,
 decays, particle content and stream independence before combining tunes.
-For the original 71 figure pairs, use [paper reproduction](paper.md#reproduce-from-retained-merged-data).
+For the 71 original and 12 A–D figure pairs, use [paper reproduction](paper.md#reproduce-from-retained-merged-data).
 
 Run from the checkout with Python 3.9+, CERN ROOT, `root-config` and a
 compatible C++17 compiler. Set `WORK` to an existing writable directory
@@ -97,13 +97,27 @@ To reuse counts for other class boundaries or profiles, run the
 ## Verify and reuse results
 
 Save the final printed manifest digest separately as `STUDY_SHA`. Set `OUT`
-to the study directory. Plotting requires Matplotlib.
+to the study directory. Use Matplotlib, Ghostscript and Poppler for paired figures.
 
 ```sh
 ./hadronization study verify "$OUT" --sha256 "$STUDY_SHA"
 ./hadronization study inspect "$OUT" --sha256 "$STUDY_SHA"
-./hadronization study plot "$OUT" --sha256 "$STUDY_SHA" --output "$WORK/study.pdf"
+./hadronization study plot "$OUT" --sha256 "$STUDY_SHA" --output "$WORK/study-figures"
 ```
+
+The output directory must be new, with an existing parent. It contains paired
+images in `figures/pdfs` and `figures/pngs`. The `figures/manifest.json` file
+records the input study SHA-256, the tune for each pair, and both image SHA-256
+digests. Balance pairs also record the profile. Tune numbers in filenames follow
+the manifest's tune order.
+
+The balance figures show the full integrated balance and closure deficit,
+displayed coverage, baryon and meson fractions, and closure correction across
+activity classes. The displayed channel fractions and raw and corrected
+trigger ratios use the pooled class. Points use the stored centers and
+jackknife standard errors. Foot marks identify missing estimates and absent
+support. The projection summaries are included when available. A new
+`.pdf` output path still writes the legacy single-PDF summary.
 
 The `hadronization_tune_study_v2` manifest records the selection, requested
 and actual exposure, source and recipe hashes, Python and ROOT versions,

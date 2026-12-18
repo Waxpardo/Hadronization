@@ -7,7 +7,7 @@ import tempfile
 from pipeline.locations import _verify_execution_attestations
 from pipeline.results import SavedResults
 from .study import stage
-from .workflow import ROOT, digest
+from .workflow import ROOT, PAGES, digest
 
 KEYS = ('campaign_state', 'source_ledger_status', 'scientific_request_sha256',
         'science_content_sha256', 'class_boundary_deletions', 'points',
@@ -28,12 +28,24 @@ def check_numerical(expected, directory):
     return actual
 
 
-def check_figures(old, new):
+def check_figures(old, new, *, require_balance=False):
     def pages(path):
         info = load(path/'manifest.json')
         rows = info['image_pairs']
         result = {(r['pdf'], r['png']): r for r in rows}
-        if info['state'] != 'COMPLETE' or len(result) != len(rows) or len(rows) != 71:
+        if info['state'] != 'COMPLETE' or len(result) != len(rows):
+            raise ValueError('incomplete historical page domain')
+        if 'balance' in info:
+            if info['balance']['pages'] != list(PAGES):
+                raise ValueError('unexpected balance page domain')
+            for name in PAGES:
+                key = 'pdfs/'+name, 'pngs/'+Path(name).stem+'.png'
+                if key not in result or not all((path/item).is_file() for item in key):
+                    raise ValueError('incomplete balance page domain')
+                result.pop(key)
+        elif require_balance and path == new:
+            raise ValueError('missing balance figure binding')
+        if len(result) != 71:
             raise ValueError('incomplete historical page domain')
         return result
 
@@ -48,7 +60,7 @@ def check_figures(old, new):
             for kind in ('pdf','png')}
 
 
-def render_verified(numerical, report, published_figures, plot_config, work, figures):
+def render_verified(numerical, report, published_figures, plot_config, work, figures, balance=None):
     """Rebuild both supplemental pages from the same verified parent as the core pages."""
     from pipeline.reduce.projection import digest as recipe_digest
     accepted = load(published_figures / 'manifest.json')
@@ -69,6 +81,8 @@ def render_verified(numerical, report, published_figures, plot_config, work, fig
               '--recipe-sha256', digest(recipe), '--work-root', work/name, '--output', output)
         bindings.extend(['--'+name+'-comparison-root', output,
                          '--expected-'+name+'-comparison-sha256', digest(output)])
+    if balance is not None:
+        bindings.extend(['--balance', balance, '--expected-balance-sha256', digest(balance)])
     stage('plot', 'render-cold', *parent, *bindings, *families,
           '--plot-config', plot_config, '--work-dir', work/'plot', '--output', figures)
 
@@ -107,9 +121,14 @@ def reproduce(args):
         for p in (saved.directory/'numerical/exports').iterdir():
             if p.name != 'receipt.json' and digest(p) != digest(numerical/'exports'/p.name):
                 raise ValueError('published export differs for ' + p.name)
+        balance = (out if args.compute_only else work)/'balance.json'
+        stage('epjc-balance', '--numerical-dir', numerical, '--numerical-sha', nsha,
+              '--merged-index', merge['locator'], '--merged-sha', merge['sha256'], '--output', balance)
+        bsha = digest(balance)
         figures = work/'figures'
         plot_config = saved.file('config/plot.json')
-        render_verified(numerical, report, saved.directory/'figures', plot_config, work, figures)
+        render_verified(numerical, report, saved.directory/'figures', plot_config, work, figures,
+                        None if args.compute_only else balance)
         package = out/'paper'
         stage('package', 'build', '--numerical', numerical, '--numerical-manifest-sha256', nsha,
               '--figures', figures, '--figure-manifest-sha256', digest(figures/'manifest.json'),
@@ -117,20 +136,14 @@ def reproduce(args):
         psha = digest(package/'manifest.json')
         stage('package', 'verify', '--package', package, '--manifest-sha256', psha,
               '--work-dir', work/'verify')
-        images = check_figures(saved.directory/'figures', package/'figures')
-        balance = out/'balance.json'
-        stage('epjc-balance', '--numerical-dir', numerical, '--numerical-sha', nsha,
-              '--merged-index', merge['locator'], '--merged-sha', merge['sha256'], '--output', balance)
-        bsha = digest(balance)
+        images = check_figures(saved.directory/'figures', package/'figures', require_balance=not args.compute_only)
         if not args.compute_only:
-            extra = []
-            if args.study or args.controls:
-                extra = ['--study' if args.study else '--controls', args.study or args.controls,
-                         '--control-sha', args.control_sha]
-            stage('paper', 'build', '--balance', balance, '--sha256', bsha,
-                  '--output', out/'supplement', *extra)
+            with gzip.open(package/'figures/balance.json.gz') as stream:
+                if stream.read() != balance.read_bytes():
+                    raise ValueError('packaged balance differs from computed result')
         receipt = dict(verified_package_sha256=psha, numerical_sha256=nsha, balance_sha256=bsha,
                        science_content_sha256=report['science_content_sha256'], points=report['points'],
-                       identical_drawing_plans=71, byte_identical_images=images)
+                       identical_drawing_plans=71, byte_identical_images=images,
+                       balance_image_pairs=0 if args.compute_only else len(PAGES))
         (out/'replay.json').write_text(json.dumps(receipt, indent=2))
         print(json.dumps(receipt))

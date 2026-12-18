@@ -1,7 +1,4 @@
 """Export publication tables and figures from a verified EPJC balance JSON."""
-import argparse
-import csv
-import gzip
 import hashlib
 import json
 import math
@@ -26,6 +23,12 @@ ALIASES = dict(zip(('MONASH', 'JUNCTIONS', 'CLOSEPACKING'), ('Monash', 'SJ', 'CP
 TRIGGER_NAMES = dict(zip(TRIGGERS, ('D0', 'Lambda_c+', 'B+', 'Lambda_b0')))
 COMPARISON_CLASSES = (0, 1, 6, 10, 2, 3, 4, 5, 7, 8, 9, 11)
 BONFERRONI_T9 = 5.045639667266529
+PAPER_PLOTS = (
+    'integrated', 'deficit-evolution', 'coverage-evolution', 'baryon-evolution',
+    'closure-meson-evolution', 'partner-fractions', 'trigger-ratio', 'trigger-activity',
+    'channels-charm-mesons', 'channels-charm-baryons',
+    'channels-beauty-mesons', 'channels-beauty-baryons',
+)
 
 
 def validate_source(data):
@@ -48,6 +51,9 @@ def validate_source(data):
 
 def values(name, estimate):
     center = estimate['center']
+    if (estimate['uncertainty_status'] == 'AVAILABLE_ZERO_DISPERSION'
+            and estimate['standard_error'] != 0):
+        raise ValueError(f'Nonzero error labelled zero dispersion for {name}')
     available = estimate['uncertainty_status'].startswith('AVAILABLE')
     status = 'undefined' if center is None else 'valid' if available else 'unstable'
     return {name: center, name + '_se': estimate['standard_error'] if status == 'valid' else None,
@@ -200,7 +206,8 @@ TRIGGER_LABELS = (r'$\mathrm{D}^0$', r'$\Lambda_{\mathrm{c}}^+$',
                   r'$\mathrm{B}^+$', r'$\Lambda_{\mathrm{b}}^0$')
 
 
-def publication_panels(titles, xlabel, *, height, bottom, sharey=True, stack=(1,)):
+def publication_panels(titles, xlabel, *, height, bottom, sharey=True, stack=(1,),
+                       row_space=0, bottom_letters=(), sparse=False):
     """Two columns with a shared sample caption, tune key and category title."""
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -209,8 +216,9 @@ def publication_panels(titles, xlabel, *, height, bottom, sharey=True, stack=(1,
     fig, grid = plt.subplots(len(stack), 2, figsize=(18 / 2.54, height), squeeze=False,
                              sharey='row' if sharey else False,
                              gridspec_kw={'height_ratios': stack})
-    fig.subplots_adjust(left=.097, right=.983, bottom=bottom, top=1 - .43 / height,
-                        wspace=0 if sharey else .25, hspace=0)
+    left, right = .112, .983
+    fig.subplots_adjust(left=left, right=right, bottom=bottom, top=1 - .74 / height,
+                        wspace=0 if sharey else .35, hspace=row_space)
     axes = grid[0]
     for ax, title in zip(axes, titles):
         ax.set_title(title, loc='left', size=9, pad=8)
@@ -222,24 +230,28 @@ def publication_panels(titles, xlabel, *, height, bottom, sharey=True, stack=(1,
         ax.tick_params(which='minor', length=2.5)
         ax.tick_params(axis='x', length=2.5)
         ax.yaxis.set_minor_locator(AutoMinorLocator(5))
-        ax.annotate(letter, (0, 1), xycoords='axes fraction', xytext=(7, -6),
-                    textcoords='offset points', va='top')
-    caption = (r'PYTHIA-8.317; pp, $\sqrt{s}=13.6$ TeV' '\n'
+        if i in bottom_letters:
+            ax.annotate(letter, (0, 0), xycoords='axes fraction', xytext=(5, 5),
+                        textcoords='offset points', va='bottom')
+        else:
+            ax.annotate(letter, (0, 1), xycoords='axes fraction', xytext=(5, -5),
+                        textcoords='offset points', va='top')
+    caption = (r'PYTHIA-8.317, pp at $\sqrt{s}=13.6$ TeV' '\n'
                r'Hard $\mathrm{c\bar{c}}$, $\mathrm{b\bar{b}}$; '
                r'$\hat{p}_{\mathrm{T}}\geq 2$ GeV/$c$; $|\eta|\leq 4$')
     if xlabel == ACTIVITY:
         caption += '\n' + r'$N_{\mathrm{ch}}$: $p_{\mathrm{T}}>0.15$ GeV/$c$; $|\eta|\leq 4$'
-    axes[0].annotate(caption, (0, 1), xycoords='axes fraction', xytext=(23, -6),
-                     textcoords='offset points', va='top', fontsize=8, linespacing=1.35)
+    fig.text(left, 1 - .09 / height, caption, va='top', fontsize=8, linespacing=1.25)
     handles = [Line2D([], [], color=color, marker=marker, markersize=3.2,
                       markeredgewidth=0, linewidth=.6, label=tune)
                for tune, (color, marker, _) in TUNE_STYLES.items()]
-    legend_left = len(stack) == 4
-    axes[1].legend(handles=handles, loc='upper left' if legend_left else 'upper right',
-                   bbox_to_anchor=(.08 if legend_left else .94, .97),
-                   handlelength=1, handletextpad=.25, borderpad=.4,
-                   labelspacing=.6, frameon=False)
-    fig.text(.54, .11 / height, xlabel, ha='center', va='bottom')
+    fig.legend(handles=handles, loc='upper right', bbox_to_anchor=(right, 1 - .06 / height),
+               ncol=3, handlelength=1, handletextpad=.35, columnspacing=1.15, frameon=False)
+    if sparse:
+        fig.text(.977, 1 - .28 / height, 'Open markers indicate unresolved precision',
+                 ha='right', va='top', fontsize=8)
+    if xlabel:
+        fig.text((left+right)/2, .11 / height, xlabel, ha='center', va='bottom')
     return fig, axes if len(stack) == 1 else grid
 
 
@@ -248,7 +260,7 @@ def plot_categories(ax, tune, rows, field, *, scale=1):
     color, marker, offset = TUNE_STYLES[tune]
     width = ax.get_window_extent().width * 72 / ax.figure.dpi / len(rows)
     # Keep nearly coincident markers distinguishable even in the 11-class view.
-    offset *= max(1., 3.5 / (.08 * width))
+    offset *= max(1., 4.4 / (.08 * width))
     for i, row in enumerate(rows):
         if row[field] is None:
             continue
@@ -261,8 +273,8 @@ def plot_categories(ax, tune, rows, field, *, scale=1):
             continue
         ax.hlines(center, i - .5, i + .5, color=color, linewidth=.6)
         ax.errorbar(i + offset, center, yerr=scale * se,
-                    color=color, marker=marker, ms=3.2, markeredgewidth=0,
-                    linestyle='none', elinewidth=.85, capsize=0, zorder=3)
+                    color=color, marker=marker, ms=2.8, markeredgewidth=0,
+                    linestyle='none', elinewidth=.85, capsize=1.8, capthick=.7, zorder=3)
     ax.set_xlim(-.5, len(rows) - .5)
 
 
@@ -271,7 +283,6 @@ def save_plot(fig, output, name):
 
     try:
         fig.savefig(output / f'{name}.pdf', metadata={'CreationDate': None, 'ModDate': None})
-        fig.savefig(output / f'{name}.png', dpi=300)
     finally:
         plt.close(fig)
 
@@ -283,14 +294,23 @@ BEAUTY = {521: r'\mathrm{B}^-', 511: r'\bar{\mathrm{B}}^0',
           531: r'\bar{\mathrm{B}}_{\mathrm{s}}^0', 541: r'\mathrm{B}_{\mathrm{c}}^-',
           5122: r'\Lambda_{\mathrm{b}}^0', 5112: r'\Sigma_{\mathrm{b}}^-',
           5212: r'\Sigma_{\mathrm{b}}^0', 5222: r'\Sigma_{\mathrm{b}}^+'}
+BEAUTY_BARYON_PARTNERS = {
+    521: r'\mathrm{B}^+', 511: r'\mathrm{B}^0', 531: r'\mathrm{B}_{\mathrm{s}}^0',
+    541: r'\mathrm{B}_{\mathrm{c}}^+', 5122: r'\bar{\Lambda}_{\mathrm{b}}^0',
+    5112: r'\bar{\Sigma}_{\mathrm{b}}^+', 5212: r'\bar{\Sigma}_{\mathrm{b}}^0',
+    5222: r'\bar{\Sigma}_{\mathrm{b}}^-',
+}
 
 # Common scales within each comparison. Activity increases to the right.
 CLASSES_ASC = tuple(range(11, 0, -1))
 ACTIVITY = 'Multiplicity Percentile Interval (%)'
 ACTIVITY_PANELS = (
-    ('epsilon', 'deficit-evolution', r'$\epsilon_t$ (%)', (8, 30, 4), (.84, 1.34, .15)),
-    ('coverage', 'coverage-evolution', r'$D_t/S_t$ (%)', (25, 80, 10), (.84, 1.78, .25)),
-    ('baryon', 'baryon-evolution', r'$F_t$ (%)', (0, 48, 10), (.3, 11.8, 3)),
+    ('epsilon', 'deficit-evolution', r'$\epsilon_t^{(m)}$ (%)', (8, 30, 4), (.84, 1.34, .15)),
+    ('coverage', 'coverage-evolution',
+     r'$\sum_{a\in\mathrm{displayed}}Y_{t,a}^{(m)} / \sum_a Y_{t,a}^{(m)}$ (%)',
+     (25, 80, 10), (.84, 1.78, .25)),
+    ('baryon', 'baryon-evolution', r'$\sum_{a\in\mathrm{baryons}} b_{t,a}^{(m)}$ (%)',
+     (0, 48, 10), (.3, 11.8, 3)),
 )
 
 
@@ -313,8 +333,12 @@ def panel(ax, limits, *, unity=False, labels=None):
         ax.set_xticklabels([CLASSES[i] for i in CLASSES_ASC], rotation=90, fontsize=8.5)
     else:
         ax.set_xticks(range(len(labels)))
-        ax.set_xticklabels(['$'+s+'$' for s in labels.values()], fontsize=9)
-        ax.tick_params(axis='x', pad=9)
+        ax.set_xticklabels(labels, fontsize=9)
+        ax.tick_params(axis='x', pad=6)
+
+
+def species_labels(species):
+    return tuple(f'${label}$' for label in species.values())
 
 
 def activity_plots(tables, output):
@@ -323,11 +347,12 @@ def activity_plots(tables, output):
 
     absolute, relative = keyed('closure'), keyed('activity_ratios')
     d, lc, b, lb = TRIGGER_LABELS
+    trigger_pairs = (((421, d), (521, b)), ((4122, lc), (5122, lb)))
     for field, name, label, scale, comparison in ACTIVITY_PANELS:
-        fig, grid = publication_panels((d+' trigger', b+' trigger'), ACTIVITY,
+        fig, grid = publication_panels(tuple(title+' trigger' for _, title in trigger_pairs[0]), ACTIVITY,
                                        height=6.9, bottom=.125, stack=(3, 1.4, 3, 1.4))
-        for i, (pair, titles) in enumerate([((421, 521), (d, b)), ((4122, 5122), (lc, lb))]):
-            for j, (trigger, title) in enumerate(zip(pair, titles)):
+        for i, pair in enumerate(trigger_pairs):
+            for j, (trigger, title) in enumerate(pair):
                 upper, lower = grid[2*i, j], grid[2*i+1, j]
                 if i:
                     upper.annotate(title+' trigger', (0, 1), xycoords='axes fraction',
@@ -346,6 +371,28 @@ def activity_plots(tables, output):
         fig.align_ylabels(grid[:, 0])
         save_plot(fig, output, name)
 
+    fields = (
+        ('S', r'$\sum_a Y_{t,a}^{(m)}=1-\epsilon_t^{(m)}$ (%)', (75, 94, 4)),
+        ('meson', r'$\sum_{a\in\mathrm{mesons}} b_{t,a}^{(m)}$ (%)', (52, 100, 10)),
+    )
+    fig, grid = publication_panels((d+' trigger', b+' trigger'), ACTIVITY,
+                                   height=7.15, bottom=.12, stack=(1, 1, 1, 1), row_space=.17,
+                                   bottom_letters=(2, 3, 6, 7))
+    for i, pair in enumerate(trigger_pairs):
+        for j, (trigger, title) in enumerate(pair):
+            if i:
+                grid[2*i, j].set_title(title+' trigger', loc='left', size=9, pad=2)
+            for k, (field, label, bounds) in enumerate(fields):
+                ax = grid[2*i+k, j]
+                for tune in TUNE_STYLES:
+                    plot_categories(ax, tune, [absolute[c, trigger, tune] for c in CLASSES_ASC],
+                                    field, scale=100)
+                panel(ax, bounds)
+                if not j:
+                    ax.set_ylabel(label, fontsize=8.5)
+    fig.align_ylabels(grid[:, 0])
+    save_plot(fig, output, 'closure-meson-evolution')
+
 
 def trigger_plots(tables, output):
     rows = {(abs(r['os_meson_pdg']), r['class_id'], r['tune']): r
@@ -355,37 +402,42 @@ def trigger_plots(tables, output):
         raise ValueError('Incomplete or duplicate displayed channel domain')
     d, lc, b, lb = TRIGGER_LABELS
     titles = (lc+' trigger / '+d+' trigger', lb+' trigger / '+b+' trigger')
-    fields = (('K_raw', r'$K_a^{\mathrm{raw}}$'), ('K_corrected', r'$K_a^{\mathrm{corr}}$'))
+    fields = (('K_raw', r'$K_a^{\mathrm{raw}}$'),
+              ('K_corrected', r'$K_a^{\mathrm{corr}}=K_a^{\mathrm{raw}}/C$'))
     fig, grid = publication_panels(titles, 'Associate Species (meson trigger)',
                                    height=5.85, bottom=.13, stack=(1.18, 1))
     for i, (field, label) in enumerate(fields):
         for ax, labels in zip(grid[i], (CHARM, BEAUTY)):
             for tune in TUNE_STYLES:
                 plot_categories(ax, tune, [rows[p, 0, tune] for p in labels], field)
-            panel(ax, (.4, 1.65, .25), unity=True, labels=labels)
-        grid[i, 0].set_ylabel(label+' (integrated)')
+            panel(ax, (.4, 1.65, .25), unity=True, labels=species_labels(labels))
+        grid[i, 0].set_ylabel(label)
     save_plot(fig, output, 'trigger-ratio')
 
     fig, grid = publication_panels(titles, ACTIVITY, height=4.85, bottom=.18, stack=(2, 1))
-    for j, pdg in enumerate((4122, 5122)):
+    corrections = {(r['sector'], r['class_id'], r['tune']): r for r in tables['corrections']}
+    for j, (pdg, sector) in enumerate(((4122, 'charm'), (5122, 'beauty'))):
         for tune in TUNE_STYLES:
-            points = [rows[pdg, c, tune] for c in CLASSES_ASC]
-            plot_categories(grid[0, j], tune, points, 'K_corrected')
-            plot_categories(grid[1, j], tune, points, 'C')
+            plot_categories(grid[0, j], tune, [rows[pdg, c, tune] for c in CLASSES_ASC],
+                            'K_corrected')
+            plot_categories(grid[1, j], tune, [corrections[sector, c, tune] for c in CLASSES_ASC],
+                            'C')
         panel(grid[0, j], (.8, 1.7, .2), unity=True)
         panel(grid[1, j], (.966, 1.025, .01), unity=True)
-    grid[0, 0].set_ylabel(r'$K_{\Lambda}^{\mathrm{corr}}$')
-    grid[1, 0].set_ylabel(r'$C=S_L/S_M$')
+    grid[0, 0].set_ylabel(r'$K_{\Lambda}^{(m),\mathrm{corr}}=K_{\Lambda}^{(m),\mathrm{raw}}/C^{(m)}$')
+    grid[1, 0].set_ylabel(r'$C^{(m)}$')
     fig.align_ylabels(grid[:, 0])
     save_plot(fig, output, 'trigger-activity')
 
+    activity_labels = (r'$K_a^{(m),\mathrm{raw}}$',
+                       r'$K_a^{(m),\mathrm{corr}}=K_a^{(m),\mathrm{raw}}/C^{(m)}$')
     for sector, labels in [('charm', CHARM), ('beauty', BEAUTY)]:
         for kind, baryons in [('mesons', False), ('baryons', True)]:
             subset = [p for p in labels if (p >= 1000) == baryons]
-            titles = tuple(label + '   (' + sector + ')' for _, label in fields)
+            titles = tuple(label+' ('+sector+')' for label in activity_labels)
             fig, grid = publication_panels(titles, ACTIVITY, height=1.6*len(subset)+1.65,
                                            bottom=.11 if len(subset)==4 else .135,
-                                           stack=(1.35,)+(1,)*(len(subset)-1))
+                                           stack=(1.35,)+(1,)*(len(subset)-1), sparse=541 in subset)
             for i, pdg in enumerate(subset):
                 # The same range on the raw and normalised sides of each row.
                 if pdg == 541:
@@ -404,67 +456,70 @@ def trigger_plots(tables, output):
             save_plot(fig, output, 'channels-'+sector+'-'+kind)
 
 
+def integrated_plot(tables, output):
+    closure = {(r['trigger_pdg'], r['tune']): r for r in tables['closure'] if r['class_id'] == 0}
+    corrections = {(r['sector'], r['tune']): r for r in tables['corrections'] if r['class_id'] == 0}
+    fig, grid = publication_panels(('', ''), None, height=6.5, bottom=.07,
+                                   sharey=False, stack=(1, 1, 1), row_space=.33, bottom_letters=(5,))
+    fields = (
+        ('S', r'$\sum_a Y_{t,a}=1-\epsilon_t$ (%)', (81, 89, 2)),
+        ('epsilon', r'$\epsilon_t$ (%)', (11, 19, 2)),
+        ('coverage', r'$\sum_{a\in\mathrm{displayed}}Y_{t,a} / \sum_a Y_{t,a}$ (%)', (27, 64, 10)),
+        ('C', r'$C$', (.995, 1.012, .004)),
+        ('baryon', r'$\sum_{a\in\mathrm{baryons}} b_{t,a}$ (%)', (0, 42, 10)),
+        ('meson', r'$\sum_{a\in\mathrm{mesons}} b_{t,a}$ (%)', (58, 100, 10)),
+    )
+    sectors = ('charm', 'beauty')
+    for ax, (field, label, bounds) in zip(grid.flat, fields):
+        for tune in TUNE_STYLES:
+            if field == 'C':
+                plot_categories(ax, tune, [corrections[s, tune] for s in sectors], field)
+            else:
+                plot_categories(ax, tune, [closure[t, tune] for t in TRIGGERS], field, scale=100)
+        panel(ax, bounds, unity=field == 'C', labels=sectors if field == 'C' else TRIGGER_LABELS)
+        ax.tick_params(labelbottom=True)
+        ax.set_ylabel(label)
+    fig.align_ylabels(grid)
+    save_plot(fig, output, 'integrated')
+
+
+def partner_plot(tables, output):
+    partners = {(r['trigger_pdg'], abs(r['os_pdg']), r['tune']): r
+                for r in tables['partners'] if r['class_id'] == 0 and r['displayed']}
+    d, lc, b, lb = TRIGGER_LABELS
+    fig, grid = publication_panels((d+' trigger', b+' trigger'), 'Associate Species',
+                                   height=5.35, bottom=.12, stack=(1, 1), row_space=.31,
+                                   bottom_letters=(0, 1, 2, 3))
+    panels = ((421, d, CHARM), (521, b, BEAUTY), (4122, lc, CHARM),
+              (5122, lb, BEAUTY_BARYON_PARTNERS))
+    for i, (trigger, title, species) in enumerate(panels):
+        ax = grid.flat[i]
+        if i >= 2:
+            ax.set_title(title+' trigger', loc='left', size=9, pad=8)
+        for tune in TUNE_STYLES:
+            plot_categories(ax, tune, [partners[trigger, p, tune] for p in species], 'b', scale=100)
+        low, high = ax.dataLim.intervaly
+        if low < .014 or high > 40:
+            raise ValueError(f'Paper scale clips partner fraction or uncertainty: {low}, {high}')
+        ax.set_yscale('log')
+        ax.set_ylim(.014, 40)
+        ax.set_yticks((.02, .1, 1, 10))
+        ax.set_yticklabels(('.02', '.1', '1', '10'))
+        ax.set_xticks(range(len(species)))
+        ax.set_xticklabels(species_labels(species))
+        ax.tick_params(labelbottom=True, axis='x', pad=5)
+        ax.axvline(3.5 if trigger in (521, 5122) else 2.5, color='#bcbcbc', lw=.65, zorder=0)
+    for ax in grid[:, 0]:
+        ax.set_ylabel(r"$b_{t,a}=Y_{t,a}/\sum_{a'}Y_{t,a'}$ (%)")
+    fig.align_ylabels(grid[:, 0])
+    save_plot(fig, output, 'partner-fractions')
+
+
 def write_plots(tables, output):
     import matplotlib.pyplot as plt
-    from matplotlib.ticker import MultipleLocator
 
-    closure = {(r['class_id'], r['trigger_pdg'], r['tune']): r for r in tables['closure']}
     with plt.rc_context(PUBLICATION_STYLE):
+        integrated_plot(tables, output)
         activity_plots(tables, output)
+        partner_plot(tables, output)
         trigger_plots(tables, output)
-        fig, axes = publication_panels(('Closure deficit', 'Displayed share'),
-                                       'Trigger Species', height=2.95, bottom=.22, sharey=False)
-        for ax, field, label, limits, step in (
-                (axes[0], 'epsilon', r'$\epsilon_t$ (%)', (12, 19.5), 1),
-                (axes[1], 'coverage', r'$D_t/S_t$ (%)', (30, 71), 5)):
-            for tune in TUNE_STYLES:
-                rows = [closure[0, t, tune] for t in TRIGGERS]
-                plot_categories(ax, tune, rows, field, scale=100)
-            ax.set_xticks(range(4))
-            ax.set_xticklabels(TRIGGER_LABELS, fontsize=11)
-            ax.set_ylabel(label)
-            ax.set_ylim(*limits)
-            ax.yaxis.set_major_locator(MultipleLocator(step))
-        save_plot(fig, output, 'integrated')
-
-
-def export(source, output):
-    from tempfile import TemporaryDirectory
-
-    source, output = Path(source), Path(output)
-    opener = gzip.open if source.suffix == '.gz' else open
-    with opener(source, 'rt', encoding='utf-8') as stream:
-        tables = table_rows(json.load(stream))
-    if output.exists() or output.is_symlink():
-        raise FileExistsError(f'output already exists: {output}')
-    with TemporaryDirectory(dir=output.parent) as scratch:
-        staging = Path(scratch)
-        (staging / 'tables').mkdir()
-        (staging / 'plots').mkdir()
-        for name, rows in tables.items():
-            with (staging / 'tables' / f'{name}.csv').open('x', encoding='utf-8', newline='') as stream:
-                writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator='\n')
-                writer.writeheader()
-                writer.writerows(rows)
-        write_plots(tables, staging / 'plots')
-        output.mkdir()
-        (staging / 'tables').rename(output / 'tables')
-        (staging / 'plots').rename(output / 'plots')
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('balance_json')
-    parser.add_argument('new_output_dir')
-    args = parser.parse_args(argv)
-    try:
-        import matplotlib
-        matplotlib.use('Agg')
-        export(args.balance_json, args.new_output_dir)
-    except (OSError, ValueError, TypeError, KeyError, ImportError) as error:
-        parser.exit(2, f'ERROR: {error}\n')
-    return 0
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())

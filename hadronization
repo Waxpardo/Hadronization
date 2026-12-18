@@ -202,7 +202,7 @@ SCIENCE = {
     "balance": ("epjc.sample", "analyse equal-size samples from signed counts"),
     "compare": ("epjc.compare", "export tune observables and independent contrasts"),
     "inference": ("epjc.inference", "review integrated trigger and acceptance contrasts"),
-    "paper": ("epjc.workflow", "build and verify the full-flavour supplement"),
+    "paper": ("epjc.workflow", "reproduce and verify the paper figures and full-flavour results"),
     "epjc-balance": ("epjc.cli", "compute published signed balancing-yield observables"),
 }
 

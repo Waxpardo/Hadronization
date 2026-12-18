@@ -1,8 +1,11 @@
 """Verify shipped figures using their pinned historical authority and identity stream."""
 import argparse,hashlib,json,os,shlex,shutil,subprocess,sys,tarfile
+from contextlib import contextmanager
 from pathlib import Path
-from pipeline.dataset import ROOT,sha
-from pipeline.results import PUBLISHED_SHA256,open_results
+from tempfile import TemporaryDirectory
+from pipeline.dataset import ROOT,artifact_path,sha
+from pipeline.locations import location
+from pipeline.results import ACCEPTED_SHA256,PUBLISHED_SHA256,open_results
 from pipeline.plot.run import reject_symlink_components,runtime_module
 
 COMMIT='33d4e973fd3e0667199bb9a173a438a85efa52b8'
@@ -101,22 +104,62 @@ def parser():
 def historical_argv(numerics,family,config,figures,work):
  return ['verify-render-cold','--numerics-root',str(numerics),'--expected-root-sha256',ROOT_SHA,'--expected-value-sha256',VALUE_SHA,'--family-products',str(family),'--family-manifest-sha256',FAMILY_SHA,'--expected-manifest-sha256',FIGURE_SHA,'--plot-config',str(config),'--work-dir',str(work/'render'),'--output',str(figures)]
 
+@contextmanager
+def accepted_view(saved, scratch):
+    """Reconstruct the original package for the exact-fileset historical verifier."""
+    if saved.manifest_sha == ACCEPTED_SHA256:
+        yield saved
+        return
+    if saved.manifest_sha != PUBLISHED_SHA256:
+        raise ValueError('historical verification requires the accepted or published package')
+    if scratch == ROOT or ROOT in scratch.parents:
+        raise ValueError('historical staging requires an external work directory')
+    archive = ROOT / 'data/accepted'
+    package = artifact_path(archive, 'manifest.json')
+    figures = artifact_path(archive, 'figures/manifest.json')
+    if sha(package) != ACCEPTED_SHA256 or sha(figures) != FIGURE_SHA:
+        raise ValueError('archived historical manifest pin differs')
+    saved.verify_bytes()
+    with TemporaryDirectory(prefix='.historical-package-', dir=scratch) as temporary:
+        directory = Path(temporary)
+        shutil.copyfile(package, directory / 'manifest.json')
+        original = open_results(directory, ACCEPTED_SHA256)
+        for name, fact in original.manifest['files'].items():
+            if name == 'figures/manifest.json':
+                source = figures
+            else:
+                if saved.manifest['files'].get(name) != fact:
+                    raise ValueError('published member differs from original: ' + name)
+                source = artifact_path(saved.directory, name)
+            target = artifact_path(directory, name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        yield original
+
+
 def run(args):
- saved=open_results(args.results or "published",args.result_manifest_sha256)
- if saved.manifest_sha!=PUBLISHED_SHA256 or saved.manifest.get('figure_manifest_sha256')!=FIGURE_SHA:raise ValueError('only the pinned published package and figure manifest are approved')
+ source_name=args.results or "published"
+ pin=args.result_manifest_sha256 or (ACCEPTED_SHA256 if source_name != "published" else None)
+ saved=open_results(source_name,pin)
  source=args.historical_bundle or args.historical_git;work=args.work_dir;receipt=args.receipt
  for label,path in [('work',work),('receipt',receipt),('historical input',source)]:reject_symlink_components(path,label)
- published=open_results("published")
  for dest in (work,receipt):
-  published.guard_write_destinations(dest);saved.guard_write_destinations(dest)
- if source.is_dir():
-  protected=source.resolve()
+  saved.guard_write_destinations(dest)
+ protected_inputs = [location("results",ROOT), ROOT/"data/accepted"]
+ if source.is_dir():protected_inputs.append(source)
+ for path in protected_inputs:
+  protected=path.resolve()
   for dest in (work,receipt):
    resolved=dest.resolve()
    if any(parent==protected or (parent.is_dir() and protected.is_dir() and parent.samefile(protected)) for parent in (resolved,*resolved.parents)):
     raise ValueError("historical source is a protected input")
  work=work.resolve();receipt=receipt.resolve();source=source.resolve()
  if work==receipt or (work.parent==receipt.parent and work.name.casefold()==receipt.name.casefold()) or work in receipt.parents or receipt in work.parents or work.exists() or receipt.exists() or not work.parent.is_dir() or not receipt.parent.is_dir():raise ValueError('work and receipt must be separate, absent external paths with existing parents')
+ with accepted_view(saved, work.parent) as original:
+  return verify_original(args,original,source,work,receipt)
+
+def verify_original(args,saved,source,work,receipt):
+ if saved.manifest_sha!=ACCEPTED_SHA256 or saved.manifest.get('figure_manifest_sha256')!=FIGURE_SHA:raise ValueError('original package or figure manifest pin differs')
  values=material(source,bool(args.historical_bundle),index())
  if saved.verify_bytes()!=170:raise ValueError('published package member count differs')
  fig=saved.file('figures/manifest.json');numerics=saved.file('numerical/numerics.root');family=saved.file('numerical/family-products/manifest.json');trigger=saved.file('figures/trigger-comparison.root');baryon=saved.file('figures/baryon-meson-comparison.root');csv=saved.file('figures/baryon-meson-comparison.csv');config=saved.file('config/plot.json')
@@ -151,7 +194,7 @@ def run(args):
  (work/'worker.stdout').write_text(proc.stdout);(work/'worker.stderr').write_text(proc.stderr)
  if proc.returncode:raise ValueError('historical verifier failed; see retained work/worker.stderr')
  if sha(specpath)!=request_pin:raise ValueError('historical request changed during execution')
- if saved.verify_bytes()!=170:raise ValueError('published package changed during historical verification')
+ if sha(saved.directory/'manifest.json')!=ACCEPTED_SHA256 or saved.verify_bytes()!=170:raise ValueError('published package changed during historical verification')
  inner=work/'worker-result.json';value=json.loads(inner.read_bytes())
  evidence=completion(work,spec,request_pin,fig,family)
  outer={'schema':'hadronization_historical_saved_figures_verification_v1','status':'PASS','recipe':RECIPE,'scope':'historical drawing verification with identity-only streamed conservation','source_commit':COMMIT,'source_index_sha256':INDEX_SHA,'package_manifest_sha256':saved.manifest_sha,'figure_manifest_sha256':FIGURE_SHA,'worker_result_sha256':sha(inner),'request_sha256':sha(specpath),'checker_sha256':sha(checker),'worker_sha256':sha(worker),'adapter_sha256':sha(Path(__file__)),'checker_source_sha256':sha(checker_source),'build_argv':build,'runtime_identity':runtime_identity,'worker_argv':command,'historical_argv':argv,'companion_pins':{'trigger':TRIGGER_SHA,'baryon':BARYON_SHA,'csv':sha(csv)},'result':value,'completion_evidence':evidence,'source_authority':{'mode':'bundle' if args.historical_bundle else 'local_git','bundle_sha256':BUNDLE_SHA if args.historical_bundle else None,'commit':COMMIT,'index_sha256':INDEX_SHA}}

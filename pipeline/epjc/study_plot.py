@@ -9,6 +9,8 @@ from matplotlib import rc_context, rcParams
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 
+from pipeline.dataset import sha as digest
+
 from .selection import CLASSES, selection
 
 
@@ -91,7 +93,7 @@ def class_ticks(ax, edges, fixed, activity):
                   f'Tune-local nominal percentile / charged-primary count, {activity_region(activity)}')
 
 
-def pages(pdf, tune, size, heading, detail, panels, plot):
+def pages(save, tune, size, heading, detail, panels, plot):
     for start in range(0, len(panels), 4):
         fig = Figure(figsize=(12, 8.5))
         fig.subplots_adjust(left=.085, right=.97, top=.79, bottom=.15, hspace=.85, wspace=.27)
@@ -103,7 +105,7 @@ def pages(pdf, tune, size, heading, detail, panels, plot):
             ax = fig.add_subplot(2, 2, i+1)
             plot(ax, panel)
         fig.text(.06, .034, STATUS, fontsize=9, color='#354753')
-        pdf.savefig(fig)
+        save(fig)
         fig.clear()
 
 
@@ -120,12 +122,12 @@ def balance_pages(pdf, document, tune):
         ax.set_ylabel('Integrated balance S')
         ax.axhline(1, color='#8997a0', lw=.7, ls='--')
 
-    pages(pdf, tune, document['events_per_tune'], 'Integrated heavy-flavour balance',
+    pages(pdf.savefig, tune, document['events_per_tune'], 'Integrated heavy-flavour balance',
           describe(document) + '   ·   ' + ACTIVITY,
           sorted(groups), plot)
 
 
-def projection_pages(pdf, document, tune):
+def projection_pages(save, document, tune):
     data = document['tunes'][tune]
     panels, tails = {}, {}
     for row in data['multiplicity']:
@@ -168,7 +170,7 @@ def projection_pages(pdf, document, tune):
         else:
             ax.set_xlabel(xlabel)
 
-    pages(pdf, tune, document['events_per_tune'], 'Multiplicity, spectra and pair projections',
+    pages(save, tune, document['events_per_tune'], 'Multiplicity, spectra and pair projections',
           describe(document) + '   ·   ' + ACTIVITY,
           list(panels), plot)
 
@@ -227,15 +229,168 @@ def compare_pages(pdf, document, names):
         fig.clear()
 
 
-def render(directory, record, output):
+ACTIVITY_METRICS = (
+    ('a-full-balance', 'Full integrated balance', 'total',
+     r'$\sum_a Y_{t,a}^{(m)} = 1-\epsilon_t^{(m)}$', 1),
+    ('a-closure-deficit', 'Closure deficit', 'epsilon', r'$\epsilon_t^{(m)}$', 0),
+    ('b-displayed-fraction', 'Fraction of the full balance in displayed channels',
+     'displayed_fraction', r'$\sum_{a\in\mathrm{displayed}}Y_{t,a}^{(m)}/\sum_aY_{t,a}^{(m)}$', None),
+    ('c-baryon-fraction', 'Integrated baryonic fraction', 'baryon_fraction',
+     r'$\sum_{a\in\mathrm{baryons}}b_{t,a}^{(m)}$', None),
+    ('c-meson-fraction', 'Integrated mesonic fraction', 'meson_fraction',
+     r'$\sum_{a\in\mathrm{mesons}}b_{t,a}^{(m)}$', None),
+)
+SECTOR_TRIGGERS = {'charm': (4122, 421), 'beauty': (5122, 521)}
+
+
+def study_panels(emit, document, tune, profile):
+    data = document['tunes'][tune]
+    selection_text = describe(document) + '   ·   ' + ACTIVITY
+    header = f'{literal(tune)}   ·   {document["events_per_tune"]:,} successful events   ·   profile {profile}'
+    cuts = selection(document)
+    triggers, displayed = {}, {}
+    for row in data['observables']:
+        trigger = row['trigger_pdg']
+        triggers.setdefault(trigger, []).append(row)
+        if row['class_id'] == 0:
+            displayed[trigger] = set(row['displayed_associate_pdgs'])
+    sectors = sorted({row['sector'] for row in data['corrections']})
+
+    def figure(name, heading, ylabel, panels, *, activity=False, reference=None):
+        if not panels:
+            return
+        cols = min(2, len(panels))
+        rows = (len(panels) + cols - 1)//cols
+        fig = Figure(figsize=(12, 4.8 if rows == 1 else 8.5))
+        fig.subplots_adjust(left=.10, right=.97, top=.74 if rows == 1 else .81,
+                            bottom=.21 if rows == 1 else .15, hspace=.85, wspace=.30)
+        fig.text(.06, .944, heading, fontsize=17, weight='bold', color='#172e3b')
+        fig.text(.06, .897, header, fontsize=11, va='top')
+        fig.text(.06, .826 if rows == 1 else .848, selection_text, fontsize=9)
+        for i, (title, points, labels) in enumerate(panels, 1):
+            ax = fig.add_subplot(rows, cols, i)
+            draw(ax, points)
+            ax.set_title(title, loc='left', fontsize=11)
+            label = ax.set_ylabel(ylabel)
+            if hasattr(label, 'set_parse_math'):
+                label.set_parse_math(True)
+            if reference is not None:
+                ax.axhline(reference, color='#8997a0', lw=.7, ls='--')
+            if activity:
+                class_ticks(ax, data['thresholds'][0], document['fixed_nch'] is not None, cuts.activity)
+                ax.set_xlim(-.5, len(CLASSES)-.5)
+            else:
+                ax.set_xticks(range(len(labels)))
+                ax.set_xticklabels(labels, rotation=40, ha='right')
+                ax.set_xlim(-.5, len(labels)-.5)
+                ax.set_xlabel('Associate PDG')
+        fig.text(.06, .034, STATUS, fontsize=9, color='#354753')
+        emit(name, fig)
+        fig.clear()
+
+    for name, heading, field, ylabel, reference in ACTIVITY_METRICS:
+        panels = [(f'Trigger PDG {t}', [(r['class_id'], r[field]) for r in triggers[t]], None)
+                  for t in sorted(triggers)]
+        figure(name, heading, ylabel, panels, activity=True, reference=reference)
+
+    def categories(title, selected, identity, field):
+        samples = sorted(selected, key=lambda row: (abs(row[identity]), row[identity]))
+        return (title, [(i, dict(row[field], support_status=row.get('support_status')))
+                        for i, row in enumerate(samples)], [str(row[identity]) for row in samples])
+
+    panels = []
+    for trigger, pdgs in sorted(displayed.items()):
+        selected = [r for r in data['partners'] if r['class_id'] == 0
+                    and r['trigger_pdg'] == trigger and r['associate_pdg'] in pdgs]
+        if selected:
+            panels.append(categories(f'Trigger PDG {trigger}', selected, 'associate_pdg', 'fraction'))
+    figure('c-channel-fractions', 'Displayed channel fractions · pooled activity', r'$b_{t,a}$', panels)
+
+    panels = [(sector.capitalize(), [(r['class_id'], r['C']) for r in data['corrections']
+                                     if r['sector'] == sector], None) for sector in sectors]
+    figure('d-closure-correction', 'Baryon-to-meson trigger closure correction',
+           r'$C^{(m)}$', panels, activity=True, reference=1)
+
+    for name, heading, field, ylabel in (
+        ('d-raw-ratios', 'Raw trigger ratios', 'K_raw', r'$K_a^{\mathrm{raw}}$'),
+        ('d-corrected-ratios', 'Closure-corrected trigger ratios', 'K_corrected', r'$K_a^{\mathrm{corr}}$'),
+    ):
+        panels = []
+        for sector in sectors:
+            numerator, denominator = SECTOR_TRIGGERS[sector]
+            selected = [r for r in data['comparisons'] if r['class_id'] == 0 and r['sector'] == sector
+                        and r['baryon_associate_pdg'] in displayed.get(numerator, ())
+                        and r['meson_associate_pdg'] in displayed.get(denominator, ())]
+            if selected:
+                title = f'{sector.capitalize()} · associate to trigger PDG {numerator}'
+                panels.append(categories(title, selected, 'baryon_associate_pdg', field))
+        figure(name, heading + ' · pooled activity', ylabel, panels, reference=1)
+
+
+def render_figures(directory, record, output, study_sha256):
+    from pipeline.plot import run as plot
+    pairs = []
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        figures = Path(tmp)/'figures'
+        for folder in ('pdfs', 'pngs'):
+            (figures/folder).mkdir(parents=True)
+
+        def save(name, fig, tune, profile=None):
+            pdf, png = Path('pdfs')/f'{name}.pdf', Path('pngs')/f'{name}.png'
+            fig.savefig(figures/pdf)
+            plot.verify_pdf_fonts(figures/pdf)
+            plot.rasterize_pdf(figures/pdf, figures/png)
+            pairs.append(dict(pdf=pdf.as_posix(), png=png.as_posix(), tune=tune, profile=profile,
+                              pdf_sha256=digest(figures/pdf), png_sha256=digest(figures/png)))
+
+        for profile in record['profiles']:
+            document = json.loads((directory/f'balance-{profile}.json').read_bytes())
+            for i, tune in enumerate(record['tunes'], 1):
+                def emit(name, fig):
+                    save(f'profile-{profile}-tune-{i:03d}-{name}', fig, tune, profile)
+
+                study_panels(emit, document, tune, profile)
+
+        if 'projections.json' in record['files']:
+            document = json.loads((directory/'projections.json').read_bytes())
+            for i, tune in enumerate(record['tunes'], 1):
+                page = 0
+
+                def save_projection(fig):
+                    nonlocal page
+                    page += 1
+                    save(f'tune-{i:03d}-projections-{page:02d}', fig, tune)
+
+                projection_pages(save_projection, document, tune)
+
+        manifest = dict(schema='hadronization_study_figures_v1', state='COMPLETE',
+                        study_sha256=study_sha256, image_layout=plot.IMAGE_LAYOUT,
+                        png_export=plot.png_export_runtime(plot.pdf_export_runtime()), image_pairs=pairs)
+        (figures/'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+        output.mkdir()
+        try:
+            figures.rename(output/'figures')
+        except OSError:
+            if not any(output.iterdir()):
+                output.rmdir()
+            raise
+
+
+def render(directory, record, output, *, study_sha256=None):
     directory, output = Path(directory), Path(output)
-    if (output.exists() or output.is_symlink() or output.suffix.lower() != '.pdf'
-            or directory.resolve() in output.resolve().parents):
-        raise ValueError('Choose a new PDF outside the verified study directory')
+    legacy = output.suffix.lower() == '.pdf'
+    if (output.exists() or output.is_symlink() or directory.resolve() in output.resolve().parents):
+        target = 'PDF' if legacy else 'figure directory'
+        raise ValueError(f'Choose a new {target} outside the verified study directory')
+    style = {'font.family': 'DejaVu Sans', 'pdf.fonttype': 42,
+             **({'text.parse_math': False} if 'text.parse_math' in rcParams else {})}
+    if not legacy:
+        with rc_context(style):
+            render_figures(directory, record, output, study_sha256 or digest(directory/'manifest.json'))
+        return
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         staged = Path(tmp)/'study.pdf'
-        with rc_context({'font.family': 'DejaVu Sans', 'pdf.fonttype': 42,
-                         **({'text.parse_math': False} if 'text.parse_math' in rcParams else {})}), PdfPages(staged) as pdf:
+        with rc_context(style), PdfPages(staged) as pdf:
             for profile in record['profiles']:
                 document = json.loads((directory/f'balance-{profile}.json').read_bytes())
                 if len(record['tunes']) > 1:
@@ -245,5 +400,5 @@ def render(directory, record, output):
             if 'projections.json' in record['files']:
                 document = json.loads((directory/'projections.json').read_bytes())
                 for tune in record['tunes']:
-                    projection_pages(pdf, document, tune)
+                    projection_pages(pdf.savefig, document, tune)
         os.link(staged, output)

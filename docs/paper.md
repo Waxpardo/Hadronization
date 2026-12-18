@@ -1,154 +1,113 @@
-# Heavy-flavour balancing supplement
+# Paper analysis and full-flavour figures
 
-Use the [campaign workflow](workflow.md) for raw analysis, signed-species
-census, all-origin query, collection, physical merge and verified numerical
-reduction. Use the individual-species analysis with the inclusive transverse
-momentum profile. The supplement targets HF_RUN3_V1 in the paper acceptance.
-It does not qualify new samples. Keep the accepted publication package intact.
+The [campaign workflow](workflow.md) covers raw events, the signed-species
+census, the all-origin query and reduction. Use the inclusive transverse
+momentum profile with the individual-species request. For arbitrary
+equal-size samples or other pseudorapidity windows use [study](studies.md).
+The paper recipe is restricted to the authenticated HF_RUN3_V1 campaign.
 
-## From a verified numerical reduction
+## Open or render saved results
 
-Use Python 3.9 or newer with PyROOT compatible with the reduction, NumPy,
-Matplotlib and pdfLaTeX with amsmath, graphicx and booktabs. Set TMPDIR to
-writable scratch with sufficient space. Use a fresh output path outside Git.
-N is the reduction directory, I the associated merged index beside its three
-ROOT partitions. Set NSHA and ISHA from authenticated upstream receipts for
-the numerical package-manifest.json and index.json, respectively.
+The published package contains the 71 original image pairs and the full
+`balancing.full_flavour` role in the same `figures/pdfs` and `figures/pngs`
+directories. A–D are vector PDF pages. Ghostscript rasterises each final
+page at 300 dpi. Only the 71 original pages have ROOT canvases.
+
+Set WORK to an existing writable directory outside the checkout. Use new
+destinations. The commands below need Python 3.9+, Matplotlib, Ghostscript
+and Poppler. No external event records, TeX or manuscript files are used.
+
+    ./hadronization data verify --scope results
+    ./hadronization plot list --results published
+    ./hadronization plot render-cold --results published --role balancing.full_flavour \
+      --work-dir "$WORK/scratch" --output "$WORK/figures"
+
+The equivalent shortcut is `./hadronization paper build --output "$WORK/figures"`.
+Save the printed digest as PIN. Check the relocated output with
+
+    ./hadronization paper verify "$WORK/figures" --manifest-sha "$PIN"
+    python3 -B tests/epjc_oracle.py "$WORK/figures/balance.json.gz" "$WORK/figures/tables"
+
+For all pages, omit the role and use the [ROOT environment](installation.md).
+The normal render then includes the two original comparison companions
+and the full-flavour results. Use the standard package commands for that
+complete output. The figure manifest identifies each image, its numerical
+parent and the signed-count companion. Run `plot verify-historical` for
+the exact original source and page set. The two saved manifests under
+`data/accepted` preserve that selection without duplicating its payload.
+
+## Reproduce from retained merged data
+
+Run on a compute node with the attested merge, support shards and original
+execution inputs. Set up the [site runtime](usage.md) and use a fresh path.
+
+    ./hadronization paper reproduce --output "$NEW_RUN"
+
+This verifies the reduction, nine exports and physical parents, extracts
+the 19 additional mixed charm candidates, calculates the signed counts
+and renders the combined figure set. The exact portable package is in
+`$NEW_RUN/paper`. Its figures directory includes `balance.json.gz` and
+`tables/`. The final `replay.json` separates the original drawing-plan
+comparison, exact image matches and the number of new pairs. A missing
+receipt means the run is incomplete.
+
+To reuse a verified reduction, pass `--numerical-dir "$N" --numerical-sha "$NSHA"`.
+For a compute host without Matplotlib use `--compute-only` to retain
+the original rendering and a separate balance.json. Supply that file and
+its recorded pin to `paper build --balance "$JSON" --sha256 "$SHA"` with
+a new output directory on the plotting host. For an explicit complete
+`plot render-cold` with numerical inputs, include `--balance "$JSON"`
+and `--expected-balance-sha256 "$SHA"` alongside both comparison inputs.
+
+For A–D alone from a verified reduction N and its merged index I, use the
+independent SHA-256 pins of package-manifest.json and index.json.
 
     ./hadronization paper run --numerical-dir "$N" --numerical-sha "$NSHA" \
       --merged-index "$I" --merged-sha "$ISHA" --output "$OUT"
 
-The portable reducer verifier checks the numerical package. The parent must
-match the accepted scientific digest and point to the supplied merge.
-A single pass over the merged sparse counts recovers mixed-flavour channels.
-The 19 additional charm candidates must reproduce the campaign digest.
-No external mixed CSV or plotting scripts are needed. The older epjc-balance
-command with no mixed input still gives the historical beauty-first subset.
+## Reading the results
 
-For separate compute and presentation hosts, run epjc-balance with the same
-four input options and --output pointing to a new JSON file. Transfer it
-together with its trusted SHA256. The build step below also accepts gzip
-with a .gz suffix. It requires the plotting and TeX dependencies only.
+| Observable | Principal figures after the balancing. prefix | Numerical tables |
+| --- | --- | --- |
+| A. Full sum and deficit | integrated, deficit-evolution, closure-meson-evolution | closure.csv |
+| B. Displayed sum divided by full sum | integrated, coverage-evolution | closure.csv |
+| C. Channel fractions and composition | partner-fractions, integrated, baryon-evolution, closure-meson-evolution | partners.csv, closure.csv |
+| D. Raw and corrected trigger ratios and C | integrated, trigger-ratio, trigger-activity, channels-* | ratios.csv, corrections.csv |
 
-    ./hadronization paper build --balance "$JSON" --sha256 "$SHA" --output "$OUT"
+The integrated sample pools counts. Eleven disjoint classes follow the
+nominal tune-specific percentiles. Each trigger contributes to the
+denominator even without a partner. Count every eligible final status
+81–89 open-heavy associate once per relevant sector. The full catalogue
+has 61 charm and 59 beauty candidates including excited states, mixed
+flavours and states with no observed pairs. The original seven charm and
+eight beauty channels define the displayed subset. The CSVs retain all
+species. A blank denotes an undefined estimate or withheld uncertainty.
 
-Record the printed manifest digest separately. On a relocated package run
+For each tune and class write the full sum as 1 − ε. A common signed
+composition predicts raw K equal to C, the ratio of full sums, and
+corrected K equal to unity wherever defined. For beauty the two trigger
+samples have conjugate partners. The normalisation alone cannot impose
+equality of individual shares. Counting multiply heavy states once also
+affects ε. A geometric interpretation needs acceptance checks.
 
-    ./hadronization paper verify "$OUT" --manifest-sha "$PIN"
-    python3 -B tests/epjc_oracle.py "$OUT/balance.json.gz" "$OUT/tables"
-
-Verification checks package integrity. The independent oracle reconstructs
-the statistics from the included integer blocks using rational arithmetic.
-To compare with frozen CSVs pass their directory as the second argument.
-Neither procedure independently validates event generation.
+Ten paired block deletions recompute the sums, shares, ratios and
+class boundaries. The deficit diagnostics use a one-sided Student
+reference and Bonferroni adjustment for 144 comparisons. Open symbols
+flag unresolved precision. In activity_ratios.csv, independent tunes
+vary separately and the variances add. The standardized.csv comparison
+uses common net-pair weights to check sensitivity to activity mixtures.
 
 ## Matched study controls
 
-Run the default [tune study](studies.md) on the full published raw ledger
-or analyzed inventory with `--profiles 0 1 2`. Save its manifest digest
-as `STUDY_SHA`. Provide the study directly to `paper reproduce`, `paper run`
-or a separate rendering step.
+Run the [published study](studies.md) with `--profiles 0 1 2`. To recompute
+1,188 paired acceptance estimates from that verified study, use
 
-```sh
-./hadronization paper build --balance "$JSON" --sha256 "$SHA" \
-  --study "$STUDY" --control-sha "$STUDY_SHA" --output "$OUT"
-```
+    ./hadronization inference "$FIGURES/balance.json.gz" "$STUDY" "$NEW_CSV" \
+      --study-sha "$STUDY_SHA"
 
-The build matches all signed OS, SS and trigger triples, class populations
-and ten block boundaries to the paper. It checks charge-weighted closure
-under released acceptance and includes `controls.json.gz`, `tables/inference.csv`
-and an additional plot. The 1,188 matched estimates include paired shifts
-and the displayed fraction at each acceptance. For a portable rebuild,
-replace `--study` with `--controls "$OUT/controls.json.gz"` and pass that
-member's verified digest to `--control-sha` with a fresh output path.
-
-Every new build includes `tables/standardized.csv`. The common weights
-average the two trigger-specific class fractions of net pair counts.
-The baryon-share gap is in fractional units in the CSV and percentage
-points in the PDF. The decomposition is descriptive. Joint deletions
-recompute all shares, denominators and weights.
-
-## Reading the results
-
-All-origin positive-PDG triggers include triggers without a partner.
-Distinct final status 81–89 associates enter once for each applicable
-sector. Net valence determines OS and SS. In the beauty trigger comparison
-the corresponding associate changes to its conjugate. Mixed states such as
-Bc enter both relevant lists. Hidden-heavy states with zero net flavour
-do not contribute. The 61 charm and 59 beauty candidates include species
-without observed pairs. Do not interpret the deficit as pure geometric loss.
-
-Tables retain signed yields, central estimates without accepted errors,
-and undefined ratios. Do not substitute zero for blanks. The ten paired
-deletions in balance.json.gz support covariance reconstruction with factor
-9/10 around the deletion mean. Tune ensembles are independent. The
-Bonferroni lower limits are Student-reference diagnostics over 144 groups.
-The trigger-ratio figure labels the meson-trigger associate. In the 80–90%
-class the displayed Bc ratios for SJ and Monash have unstable denominators.
-
-## Activity figures and the factorisation test
-
-The builds include integrated results and eleven disjoint percentile classes.
-Read the activity axis from low to high multiplicity. The deficit, displayed
-share and baryonic share panels cover all four triggers. Their lower panels
-use `tables/activity_ratios.csv`. Each tune and the Monash reference vary
-separately, then the two jackknife variances are added.
-
-For each associate, let L and M denote baryon and meson triggers.
-A common composition predicts a raw ratio equal to C = S_L/S_M, where
-each S sums the entire signed catalogue. It predicts a normalised double
-ratio of one wherever defined. The two triggers share the same deletions
-within each tune. Normalisation alone does not impose this prediction.
-In the `channels-*` panels the left column shows raw ratios and the right
-column shows normalised ratios. Dotted lines indicate unity in both columns.
-Find C in the trigger activity figure and `tables/corrections.csv`.
-
-Open markers flag unstable denominators or zero dispersion without numerator
-support. Undefined estimates have no marker. Retain the status and support
-fields when analysing sparse channels. Only the 45 displayed integrated
-ratios enter the exploratory two-sided 95% Bonferroni comparison, using
-a Student reference with nine degrees of freedom. Class plots are descriptive.
-
-## Reproduce from retained merged data
-
-Run from a clean committed checkout with the data location registry, the
-six original authenticated reducer inputs, their collection parent, merged
-files and exact support accessible at the attested locations. Use the ROOT
-and PDF tools in the [site guide](usage.md). This lengthy command belongs
-on a compute node. It never generates events.
-
-    ./hadronization paper reproduce --output "$NEW_RUN"
-
-The command verifies the original package and inputs, runs a new reduction,
-verifies the numerical archive, compares scientific identities and exports,
-renders and verifies the 71 figure pairs, then reconstructs the mixed states
-and A–D supplement from the same merge. It compares the drawing commands
-and reports exact image matches separately. A final replay.json records the
-digests. A run without this receipt is incomplete.
-
-For a split compute/TeX installation, add --compute-only and use paper build
-on the resulting balance.json with its recorded digest. To reuse a previous
-successful reduction, pass --numerical-dir and --numerical-sha together.
-Choose a new destination. The supplied archive must still pass verification.
-The replay needs the historical data layout. Portable custom samples are
-covered in the [study guide](studies.md).
-
-For an independent numerical comparison, run the following against the
-figure companions and supplement from the same physical numerical ROOT file.
-For a fresh replay use FIGURES=$NEW_RUN/paper/figures. Mixing the archived
-companions with a fresh parent fails the provenance check even when all
-numerical values agree.
-
-    python3 -B tests/epjc_original.py "$FIGURES" "$SUPPLEMENT/balance.json.gz"
-
-To reproduce the matched acceptance analysis, follow [the control scan](acceptance.md).
-Use the full-flavour baseline and verified control counts from the same
-source domain.
-
-    ./hadronization inference "$SUPPLEMENT/balance.json.gz" "$CONTROLS" "$NEW_CSV"
-
-The reported simultaneous Student-reference intervals are exploratory,
-conditional on the selected comparison family and the original ten blocks.
+A saved controls JSON can replace the study directory when omitting
+`--study-sha`. The charged activity definition remains finite even when
+both heavy-particle η cuts are removed. The intervals are exploratory.
 
 ## Compare the portable study against the accepted numerical archive
 

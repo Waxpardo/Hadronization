@@ -76,6 +76,14 @@ def file_map(numerical, figures, numerical_manifest, figures_manifest,
                 not (ROOT / name).is_file() or sha(ROOT / name) != digest
                 for name, digest in source_hashes.items())):
         raise ValueError("figure source differs from current package source")
+    if "balance" in figures_manifest:
+        from pipeline.epjc.workflow import verify_members, PAGES
+        verify_members(figures, figures_manifest["balance"], numerical_manifest["root_sha256"],
+                       sha(numerical/"package-manifest.json"))
+        if not set(PAGES).issubset({Path(r["pdf"]).name for r in figures_manifest["image_pairs"]}):
+            raise ValueError("incomplete full-flavour figure set")
+    elif (figures/"balance.json.gz").exists():
+        raise ValueError("unbound full-flavour input")
     verify_png_export(figures_manifest.get("png_export"))
     image_files = figures_manifest.get("files")
     if (not isinstance(image_files, list) or any(

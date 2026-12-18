@@ -16,7 +16,8 @@ from pipeline.dataset import (PARENTS, ROOT, accepted_receipt, accepted_revision
 
 
 PUBLISHED = ROOT / "data/results"
-PUBLISHED_SHA256 = "7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e"
+ACCEPTED_SHA256 = "7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e"
+PUBLISHED_SHA256 = "18dcb50ef529878bd7d5a3cb79e129c10ddb5d01731f002e78d22d61d5789122"
 PACKAGE_SCHEMA = "hadronization_portable_collaboration_package_v2"
 INDEPENDENT_PACKAGE_SCHEMA = "hadronization_independent_results_package_v1"
 TRIGGER_COMPARISON = "balancing.trigger_comparison"
@@ -87,6 +88,12 @@ class SavedResults:
                 if line.startswith("PAGE\t"):
                     _, filename, role, _ = line.split("\t", 3)
                     roles.setdefault(role, []).append(filename)
+        figures = read_json(self.file("figures/manifest.json"))
+        if "balance" in figures:
+            from pipeline.epjc.workflow import ROLE, PAGES
+            if figures["balance"]["pages"] != list(PAGES) or ROLE in roles:
+                raise ValueError("full-flavour page domain differs")
+            roles[ROLE] = list(PAGES)
         return roles
 
     def verify_bytes(self):
@@ -124,6 +131,16 @@ class SavedResults:
             "expected_value_sha256": value_sha,
             "plot_config": self.file(self.manifest["plot_config"]["path"]),
         }
+        if "balance" in figures:
+            from pipeline.epjc.workflow import ROLE, INPUT
+            if not roles or ROLE in roles:
+                record = figures["balance"]
+                path = self.file("figures/" + INPUT)
+                if (record["sha256"] != self.manifest["files"]["figures/" + INPUT]["sha256"]
+                        or record["root_sha256"] != root_sha
+                        or record["numerical_package_manifest_sha256"] != self.manifest["numerical_manifest_sha256"]):
+                    raise ValueError("saved full-flavour parent differs")
+                args.update(balance=path, expected_balance_sha256=record["sha256"])
         for role, key in ((TRIGGER_COMPARISON, "trigger_comparison"),
                           (BARYON_MESON_COMPARISON, "baryon_meson_comparison")):
             if roles and role not in roles:

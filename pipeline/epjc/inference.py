@@ -185,13 +185,20 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('baseline', 'controls', 'output'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--study-sha', help='interpret controls as a verified three-profile study')
     args = parser.parse_args(argv)
 
     def read(path):
         with (gzip.open if path.suffix == '.gz' else open)(path, 'rt', encoding='utf-8') as stream:
             return json.load(stream)
     try:
-        rows = list(infer(read(args.baseline), read(args.controls)))
+        baseline = read(args.baseline)
+        if args.study_sha:
+            from .controls import from_study
+            controls = from_study(baseline, args.controls, args.study_sha)
+        else:
+            controls = read(args.controls)
+        rows = list(infer(baseline, controls))
         with args.output.open('x', encoding='utf-8', newline='') as stream:
             writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
             writer.writeheader()

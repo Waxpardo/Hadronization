@@ -22,8 +22,8 @@ interface documents its separate Condor actions below.
 | `./hadronization intake` | [Raw projection and activity fields](intake.md) |
 | `./hadronization balance-scan`, `balance`, `compare` | [Signed counts, class boundaries and contrasts](acceptance.md) |
 | `./hadronization projections` | [Kinematic and species projections](projections.md) |
-| `./hadronization paper reproduce`, `run`, `build`, `verify` | [Accepted campaign and A–D supplement](paper.md) |
-| `./hadronization inference BASELINE CONTROLS OUTPUT` | [Paired acceptance comparisons](paper.md#matched-study-controls) |
+| `./hadronization paper reproduce`, `run`, `build`, `verify` | [Accepted campaign and A–D figures](paper.md) |
+| `./hadronization inference BASELINE CONTROLS OUTPUT [--study-sha SHA]` | [Paired acceptance comparisons](paper.md#matched-study-controls) |
 
 ## Command index
 

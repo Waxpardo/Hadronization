@@ -5,3 +5,6 @@
 # CSV exports use the standard CRLF record ending.
 /data/results/numerical/exports/*.csv whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 /data/results-pt-1-0p15/numerical/exports/*.csv whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
+/data/accepted/** -text
+/data/results/figures/tables/*.csv whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

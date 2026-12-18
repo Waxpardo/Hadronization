@@ -3,43 +3,63 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from pipeline.epjc.workflow import REQUIRED, SCHEMA, digest, inventory, verify
+from pipeline.epjc import workflow
+from pipeline.epjc.workflow import INPUT, PAGES, ROLE, TABLES, digest
+from pipeline.plot import run as plot
+from pipeline.results import SavedResults
 
 
-class TestPackage(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name) / 'package'
-        self.root.mkdir()
-        for name in REQUIRED:
-            path = self.root / name
-            path.parent.mkdir(exist_ok=True)
-            path.write_bytes(b'fixture')
-        with gzip.open(self.root/'balance.json.gz','wt') as f:
-            json.dump({'mode':'full_flavour','source':{}},f)
-        path = self.root/'manifest.json'
-        path.write_text(json.dumps(dict(schema=SCHEMA,source={},files=inventory(self.root))))
-        self.pin = digest(path)
+class BalanceFigures(unittest.TestCase):
+    def test_bound_companion_and_table_tampering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('pdfs', 'pngs', 'tables'):
+                (root/name).mkdir()
+            for page in PAGES:
+                (root/'pdfs'/page).write_bytes(b'pdf')
+                (root/'pngs'/Path(page).with_suffix('.png')).write_bytes(b'png')
+            source = dict(root_sha256='physical', numerical_package_manifest_sha256='numerical',
+                          science_content_sha256='science')
+            (root/INPUT).write_bytes(gzip.compress(json.dumps(dict(source=source)).encode()))
+            tables = {name:[dict(value=2)] for name in TABLES}
+            for name in TABLES:
+                (root/'tables'/(name+'.csv')).write_bytes(workflow.encode(tables[name], name))
+            record = workflow.binding(root, source)
+            with patch.object(workflow, 'table_rows', return_value=tables), \
+                    patch.object(workflow, 'standardized', return_value=tables['standardized']):
+                workflow.verify_members(root, record, 'physical', 'numerical')
+                for parent, pin in [('other', 'numerical'), ('physical', 'other')]:
+                    with self.assertRaises(ValueError):
+                        workflow.verify_members(root, record, parent, pin)
+                with self.assertRaisesRegex(ValueError, 'digest'):
+                    workflow.read(root/INPUT, '0'*64)
+                (root/'tables/ratios.csv').write_bytes(b'value\n3\n')
+                with self.assertRaisesRegex(ValueError, 'table differs'):
+                    workflow.verify_members(root, workflow.binding(root, source), 'physical')
 
-    def test_relocated_package(self):
-        moved = self.root.rename(self.root.parent/'another location')
-        verify(moved,self.pin)
-        with self.assertRaises(ValueError):
-            verify(moved,'0'*64)
-
-    def test_changed_table(self):
-        (self.root/'tables/closure.csv').write_text('modified')
-        with self.assertRaises(ValueError):
-            verify(self.root,self.pin)
-
-    def test_missing_plot(self):
-        (self.root/'plots/integrated.pdf').unlink()
-        with self.assertRaises(ValueError):
-            verify(self.root,self.pin)
-
-    def test_extra_symlink(self):
-        (self.root/'alias').symlink_to('manifest.json')
-        with self.assertRaises(ValueError):
-            verify(self.root,self.pin)
+    def test_published_figures_are_complete_and_relocatable(self):
+        if not (workflow.ROOT/'data/results/manifest.json').is_file():
+            self.skipTest('no shipped figures in this source-only checkout')
+        saved = SavedResults()
+        info = json.loads(saved.file('figures/manifest.json').read_bytes())
+        self.assertEqual(len(info['image_pairs']), 71+len(PAGES))
+        self.assertEqual(len(PAGES), len(set(PAGES)))
+        self.assertEqual(saved.roles()[ROLE], list(PAGES))
+        self.assertNotIn('balance', saved.plot_inputs(['multiplicity.composite']))
+        self.assertEqual(digest(saved.plot_inputs([ROLE])['balance']), info['balance']['sha256'])
+        workflow.verify_members(saved.directory/'figures', info['balance'],
+                                info['numerics_root']['sha256'], saved.manifest['numerical_manifest_sha256'])
+        self.assertEqual({p.relative_to(saved.directory/'figures').as_posix()
+                          for p in plot.render_artifacts(saved.directory/'figures')},
+                         set(info['filesystem_set']) - {'manifest.json'})
+        accepted = json.loads((workflow.ROOT/'data/accepted/manifest.json').read_bytes())
+        additions = saved.manifest['files'].keys() - accepted['files'].keys()
+        self.assertEqual(additions, {'figures/'+INPUT,
+            *('figures/tables/'+n+'.csv' for n in TABLES),
+            *('figures/'+sub+'/'+Path(page).stem+'.'+ext
+              for page in PAGES for ext, sub in plot.IMAGE_LAYOUT.items())})
+        for name, fact in accepted['files'].items():
+            if name != 'figures/manifest.json':
+                self.assertEqual(saved.manifest['files'][name], fact)

@@ -4,6 +4,11 @@
 
 ## Choose an entry point
 
+Use [paper reproduce](paper.md#reproduce-from-retained-merged-data) to run
+the retained paper reduction, full-flavour A–D calculation, rendering and
+package verification together. The [saved figure commands](paper.md#open-or-render-saved-results)
+also work without access to the raw event files.
+
 Use the [researcher handover guide](quickstart.md) to verify or browse the
 published 300M package, export saved estimates and render figures from the checkout.
 For projections within the stored axes, download the

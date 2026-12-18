@@ -68,3 +68,32 @@ class PaperParity(unittest.TestCase):
                 manifest.write_text(json.dumps(pins))
                 with self.assertRaisesRegex(ValueError,'recipe differs'):
                     render_verified(root, report, root, root/'plot.json', root, root/'output')
+
+    def test_required_balance_is_separate_from_historical_parity(self):
+        from pipeline.epjc.workflow import PAGES
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'pdfs').mkdir()
+            (root/'pngs').mkdir()
+            with gzip.open(root/'drawing-record.tsv.gz','wb') as f:
+                f.write(b'header\nPAGE\n')
+            pairs = []
+            for name in [f'{i}.pdf' for i in range(71)] + list(PAGES):
+                pair = dict(pdf='pdfs/'+name, png='pngs/'+Path(name).stem+'.png')
+                for path in pair.values():
+                    (root/path).write_bytes(b'page')
+                pairs.append(pair)
+            manifest = dict(state='COMPLETE', balance=dict(pages=list(PAGES)), image_pairs=pairs)
+            def write():
+                (root/'manifest.json').write_text(json.dumps(manifest))
+            write()
+            self.assertEqual(check_figures(root, root, require_balance=True),dict(pdf=71,png=71))
+            original = pairs.pop(0)
+            write()
+            with self.assertRaisesRegex(ValueError, 'historical'):
+                check_figures(root, root, require_balance=True)
+            pairs.append(original)
+            pairs.pop(-2)
+            write()
+            with self.assertRaisesRegex(ValueError, 'balance'):
+                check_figures(root, root, require_balance=True)

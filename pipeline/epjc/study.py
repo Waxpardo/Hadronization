@@ -274,7 +274,8 @@ def main(argv=None):
         if name == 'contrasts':
             cmd.add_argument('--reference', required=True)
         if name in ('plot', 'contrasts'):
-            cmd.add_argument('--output', type=Path, required=True)
+            cmd.add_argument('--output', type=Path, required=True,
+                             help='new figure directory or legacy .pdf file' if name == 'plot' else None)
     args = parser.parse_args(argv)
     try:
         if args.command == 'run':
@@ -296,7 +297,7 @@ def main(argv=None):
                     if exc.name != 'matplotlib':
                         raise
                     parser.error('study plot requires Matplotlib. Use the verified directory on a plotting host.')
-                render(args.directory, record, args.output)
+                render(args.directory, record, args.output, study_sha256=args.sha256)
             else:
                 print('Verified study', args.sha256)
     except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as e:
