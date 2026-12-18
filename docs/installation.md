@@ -38,7 +38,7 @@ The historical cluster query route checks ROOT 6.30.01, GCC 14.2.0, PYTHIA 8.317
 
 Local code has Darwin and Linux publication paths. This does not establish support for every ROOT, compiler or filesystem version. The site resolver checks an exact ROOT version only when `ROOT_VERSION` is set. Always run the commands below on the intended machine.
 
-Use `./hadronization doctor --task study` before a raw or analyzed scan, `--task inspect` for PyROOT, `--task figures` for Matplotlib views, and `--task render` or `--task paper` for the combined environment. These check availability. The actual run verifies its inputs. General `doctor` permits optional dependencies to be absent. An unrelated PYTHIA on PATH is ignored for analysis. Generation still checks its requested version.
+Use `./hadronization doctor --task study` before a raw or analyzed scan, `--task inspect` for PyROOT, `--task figures` for Matplotlib views, and `--task render` or `--task reference` for the combined environment. These check availability. The actual run verifies its inputs. General `doctor` permits optional dependencies to be absent. An unrelated PYTHIA on PATH is ignored for analysis. Generation still checks its requested version.
 
 ROOT and PyROOT must belong to the same installation. A working `root-config` does not prove that Python can import ROOT. The generator additionally checks PYTHIA headers, library, XML data and configuration flags.
 

@@ -9,7 +9,7 @@ import unittest
 @unittest.skipUnless(importlib.util.find_spec('matplotlib'), 'rendering requires Matplotlib')
 class StudyPlotTest(unittest.TestCase):
     def test_summary_with_fixed_classes_and_projections(self):
-        from pipeline.epjc.study_plot import render
+        from pipeline.plot.study import render
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             directory = base/'study'
@@ -38,7 +38,7 @@ class StudyPlotTest(unittest.TestCase):
                 render(directory, record, output)
 
     def test_verified_named_figure_pairs(self):
-        from pipeline.epjc import study
+        from pipeline import study
 
         def digest(path):
             return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -106,7 +106,7 @@ class StudyPlotTest(unittest.TestCase):
                     expected_files.add(path)
             self.assertEqual({p for p in output.rglob('*') if p.is_file()}, expected_files)
 
-            from pipeline.epjc.study_plot import render
+            from pipeline.plot.study import render
             saved = digest(manifest_path)
             with self.assertRaisesRegex(ValueError, 'new figure directory'):
                 render(directory, manifest, output, study_sha256=pin)
@@ -114,10 +114,10 @@ class StudyPlotTest(unittest.TestCase):
                 render(directory, manifest, directory/'nested', study_sha256=pin)
             self.assertEqual(digest(manifest_path), saved)
 
-            from pipeline.epjc.study_plot import verify_figures
+            from pipeline.plot.study import verify_figures
             from pipeline.dataset import ROOT
             renderer = rendered['renderer']
-            for file in ('pipeline/epjc/study_plot.py', 'pipeline/epjc/study_figures.py',
+            for file in ('pipeline/plot/study.py', 'pipeline/plot/study_views.py',
                          'pipeline/plot/style.py', 'config/plot.json', 'pipeline/plot/images.py'):
                 self.assertEqual(renderer['sources'][file], digest(ROOT/file))
             self.assertEqual(verify_figures(output, saved, pin), rendered)
@@ -135,8 +135,8 @@ class StudyPlotTest(unittest.TestCase):
                 verify_figures(output, saved)
 
     def test_overlay_contains_independent_contrast_and_exact_pdf_selection(self):
-        from test_epjc_compare import balance, NAMES
-        from pipeline.epjc import study_plot as plots
+        from test_balance_compare import balance, NAMES
+        from pipeline.plot import study as plots
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             directory = base/'study'
@@ -177,18 +177,18 @@ class StudyPlotTest(unittest.TestCase):
 class StudyCatalogueTest(unittest.TestCase):
     def test_duplicate_page_is_rejected_before_selection(self):
         from unittest.mock import patch
-        from pipeline.epjc.study_plot import catalogue
+        from pipeline.plot.study import catalogue
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root/'balance-0.json').write_text('{}')
             record = dict(tunes=['sample'], profiles=[0], files={})
             views = [('share', 'First', []), ('share', 'Second', [])]
-            with patch('pipeline.epjc.study_plot.balance_views', return_value=views):
+            with patch('pipeline.plot.study.balance_views', return_value=views):
                 with self.assertRaisesRegex(ValueError, 'duplicate study figure'):
                     list(catalogue(root, record))
 
     def test_support_and_arbitrary_tune_pagination(self):
-        from pipeline.epjc.study_plot import point_style, _groups
+        from pipeline.plot.study import point_style, _groups
         estimate = dict(center=0, standard_error=0, center_status='AVAILABLE')
         self.assertEqual(point_style(dict(estimate, support_status='ZERO_SUPPORT')), 'absent')
         self.assertEqual(point_style(dict(estimate, support_status='POPULATED')), 'open')
@@ -202,8 +202,8 @@ class StudyCatalogueTest(unittest.TestCase):
         self.assertEqual(set().union(*overlays), set(names))
 
     def test_legacy_zero_support_ratio_and_signed_beauty_channels(self):
-        from test_epjc_compare import balance, NAMES
-        from pipeline.epjc.study_plot import catalogue, point_style
+        from test_balance_compare import balance, NAMES
+        from pipeline.plot.study import catalogue, point_style
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp)
             data = balance()
@@ -223,8 +223,9 @@ class StudyCatalogueTest(unittest.TestCase):
             self.assertIn('profile-0-overlay-a-charge-weighted', pages)
 
     def test_projection_coverage_tail_alignment_and_saved_reference_statistics(self):
-        from pipeline.epjc import projections, study_plot as plots
-        from pipeline.epjc.selection import Selection
+        from pipeline.reduce.balance import projections
+        from pipeline.plot import study as plots
+        from pipeline.analyze.selection import Selection
         import math
 
         def sample(bin_id):

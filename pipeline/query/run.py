@@ -719,7 +719,8 @@ def preserve_query_failure(staging, output, error):
 def build(args):
     source, receipt_path = args.input.resolve(), args.receipt.resolve()
     output, work = args.output.absolute(), args.work_root.absolute()
-    attempts = prepare_query_attempt_root(output, work)
+    # Check confinement before admission or compilation can write to the work root.
+    prepare_query_attempt_root(output, work)
     analysis, analysis_sha = model.checked_analysis(args.analysis)
     model.validate_phase_a_profiles(analysis["profiles"], analysis["axes"]["pt"]["edges"])
     layout_path = args.layout or ROOT / "config" / (
@@ -771,10 +772,7 @@ def build(args):
                        execution_attestation_sha=metadata["execution_attestation_sha256"])
     # Lock the destination name and commit the complete directory with manifest last.
     with reduce.build_lock(work / ("publish-" + reduce.sha_bytes(str(output).encode()) + ".lock")):
-        if output.exists():
-            raise ValueError("query output already exists")
-        staging = Path(tempfile.mkdtemp(prefix="." + output.name + ".staging-", dir=str(attempts)))
-        staging = reduce.safe_child(attempts, staging, "query private stage", must_exist=True)
+        staging = create_query_stage(output, work)
         try:
             (staging / "query.tsv").write_text(spec, encoding="ascii")
             shutil.copyfile(str(args.analysis), str(staging / "analysis.json"))

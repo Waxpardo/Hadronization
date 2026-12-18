@@ -3,7 +3,6 @@
 This maps C++ values and K10 leaves into the existing result contract. It does
 not evaluate a second observable formula or infer missing generator attempts.
 """
-import math
 from pathlib import Path
 
 from . import native_runner as runner

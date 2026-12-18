@@ -1,14 +1,20 @@
 # Architecture and data boundaries
 
-Start at [hadronization](../hadronization) to trace a command. A tune study and a paper replay share estimators and plotting conventions, but enter the analysis at different stages.
+The [launcher](../hadronization) dispatches commands to the modules below. Follow the first five rows to trace a [production run](workflow.md).
 
-| Command | Route through the code | What to keep |
+| Stage | Source | What it produces |
 | --- | --- | --- |
-| `run` | [study.py](../pipeline/epjc/study.py) accepts raw events or analyzed ROOT rows, scans block counts and reduces the requested profiles and projections. | Study directory and printed manifest SHA-256. |
-| `run --paper` | [workflow.py](../pipeline/epjc/workflow.py) coordinates the historical reduction and full-flavour A–D analysis. The [replay](../pipeline/epjc/replay.py) checks the numerical report, exports and original drawing commands. | Inputs and receipts, the [paper package](paper.md) and its replay report. |
-| `plot list/render/verify` | [plot/cli.py](../pipeline/plot/cli.py) dispatches a verified study to `epjc/study_plot.py` and a saved numerical package to `plot/run.py`. | For paired exports, keep the whole output directory and its figure manifest digest. |
+| Generate | [generate](../pipeline/generate) | Raw events with tune and source identities |
+| Analyze | [analyze](../pipeline/analyze) | Selected ROOT rows with original block identities |
+| Query and merge | [query](../pipeline/query) | Per-source support rows and merged sparse histograms |
+| Calculate | [reduce](../pipeline/reduce) | Numerical ROOT, exports and correlated uncertainties |
+| Plot | [plot](../pipeline/plot) | Selected pages, paired PDFs and PNGs, tables and a figure manifest |
 
-The [production workflow](workflow.md) builds the inputs to the historical reduction. Raw events become analyzed rows, then exact query support trees and merged sparse histograms. The reducer needs both the 323 query workspaces and the three merged ROOT files with their receipts. The [published results](file-reference.md#distributed-scientific-results-and-data-access) support reading values and drawing saved quantities without those upstream inputs.
+The production reducer reads both the merged histograms and the query support rows. Merging raw events first would discard the provenance needed to reconstruct the original jackknife blocks unless those identities were carried through explicitly.
+
+* [study.py](../pipeline/study.py) runs a tune comparison from raw or analyzed samples. It scans block counts directly and passes them to [balance](../pipeline/reduce/balance) for estimation and comparison.
+* [replay.py](../pipeline/replay.py) reproduces the reference campaign from retained inputs and checks numerical exports, balance estimates and drawing commands. See [reproduction](reproducibility.md).
+* [plot/cli.py](../pipeline/plot/cli.py) selects figures for a verified study or the [saved results](../data/results). Redrawing saved values needs no event scan.
 
 ## Trace a run from events to one page
 
@@ -39,11 +45,11 @@ Save the rendered manifest digest as `FIGURE_SHA` and check the pair against the
 To investigate a point on this page, work backwards.
 
 1. In `share/figures/manifest.json` find the `image_pairs` entry by `stem`. Check the tunes, reference, profile, acceptance and activity estimator. The manifest links the image digests and renderer sources to `study_sha256`.
-2. In [study_figures.py](../pipeline/epjc/study_figures.py), `METRICS` maps `c-baryon-fraction` to `baryon_fraction`. `balance_views` looks up the checked estimates for each trigger and activity class. Open `study/balance-0.json` and match `tunes[<name>].observables` by `trigger_pdg` and `class_id`. Class 0 pools events. Classes 1–11 use the recorded boundaries. The companion `balance-0.csv` includes absolute estimates and tune-minus-reference differences with their statuses.
+2. In [study_views.py](../pipeline/plot/study_views.py), `METRICS` maps `c-baryon-fraction` to `baryon_fraction`. `balance_views` looks up the checked estimates for each trigger and activity class. Open `study/balance-0.json` and match `tunes[<name>].observables` by `trigger_pdg` and `class_id`. Class 0 pools events. Classes 1–11 use the recorded boundaries. The companion `balance-0.csv` includes absolute estimates and tune-minus-reference differences with their statuses.
 3. In `study/manifest.json` check `selection`, `events_per_tune`, `profiles`, `reference` and `files`. `software.sources` and `software.recipes` identify the numerical code and recipes. `input.json` identifies the original shards. A raw run also saves `analyzed.json` for the rows produced by [intake](intake.md).
 4. `counts_sha256` and `projection_counts_sha256` identify intermediate streams. The combined run removes temporary shards and scan files. To reclassify the same counts later, [save the scan separately](acceptance.md#reduce-saved-counts). Changing the η windows requires a new scan.
 
-For larger comparisons `study_plot.catalogue` splits overlays into numbered groups around the reference or first tune. Single-tune stems use manifest ordinals. List with the same filters you intend to render. Omit `--profile` to include [projections](projections.md) when available.
+For larger comparisons `plot.study.catalogue` splits overlays into numbered groups around the reference or first tune. Single-tune stems use manifest ordinals. List with the same filters you intend to render. Omit `--profile` to include [projections](projections.md) when available.
 
 ## Extending a tune study
 
@@ -60,27 +66,27 @@ For a ROOT page, copy the package's `config/plot.json` outside the package and c
   --plot-config "$WORK/custom-plot.json" --figure-sha "$PT_SHA"
 ```
 
-[inputs.py](../pipeline/plot/inputs.py) validates the ROOT settings in `checked_plot_config`. Study and A–D pages use Matplotlib. Edit `PUBLICATION_STYLE` for typography and `MARKERS` for marker shapes in [style.py](../pipeline/plot/style.py). `paper_styles` reads the repository's `config/plot.json` for paper tune identities and offsets. `study_plot._styles` handles study names. Use `--plot-config` only for renders that include ROOT pages.
+[inputs.py](../pipeline/plot/inputs.py) validates the ROOT settings in `checked_plot_config`. Study and A–D pages use Matplotlib. Edit `PUBLICATION_STYLE` for typography and `MARKERS` for marker shapes in [style.py](../pipeline/plot/style.py). `paper_styles` reads the repository's `config/plot.json` for paper tune identities and offsets. `plot.study._styles` handles study names. Use `--plot-config` only for renders that include ROOT pages.
 
 ### Add a plot of saved values
 
-* **Tune study.** For a trigger-by-class scalar, append a `METRICS` tuple in `study_figures.py` with a unique lowercase, hyphenated slug, title, saved field, axis label and optional guide value. Follow `c-baryon-fraction`. For other axes, have `balance_views` or `projection_views` yield `(slug, title, panels)` with matching `Panel` identities across tunes. [study_plot.py](../pipeline/epjc/study_plot.py) builds single-tune and overlay pages, draws status-aware points and records the selection. Test listing and rendering a single page in `tests/test_study_plot.py`.
-* **Paper A–D.** In [presentation.py](../pipeline/epjc/presentation.py), follow `trigger_plot`. Return the figure from a function of the verified tables. Map its short name to the function in `PLOTS`. Use `panel` to check the error bars, set a short y label and mark bin edges. The common writer exports each page once. The six numerical tables are produced independently of page selection. `workflow.PAGES` derives `balancing.<name>.pdf` from that registry. Check the table dependencies and geometry in `tests/test_epjc_presentation.py`.
+* **Tune study.** For a trigger-by-class scalar, append a `METRICS` tuple in `study_views.py` with a unique lowercase, hyphenated slug, title, saved field, axis label and optional guide value. Follow `c-baryon-fraction`. For other axes, have `balance_views` or `projection_views` yield `(slug, title, panels)` with matching `Panel` identities across tunes. [plot/study.py](../pipeline/plot/study.py) builds single-tune and overlay pages, draws status-aware points and records the selection. Test listing and rendering a single page in `tests/test_study_plot.py`.
+* **Balance figures.** In [balance_views.py](../pipeline/plot/balance_views.py), follow `trigger_plot`. Return the figure from a function of the verified tables. Map its short name to the function in `PLOTS`. Use `panel` to check the error bars, set a short y label and mark bin edges. The common writer exports each page once. The six numerical tables are produced independently of page selection. `balance.PAGES` derives `balancing.<name>.pdf` from that registry. Check the table dependencies and geometry in `tests/test_balance_presentation.py`.
 * **ROOT.** Start at [drawing.py](../pipeline/plot/drawing.py) in `drawing_plan`. Follow `_view_page` to the relevant panel recipe, or `spectra.py` for G9 pages. Keep the role and filename mapping, point identities and drawing record consistent. [render.cpp](../pipeline/plot/render.cpp) checks the reopened canvases. Exercise exact-page selection and full-role rendering in `tests/test_plot_cold.py`. A new page needs a new render and manifest. The saved package catalogue describes its recorded pages.
 
 ### Add an observable
 
 Start with the statistics required for the central value and every delete-one estimate.
 
-1. **Check the retained counts.** [selection.py](../pipeline/epjc/selection.py) defines the windows. Profile 0 uses the requested heavy windows, profile 1 removes the associate bound and profile 2 removes both heavy bounds. Activity is shared and projections always use the requested windows. If counts are missing, update `scan.py` and `acceptance.cpp` together with the stream reader in `sample.py` or `projections.py`. Preserve signed identities, block exposure and eligible triggers even when they have no partner. Version any changed data contract and test its reader.
-2. **Reduce within each tune.** Trace `sample.analyse` through `reduce_tune` and `controls._evaluate` to [analysis.py](../pipeline/epjc/analysis.py). Follow `_trigger_group` for a fraction or `_trigger_comparisons` for paired triggers. Use [estimator.py](../pipeline/epjc/estimator.py) to combine numerator and denominator with the same ordered deletions before computing a ratio. Keep missing support, signed cancellation, invalid denominators and zero spread distinguishable. Rounded CSV values lack the joint deletion information.
-3. **Expose and cross-check.** For a new species fraction, follow `baryon_fraction`. Pass the selected PDGs to `share` in `_trigger_group`, add one entry to [observables.GROUPS](../pipeline/epjc/observables.py) with its table, role, support domain and column, then check that same subset in `compare._estimates`. Test a class in which only species outside that subset have pairs. Independent tunes combine variances without pairing their blocks. Both the CSV writer and study views use `compare.validated_estimates`. Use `observables.class_bounds` for integer activity limits in studies. For projections update `projection_compare.py`. `study.cross_check` compares exposures and boundaries, and compares integrated identified angular yields when acceptances match. For paper outputs review `tables.table_rows` and `points.records` before adding a view.
-4. **Record dependencies.** Include new numerical sources in `study.provenance` and update affected recipe checks and tests. Renderer dependencies belong in `study_plot.renderer`, `workflow.source_pins` or `drawing_source_files` in `plot/run.py`. Preserve the historical manifests and digests.
+1. **Check the retained counts.** [selection.py](../pipeline/analyze/selection.py) defines the windows. Profile 0 uses the requested heavy windows, profile 1 removes the associate bound and profile 2 removes both heavy bounds. Activity is shared and projections always use the requested windows. If counts are missing, update `scan.py` and `acceptance.cpp` together with the stream reader in `sample.py` or `projections.py`. Preserve signed identities, block exposure and eligible triggers even when they have no partner. Version any changed data contract and test its reader.
+2. **Reduce within each tune.** Trace `sample.analyse` through `reduce_tune` and `controls._evaluate` to [analysis.py](../pipeline/reduce/balance/analysis.py). Follow `_trigger_group` for a fraction or `_trigger_comparisons` for paired triggers. Use [estimator.py](../pipeline/reduce/balance/estimator.py) to combine numerator and denominator with the same ordered deletions before computing a ratio. Keep missing support, signed cancellation, invalid denominators and zero spread distinguishable. Rounded CSV values lack the joint deletion information.
+3. **Expose and cross-check.** For a new species fraction, follow `baryon_fraction`. Pass the selected PDGs to `share` in `_trigger_group`, add one entry to [observables.GROUPS](../pipeline/reduce/balance/observables.py) with its table, role, support domain and column, then check that same subset in `compare._estimates`. Test a class in which only species outside that subset have pairs. Independent tunes combine variances without pairing their blocks. Both the CSV writer and study views use `compare.validated_estimates`. Use `observables.class_bounds` for integer activity limits in studies. For projections update `projection_compare.py`. `study.cross_check` compares exposures and boundaries, and compares integrated identified angular yields when acceptances match. For paper outputs review `tables.table_rows` and `observables.records` before adding a view.
+4. **Record dependencies.** Include new numerical sources in `study.provenance` and update affected recipe checks and tests. Renderer dependencies belong in `plot.study.renderer`, `balance.source_pins` or `drawing_source_files` in `plot/run.py`. Preserve the historical manifests and digests.
 
 Run focused tests from the checkout. The synthetic event path requires PyROOT and a compatible compiler.
 
 ```sh
-python3 -B -m unittest discover -s tests -p 'test_epjc_estimator.py'
+python3 -B -m unittest discover -s tests -p 'test_balance_estimator.py'
 python3 -B -m unittest discover -s tests -p 'test_tune_study.py'
 python3 -B -m unittest discover -s tests -p 'test_study_plot.py'
 ```

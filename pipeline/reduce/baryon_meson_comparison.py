@@ -19,7 +19,6 @@ INDEPENDENT_SCHEMA = "hadronization_independent_baryon_meson_comparison_v1"
 RECIPE = ROOT_DIR / "config/baryon-meson-comparison.json"
 CLASSIFICATION = ROOT_DIR / "config/heavy-hadron-classification.json"
 OBJECT_NAME = "baryon-meson-comparison.root"
-CSV_NAME = "baryon-meson-comparison.csv"
 SOURCE_SHA256 = p.file_digest(Path(__file__))
 OBSERVABLES = ("Y_B", "Y_M", "R_BM", "D")
 AVAILABLE = {"AVAILABLE", "AVAILABLE_ZERO_DISPERSION"}

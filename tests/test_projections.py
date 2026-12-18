@@ -12,7 +12,7 @@ import unittest
 from array import array
 from collections import Counter
 
-from pipeline.epjc import projections
+from pipeline.reduce.balance import projections
 
 try:
     import ROOT
@@ -99,7 +99,7 @@ class RootProjections(unittest.TestCase):
             manifest.write_text(json.dumps(dict(block_rule='event_ordinal',
                 expected_events_per_tune=20, tunes=tunes, files=[dict(path=shard.name,
                 sha256=hashlib.sha256(shard.read_bytes()).hexdigest())])))
-            scan = [sys.executable,'-m','pipeline.epjc.scan',str(analyzed)]
+            scan = [sys.executable,'-m','pipeline.analyze.scan',str(analyzed)]
             options = ['--manifest', str(manifest),'--manifest-sha',
                        hashlib.sha256(manifest.read_bytes()).hexdigest()]
             counts, old_counts = base/'counts.tsv', base/'legacy.tsv'

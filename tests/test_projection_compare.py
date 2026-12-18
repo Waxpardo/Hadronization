@@ -7,16 +7,16 @@ import statistics
 import tempfile
 import unittest
 
-from pipeline.epjc import projection_compare as comparison
-from pipeline.epjc import projections
-from pipeline.epjc.estimator import Series, ratio
+from pipeline.reduce.balance import projection_compare as comparison
+from pipeline.reduce.balance import projections
+from pipeline.reduce.balance.estimator import Series, ratio
 
 
 class ProjectionCompareTests(unittest.TestCase):
     def test_historical_channel_spread_is_separate_from_reported_precision(self):
-        from epjc_channels import _archive_row, _screen
-        from epjc_projection_parity import Audit
-        from pipeline.epjc.estimator import result, with_support
+        from balance_channels import _archive_row, _screen
+        from balance_projection_parity import Audit
+        from pipeline.reduce.balance.estimator import result, with_support
 
         key = ('balancing.integrated.charm', 'CLOSEPACKING', 0, 4122, -10411, None)
         zero = result(Series(0., (0.,) * 10))

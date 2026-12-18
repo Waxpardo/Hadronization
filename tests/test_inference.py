@@ -1,6 +1,6 @@
 import unittest
 
-from pipeline.epjc.inference import pooled, reconstruct, subtract, summarize
+from pipeline.reduce.balance.inference import pooled, reconstruct, subtract, summarize
 
 
 def estimate(values):
@@ -43,7 +43,7 @@ class InferenceTest(unittest.TestCase):
             reconstruct(obs, rows, charges, 1)
 
     def test_missing_or_reordered_deletion(self):
-        from pipeline.epjc.inference import check_saved
+        from pipeline.reduce.balance.inference import check_saved
         values = pooled(range(10))
         saved = estimate(values)
         saved['delete_one'] = list(reversed(saved['delete_one']))

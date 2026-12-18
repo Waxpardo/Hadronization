@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 import unittest
 
-from pipeline.epjc.study import check_windows, main, verify, digest
-from pipeline.epjc.selection import Selection
+from pipeline.study import check_windows, main, verify, digest
+from pipeline.analyze.selection import Selection
 from test_intake import fixture, ROOT
 
 
@@ -48,7 +48,7 @@ class StudyTest(unittest.TestCase):
             self.assertEqual(record['events_per_tune'], 2)
             self.assertEqual(record['tunes'], names)
             sources = record['software']['sources']
-            self.assertIn('pipeline/epjc/estimator.py', sources)
+            self.assertIn('pipeline/reduce/balance/estimator.py', sources)
             self.assertFalse(any('plot' in k or 'presentation' in k or 'figures' in k for k in sources))
             listing = ['plot', str(moved), '--sha256', pin, '--list', '--tune=-shift',
                        '--tune', names[1], '--reference', names[1], '--profile', '0']
@@ -87,8 +87,8 @@ class StudyTest(unittest.TestCase):
 
 class StudyPreflightTest(unittest.TestCase):
     def test_activity_bounds_checked_in_scan_and_saved_study(self):
-        from pipeline.epjc import study
-        from test_epjc_sample import sample
+        from pipeline import study
+        from test_balance_sample import sample
 
         requested = Selection(activity=(1.5, 2.))
         wrong = Selection(activity=(2., 3.))
@@ -124,7 +124,7 @@ class StudyPreflightTest(unittest.TestCase):
 
     def test_page_requires_figures_before_intake(self):
         from unittest.mock import patch
-        with patch('pipeline.epjc.study.run') as run, contextlib.redirect_stderr(io.StringIO()) as err:
+        with patch('pipeline.study.run') as run, contextlib.redirect_stderr(io.StringIO()) as err:
             with self.assertRaises(SystemExit):
                 main(['run', '--raw', 'missing', '--output', 'no-op', '--page', 'example'])
             self.assertIn('--page needs --figures', err.getvalue())
@@ -151,9 +151,9 @@ class StudyPreflightTest(unittest.TestCase):
             manifest = source/'manifest.json'
             manifest.write_text(json.dumps(dict(tunes=['A'], expected_events_per_tune=10)))
             full, summary = base/'full.pdf', base/'summary.pdf'
-            with patch('pipeline.epjc.study.stage', stage), patch('pipeline.epjc.study.provenance', return_value={}), \
-                    patch('pipeline.epjc.study.analyse', return_value=balance), \
-                    patch('pipeline.epjc.study.write_csv', side_effect=lambda b, pin, p, r: p.write_text("fixture")):
+            with patch('pipeline.study.stage', stage), patch('pipeline.study.provenance', return_value={}), \
+                    patch('pipeline.study.analyse', return_value=balance), \
+                    patch('pipeline.study.write_csv', side_effect=lambda b, pin, p, r: p.write_text("fixture")):
                 self.assertEqual(main(['run', '--analyzed', str(source), '--manifest', str(manifest),
                                        '--sha256', digest(manifest), '--balance-only', '--output', str(out),
                                        '--figures', str(full)]), 0)

@@ -125,10 +125,12 @@ inline bool FiniteVector(const std::vector<double>& values) {
                      [](double value) { return std::isfinite(value); });
 }
 
-inline double Sum(const std::vector<double>& values) {
+inline double SumRange(std::vector<double>::const_iterator first,
+                       std::vector<double>::const_iterator last) {
   double total = 0.0;
   double correction = 0.0;
-  for (const double value : values) {
+  for (; first != last; ++first) {
+    const double value = *first;
     const double next = total + value;
     if (std::abs(total) >= std::abs(value)) {
       correction += (total - next) + value;
@@ -138,6 +140,10 @@ inline double Sum(const std::vector<double>& values) {
     total = next;
   }
   return total + correction;
+}
+
+inline double Sum(const std::vector<double>& values) {
+  return SumRange(values.begin(), values.end());
 }
 
 inline bool CompleteExposure(const std::vector<double>& exposure) {
@@ -250,9 +256,8 @@ inline ActivityClassBoundary ResolveActivityClass(
   }
   result.empty = result.low > result.high;
   if (!result.empty) {
-    std::vector<double> classMeasure(histogram.begin()+result.low,
-                                     histogram.begin()+result.high+1);
-    result.empty = !(Sum(classMeasure) > 0.0);
+    result.empty = !(SumRange(histogram.begin() + result.low,
+                              histogram.begin() + result.high + 1) > 0.0);
   }
   return result;
 }
@@ -288,10 +293,9 @@ inline ActivityThresholdAudit AuditActivityThreshold(
   const double targetFraction=(100.0-percentile)/100.0;
   for (const auto& block:blockHistogram) {
     const double total=Sum(block);
-    const double below=Sum(std::vector<double>(
-        block.begin(),block.begin()+audit.pooledThreshold));
-    const double through=Sum(std::vector<double>(
-        block.begin(),block.begin()+audit.pooledThreshold+1));
+    const auto cut = block.begin() + audit.pooledThreshold;
+    const double below = SumRange(block.begin(), cut);
+    const double through = SumRange(block.begin(), cut + 1);
     audit.belowMargins.push_back(below-targetFraction*total);
     audit.throughMargins.push_back(through-targetFraction*total);
   }

@@ -2,9 +2,9 @@ import io
 import math
 import unittest
 
-from pipeline.epjc.sample import HEADER, analyse
-from pipeline.epjc.standardize import rows
-from pipeline.epjc.supplement import TUNES
+from pipeline.reduce.balance.sample import HEADER, analyse
+from pipeline.reduce.balance.standardize import rows
+from pipeline.reduce.balance.catalog import TUNES
 
 
 def sample(lambda_blocks=10):

@@ -3,14 +3,14 @@
 Use [study run](studies.md) for configurable tune comparisons. For the
 matched paper controls below, set `ANALYZED` to the directory holding the
 323 accepted ROOT shards and receipts, `BASELINE` to `balance.json.gz` from
-a verified [full-flavour supplement](paper.md), and `WORK` to fresh external
+a verified [full-flavour supplement](reproducibility.md), and `WORK` to fresh external
 scratch. Run on a compute node with ROOT and a compatible C++17 compiler.
 
 ```sh
 ./hadronization balance-scan "$ANALYZED" "$WORK/pilot.tsv" --pilot
 ./hadronization balance-scan "$ANALYZED" "$WORK/counts.tsv"
-python3 -B -m pipeline.epjc.controls "$WORK/counts.tsv" "$BASELINE" "$WORK/controls.json"
-python3 -B -m pipeline.epjc.contrast "$BASELINE" "$WORK/controls.json" "$WORK/changes.csv"
+python3 -B -m pipeline.reduce.balance.controls "$WORK/counts.tsv" "$BASELINE" "$WORK/controls.json"
+python3 -B -m pipeline.reduce.balance.contrast "$BASELINE" "$WORK/controls.json" "$WORK/changes.csv"
 ```
 
 The pilot checks only the first shard. The full scan verifies all shard

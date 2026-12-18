@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from pipeline.dataset import ROOT, sha
 from pipeline.results import open_results
-from pipeline.epjc.controls import PROFILES
+from pipeline.reduce.balance.controls import PROFILES
 from .files import page_stem
 
 
@@ -25,7 +25,7 @@ def study_filters(cmd):
 
 
 def render_study(directory, record, pin, output, *, legacy=False, **selectors):
-    from pipeline.epjc.study_plot import render
+    from pipeline.plot.study import render
     try:
         result = render(directory, record, output, study_sha256=pin, **selectors)
     except ModuleNotFoundError as exc:
@@ -38,7 +38,7 @@ def render_study(directory, record, pin, output, *, legacy=False, **selectors):
 
 def study_views(args, directory, record, *, legacy=False):
     """Use one selection for both public commands and the legacy summary."""
-    from pipeline.epjc.study_plot import catalogue
+    from pipeline.plot.study import catalogue
     filters = dict(tunes=args.tune, profiles=args.profile, reference=args.reference,
                    pages=getattr(args, 'page', None))
     if args.list:
@@ -56,7 +56,7 @@ def study_views(args, directory, record, *, legacy=False):
 
 def parser():
     top = argparse.ArgumentParser(prog='hadronization plot',
-        description='List, render or verify paper and tune-study figures.',
+        description='List, render or verify reference and tune-study figures.',
         epilog='Low-level commands: render-cold, verify-render-cold, verify-historical, verify-review-packet.')
     sub = top.add_subparsers(dest='action', required=True)
     for action in ('list', 'render', 'verify'):
@@ -71,7 +71,7 @@ def parser():
             study_filters(cmd)
             cmd.set_defaults(list=action == 'list', all_pages=True)
         if action == 'list':
-            cmd.add_argument('--legacy-roles', action='store_true', help='group the signed paper pages together')
+            cmd.add_argument('--legacy-roles', action='store_true', help='group the signed reference pages together')
         if action == 'render':
             cmd.add_argument('--output', required=True, type=Path)
             page_option(cmd)
@@ -83,11 +83,11 @@ def parser():
 
 def study_plot(args, record):
     if args.plot_config or getattr(args, 'role', None) or getattr(args, 'work_dir', None):
-        raise ValueError('study figures use --page with the paper theme, without ROOT role or build options')
+        raise ValueError('study figures use --page with the reference theme, without ROOT role or build options')
     if getattr(args, 'legacy_roles', False):
-        raise ValueError('--legacy-roles applies to saved paper figures only')
+        raise ValueError('--legacy-roles applies to saved reference figures only')
     if args.action == 'verify':
-        from pipeline.epjc.study_plot import verify_figures
+        from pipeline.plot.study import verify_figures
         receipt = verify_figures(args.directory, args.figure_sha, args.sha256)
         print('Verified figure pairs', len(receipt['image_pairs']))
     else:
@@ -130,7 +130,7 @@ def saved_plot(args, saved):
 
 
 def main(argv):
-    from pipeline.epjc import study
+    from pipeline import study
     top = parser()
     args = top.parse_args(argv)
     try:

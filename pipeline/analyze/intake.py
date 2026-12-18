@@ -10,7 +10,7 @@ import shlex
 import subprocess
 import tempfile
 
-from pipeline.epjc.selection import activity_window
+from pipeline.analyze.selection import activity_window
 from pipeline.dataset import ROOT, sha as digest, unique_mapping
 
 

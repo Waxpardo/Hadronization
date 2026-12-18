@@ -6,7 +6,7 @@ Use [architecture](architecture.md) to trace one plotted point or extend a study
 
 | Start here | Responsibility |
 | --- | --- |
-| [hadronization](../hadronization) | Command dispatch, aliases, environment checks, tests and cleanup. Follow `run` to `study run` and `run --paper` to `paper reproduce`. |
+| [hadronization](../hadronization) | Command dispatch, aliases, environment checks, tests and cleanup. Follow `run` to `study run` and `run --replay` to `reference reproduce`. |
 | [setup.sh](../setup.sh) and [generate/runtime.py](../pipeline/generate/runtime.py) | Shell setup and runtime resolution for builders and workers. |
 | [pipeline/locations.py](../pipeline/locations.py) and [provenance/current.json](../provenance/current.json) | Resolve local data paths and check independent inventory identities. `./hadronization data inspect` prints the active locations. |
 | [pipeline/dataset.py](../pipeline/dataset.py) | Plan independent samples and validate receipts through generation, analysis, query, merge, reduction, plotting and packaging. |
@@ -18,8 +18,8 @@ Use [architecture](architecture.md) to trace one plotted point or extend a study
 
 * [Installation](installation.md), [site setup](usage.md), [quickstart](quickstart.md) and [command reference](cli-reference.md) cover dependencies, commands and side effects.
 * [Studies](studies.md), [intake](intake.md), [acceptance](acceptance.md) and [projections](projections.md) describe sample inputs, selections, saved counts and comparisons.
-* [Paper](paper.md), [workflow](workflow.md) and [independent samples](independent-samples.md) cover reproduction, production stages and separate campaigns.
-* [Configuration](configuration.md), [data model](data-model.md), [science](science.md) and [reproducibility](reproducibility.md) cover contracts, estimators and verification.
+* [Reproduction](reproducibility.md), [workflow](workflow.md) and [independent samples](independent-samples.md) cover reproduction, production stages and separate campaigns.
+* [Configuration](configuration.md), [data model](data-model.md) and [science](science.md) cover contracts and estimators.
 * [plot_uncertainty.py](examples/plot_uncertainty.py) plots a filtered point export. [test-only-uncertainty.json](examples/test-only-uncertainty.json) supplies synthetic input.
 
 ## Configuration
@@ -51,22 +51,18 @@ In [pipeline/generate/](../pipeline/generate), `submit.py` plans, builds and res
 
 In [pipeline/analyze/](../pipeline/analyze), `run.py` plans campaign shards and manages receipts. `analyze.cpp` writes and verifies typed rows. For study inputs `intake.py` builds and calls `intake.cpp` to validate raw events and preserve ordered event and block identities. Compatible analyzed inputs enter the scan directly.
 
-## Tune studies
+## Tune studies and balance observables
 
-Paths below are relative to [pipeline/epjc/](../pipeline/epjc). See [trace a run](architecture.md#trace-a-run-from-events-to-one-page) for commands and the resulting files.
+See [trace a run](architecture.md#trace-a-run-from-events-to-one-page) for a worked example. Paths are relative to [pipeline](../pipeline).
 
-| Follow the calculation | Responsibility |
+| Stage | Implementation |
 | --- | --- |
-| [study.py](../pipeline/epjc/study.py), `selection.py` | Verify inputs, resolve windows, run the stages, compare overlapping results and publish the study manifest. |
-| `scan.py`, `acceptance.cpp` | Compile and run the event scan for signed block counts and optional projection cells. |
-| `sample.py`, [analysis.py](../pipeline/epjc/analysis.py), `estimator.py` | Assign activity classes and reduce trigger and partner counts to correlated estimates with support and uncertainty statuses. |
-| [observables.py](../pipeline/epjc/observables.py) | Share signed partner identities, support domains, field names and integer activity bounds between exports and figures. |
-| `compare.py`, `projections.py`, `projection_compare.py` | Export balance estimates and independent tune differences, reduce projection cells and compare projection estimates. |
-| `study_figures.py`, `study_plot.py` | Map saved estimates to panels, select pages and tune groups, draw them and verify paired exports. |
-| `cli.py`, `published.py`, `extract_mixed.py`, `supplement.py` | Authenticate the paper's signed fine-yield parents and recover the additional mixed charm–beauty channels. |
-| `controls.py`, `contrast.py`, `inference.py`, `standardize.py` | Check acceptance controls, compare matched block deletions across profiles, conduct inference and standardize activity comparisons. |
-| `tables.py`, `points.py`, `presentation.py` | Convert the full-flavour result into tables, saved-point exports and A–D pages. |
-| [workflow.py](../pipeline/epjc/workflow.py), `replay.py` | Bind A–D pages to their numerical parent and coordinate paper reduction, rendering, comparison and package verification. |
+| Orchestrate | [study.py](../pipeline/study.py) handles tune studies. [replay.py](../pipeline/replay.py) checks the reference campaign. |
+| Count | [analyze/selection.py](../pipeline/analyze/selection.py) defines the windows. `analyze/scan.py` runs `acceptance.cpp` to accumulate signed block counts and optional projections. |
+| Recover reference counts | In [reduce/balance](../pipeline/reduce/balance), `published.py`, `extract_mixed.py` and `catalog.py` recover signed species yields including mixed charm–beauty channels. |
+| Estimate | In the same directory, `sample.py` assigns classes, `analysis.py` calculates observables and `estimator.py` evaluates correlated deletions. `observables.py` defines fields and point exports. |
+| Compare | `compare.py`, `projections.py` and `projection_compare.py` handle tune differences and kinematic projections. `controls.py`, `contrast.py`, `inference.py` and `standardize.py` handle acceptance and activity comparisons. |
+| Present | `reduce/balance/tables.py` builds six tables. [plot/balance.py](../pipeline/plot/balance.py) and [plot/study.py](../pipeline/plot/study.py) select and verify pages. Edit panels in `plot/balance_views.py` and `plot/study_views.py`. |
 
 ## Query and storage
 
@@ -101,7 +97,7 @@ Start in [pipeline/plot/cli.py](../pipeline/plot/cli.py). The saved-package rout
 Run `python3 -B -m unittest discover -s tests -p 'test_study_plot.py'` for a focused module. Use `git ls-files -- 'tests/test_*.py'` for the full set and see [installation](installation.md) for runtime requirements.
 
 * [Study tests](../tests/test_tune_study.py) cover the portable study contract. `test_intake.py`, `test_selection.py`, `test_projections.py`, `test_projection_compare.py` and `test_study_plot.py` isolate its stages.
-* `test_epjc_*.py` covers the signed estimator, analysis, controls, comparisons, presentation and replay. `tests/epjc_*.py` contains separate accounting, oracle and parity checks.
+* `test_balance_*.py` covers the signed estimator, analysis, controls, comparisons, presentation and replay. `tests/balance_*.py` contains separate accounting, oracle and parity checks.
 * `test_query*.py`, `test_all_origin_repair.py`, `test_nonzero_chain_fixture.py` and `test_statistics_*.py` exercise pair completeness, origins, sparse storage and numerical reduction.
 * [Cold plot tests](../tests/test_plot_cold.py), `test_release.py`, `test_locations.py` and `test_hygiene.py` cover figure plans, saved products, paths and repository boundaries.
 

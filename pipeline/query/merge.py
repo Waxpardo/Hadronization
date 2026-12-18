@@ -1,7 +1,6 @@
 """Merge original blocks into bounded THnSparse objects in one ROOT file per tune."""
 
 import argparse
-import hashlib
 from pathlib import Path
 import sys
 import tempfile

@@ -12,7 +12,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from pipeline.epjc import selection, study, workflow
+from pipeline.analyze import selection
+from pipeline import study
+from pipeline.plot import balance as workflow
 from test_projections import ROOT, fixture, row
 
 

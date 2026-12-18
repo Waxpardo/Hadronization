@@ -14,21 +14,22 @@ historical `generate` command requires `--submit` and a nonempty
 eligible plan for scheduler contact. The experimental `sample run`
 interface documents its separate Condor actions below.
 
-## Tune comparisons and publication
+## Tune comparisons and reference results
 
 Use `run` for a new comparison, `results` for archived numbers and `plot` for figures. Commands below the table also support individual production stages and existing scripts.
 
 | Command | Guide |
 |---|---|
 | `./hadronization run` with optional `--figures DIR` and repeated `--page STEM` | [Raw or analyzed input, independent η windows and tune selection](studies.md) |
-| `./hadronization run --paper --output DIR` | [Full replay from the attested reduction or merge](paper.md) |
+| `./hadronization run --replay --output DIR` | [Full replay from the attested reduction or merge](reproducibility.md) |
 | `./hadronization plot list`, `render`, `verify` | [Saved results and verified studies](#hadronization-plot-list) |
 | `./hadronization study run`, `verify`, `inspect`, `contrasts`, `plot` | [Study configuration and examples](studies.md) |
 | `./hadronization intake` | [Raw projection and activity fields](intake.md) |
 | `./hadronization balance-scan`, `balance`, `compare` | [Signed counts, class boundaries and contrasts](acceptance.md) |
 | `./hadronization projections` | [Kinematic and species projections](projections.md) |
-| `./hadronization paper reproduce`, `run`, `build`, `verify` | [Accepted campaign and A–D figures](paper.md) |
-| `./hadronization inference BASELINE CONTROLS OUTPUT [--study-sha SHA]` | [Paired acceptance comparisons](paper.md#matched-study-controls) |
+| `./hadronization balance-root` | [Recompute signed yields from numerical ROOT](usage.md) |
+| `./hadronization reference reproduce`, `run`, `build`, `verify` | [Accepted campaign and A–D figures](reproducibility.md) |
+| `./hadronization inference BASELINE CONTROLS OUTPUT [--study-sha SHA]` | [Paired acceptance comparisons](reproducibility.md#matched-study-controls) |
 
 ## Command index
 

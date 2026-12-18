@@ -75,7 +75,7 @@ def file_map(numerical, figures, numerical_manifest, figures_manifest,
                 for name, digest in source_hashes.items())):
         raise ValueError("figure source differs from current package source")
     if "balance" in figures_manifest:
-        from pipeline.epjc.workflow import verify_members, PAGES
+        from pipeline.plot.balance import verify_members, PAGES
         verify_members(figures, figures_manifest["balance"], numerical_manifest["root_sha256"],
                        sha(numerical/"package-manifest.json"), archived=archived)
         required = figures_manifest["balance"]["pages"] if archived else PAGES

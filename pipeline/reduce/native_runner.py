@@ -366,185 +366,54 @@ def verify_ordinal_factors(center, leaves, counts, factors):
         raise ValueError('native independent signed factors differ from the pseudovalue oracle')
 
 
-def read_native_diagnostic(path,request):
-    """Check C++ R/F rows against exact request/source-family identities."""
-    value=request.to_dict() if hasattr(request,'to_dict') else request
-    typed=p.ProjectionRequest.from_dict(value,cold=True)
-    expected=typed.expected_point_keys
-    families={tune:p.digest([member for member in value['sources']['members']
-        if member['tune_id']==tune]) for tune in value['scope']['ordered_tunes']}
-    exposures = p.request_exposures(value) if value['schema'] == p.REQUEST_SCHEMA_INDEPENDENT else None
-    def number(token):
-        if token=='-':return None
-        result=float.fromhex(token)
-        if not math.isfinite(result):raise ValueError('native diagnostic is nonfinite')
-        return result
-    rows=[];factors={};boundaries=set()
-    activity_axis=next(axis for axis in value['axes'] if axis['id']=='nch')
-    activity_bins=len(activity_axis['edges'])-1
-    with Path(path).open(encoding='ascii') as stream:
-        if next(stream).rstrip('\n')!=diagnostic_schema(value):
-            raise ValueError('native diagnostic output schema differs')
-        ended=False;binding_seen=False
-        for line in stream:
-            line=line.rstrip('\n')
-            if line=='END':
-                if stream.read():raise ValueError('native diagnostic has trailing content')
-                ended=True;break
-            fields=line.split('\t')
-            if fields[0]=='BIND':
-                if binding_seen or fields!=['BIND',typed.request_sha256,
-                                             typed.scientific_request_sha256]:
-                    raise ValueError('native diagnostic request identity differs')
-                binding_seen=True
-            elif fields[0]=='R':
-                if not binding_seen:
-                    raise ValueError('native diagnostic request binding is absent')
-                if len(fields)!=11 or int(fields[1])!=len(rows) or len(rows)>=len(expected):
-                    raise ValueError('native result point order/width differs')
-                center_status,uncertainty_status=fields[2],fields[4]
-                if center_status not in ('AVAILABLE','UNDEFINED','UNSTABLE_DENOMINATOR') or \
-                        uncertainty_status not in ('AVAILABLE','AVAILABLE_ZERO_DISPERSION',
-                                                   'WITHHELD_UNCERTAINTY'):
-                    raise ValueError('native diagnostic point status differs')
-                center,variance,error=map(number,(fields[3],fields[5],fields[6]))
-                if (center is None)!=(center_status=='UNDEFINED') or \
-                        (variance is None)!=(uncertainty_status=='WITHHELD_UNCERTAINTY') or \
-                        (error is None)!=(uncertainty_status=='WITHHELD_UNCERTAINTY'):
-                    raise ValueError('native diagnostic center/error mask differs')
-                source_leaves=[number(token) for token in fields[7].split(';')]
-                reference_leaves=[] if fields[8]=='-' else [
-                    number(token) for token in fields[8].split(';')]
-                if len(source_leaves)!=10 or (reference_leaves and
-                    len(reference_leaves)!=10):
-                    raise ValueError('native diagnostic K10 leaves differ')
-                rows.append(dict(key=expected[len(rows)],
-                    semantic_id=p.semantic_id(typed,expected[len(rows)]),
-                    center_status=center_status,center=center,
-                    uncertainty_status=uncertainty_status,
-                    variance=variance,standard_error=error,
-                    source_leaves=source_leaves,reference_leaves=reference_leaves,
-                    reason=fields[9],diagnostic_variance=number(fields[10])))
-            elif fields[0]=='F':
-                if len(fields)!=9:raise ValueError('native factor width differs')
-                point_id,block=int(fields[1]),int(fields[4])
-                if not 0<=point_id<len(rows) or not 1<=block<=10 or \
-                        fields[5] not in ('0','1'):
-                    raise ValueError('native factor point/block order differs')
-                tune=fields[2]
-                if tune not in families or fields[3]!=families[tune]:
-                    raise ValueError('native factor source-family identity differs')
-                key=(point_id,tune,block)
-                if key in factors:raise ValueError('native factor duplicate block differs')
-                leaf,mean,factor=map(number,fields[6:9])
-                valid=fields[5]=='1'
-                if (factor is None)==valid:
-                    raise ValueError('native factor validity mask differs')
-                factors[key]=dict(valid=valid,leaf=leaf,leave_mean=mean,
-                                  centered_factor=factor)
-            elif fields[0]=='Q':
-                if len(fields)!=10 or fields[1] not in families or \
-                        fields[2]!=families[fields[1]]:
-                    raise ValueError('native class boundary family/width differs')
-                boundary=(fields[1],int(fields[3]),int(fields[4]))
-                if boundary in boundaries:raise ValueError('native class boundary duplicates')
-                if fields[3] not in {str(item['id']) for item in value['classes']} or \
-                        not 0<=boundary[2]<=10 or fields[5] not in \
-                        ('RESOLVED','UNRESOLVED') or fields[8] not in ('0','1'):
-                    raise ValueError('native class boundary domain/status differs')
-                weight=number(fields[9])
-                if fields[5]=='RESOLVED':
-                    low,high=int(fields[6]),int(fields[7])
-                    if not 0<=low<=activity_bins or not -1<=high<activity_bins or \
-                            (low>high and fields[8]!='1') or weight is None or \
-                            (fields[8]=='1' and weight!=0.0) or \
-                            (fields[8]=='0' and weight<=0.0):
-                        raise ValueError('native class boundary range/weight differs')
-                elif fields[6:8]!=['-','-'] or fields[8]!='1' or weight is not None:
-                    raise ValueError('native unresolved class boundary payload differs')
-                boundaries.add(boundary)
-            else:raise ValueError('native diagnostic record differs')
-    if not ended or not binding_seen or len(rows)!=len(expected):
-        raise ValueError('native diagnostic point completion differs')
-    for index,row in enumerate(rows):
-        curve=row['key']['curve'];tunes=[curve['tune_id']]
-        if curve['reference_tune_id'] is not None:tunes.append(curve['reference_tune_id'])
-        if len(set(tunes))!=len(tunes):
-            raise ValueError('native point compares a tune to itself')
-        for tune in tunes:
-            family=[factors.get((index,tune,block)) for block in range(1,11)]
-            if any(item is None for item in family):
-                raise ValueError('native point factor family/block is incomplete')
-            expected_leaves=(row['source_leaves'] if tune==tunes[0]
-                             else row['reference_leaves'])
-            if [item['leaf'] for item in family]!=expected_leaves:
-                raise ValueError('native factor/point leaves differ')
-            expected_valid=row['variance'] is not None
-            if any(item['valid']!=expected_valid for item in family):
-                raise ValueError('native factor/point validity differs')
-            if expected_valid:
-                mean=sum(expected_leaves)/10.
-                if any(not math.isclose(item['leave_mean'],mean,rel_tol=1e-12,
-                                        abs_tol=1e-30) for item in family):
-                    raise ValueError('native factor leave mean differs')
-                if exposures is not None:
-                    verify_ordinal_factors(row['center'], expected_leaves, exposures[tune],
-                                           [item['centered_factor'] for item in family])
-        if row['variance'] is not None:
-            recovered=sum(item['centered_factor']**2
-                for tune in tunes for block in range(1,11)
-                for item in [factors[index,tune,block]])
-            if not math.isclose(recovered,row['variance'],rel_tol=1e-12,
-                                abs_tol=1e-30) or not math.isclose(
-                    math.sqrt(row['variance']),row['standard_error'],
-                    rel_tol=1e-12,abs_tol=1e-30):
-                raise ValueError('native factor/variance/error differs')
-    if len(factors)!=sum(10*(1+int(row['key']['curve'][
-            'reference_tune_id'] is not None)) for row in rows):
-        raise ValueError('native factor domain has foreign rows')
-    expected_boundaries={(tune,klass['id'],omit)
-        for tune in value['scope']['ordered_tunes'] for klass in value['classes']
-        for omit in range(11)}
-    if boundaries!=expected_boundaries:
-        raise ValueError('native class boundary domain differs')
-    return rows,factors
-
 def verify_native_diagnostic_stream(path,request):
     """Bounded-memory exact R/F verification for the full natural domain."""
-    typed=(request if isinstance(request,p.ProjectionRequest) else
-           p.ProjectionRequest.from_dict(
-               request.to_dict() if hasattr(request,'to_dict') else request,
-               cold=True))
+    if isinstance(request, p.ProjectionRequest):
+        typed = request
+        typed.validate(cold=True)
+    else:
+        payload = request.to_dict() if hasattr(request, 'to_dict') else request
+        typed = p.ProjectionRequest.from_dict(payload, cold=True)
     value=typed.to_dict();expected=typed.expected_point_keys
     families={tune:p.digest([member for member in value['sources']['members']
         if member['tune_id']==tune]) for tune in value['scope']['ordered_tunes']}
     exposures = p.request_exposures(value) if value['schema'] == p.REQUEST_SCHEMA_INDEPENDENT else None
     def number(token):
         if token=='-':return None
-        result=float.fromhex(token)
+        try:
+            result = float.fromhex(token)
+        except OverflowError as error:
+            raise ValueError('native diagnostic is nonfinite') from error
         if not math.isfinite(result):raise ValueError('native diagnostic is nonfinite')
         return result
     counts=dict(points=0,factors=0,boundaries=0,available_errors=0,
                 withheld_errors=0)
     with Path(path).open(encoding='ascii') as stream:
-        if next(stream).rstrip('\n')!=diagnostic_schema(value):
+        if stream.readline().rstrip('\n')!=diagnostic_schema(value):
             raise ValueError('native diagnostic output schema differs')
-        if next(stream).rstrip('\n').split('\t')!=['BIND',typed.request_sha256,
+        if stream.readline().rstrip('\n').split('\t')!=['BIND',typed.request_sha256,
                                                    typed.scientific_request_sha256]:
             raise ValueError('native diagnostic request identity differs')
         for index,key in enumerate(expected):
-            row=next(stream).rstrip('\n').split('\t')
+            row=stream.readline().rstrip('\n').split('\t')
             if len(row)!=11 or row[:2]!=['R',str(index)]:
                 raise ValueError('native result point order/width differs')
             if row[2] not in ('AVAILABLE','UNDEFINED','UNSTABLE_DENOMINATOR') or \
                     row[4] not in ('AVAILABLE','AVAILABLE_ZERO_DISPERSION',
                                    'WITHHELD_UNCERTAINTY'):
                 raise ValueError('native diagnostic point status differs')
-            center,variance,error=map(number,(row[3],row[5],row[6]))
-            active=row[4]!='WITHHELD_UNCERTAINTY'
-            if (center is None)!=(row[2]=='UNDEFINED') or \
-                    active!=(variance is not None and error is not None):
+            center, variance, error = map(number, (row[3], row[5], row[6]))
+            diagnostic_variance = number(row[10])
+            active = row[4] != 'WITHHELD_UNCERTAINTY'
+            if ((center is None) != (row[2] == 'UNDEFINED') or
+                    (variance is not None) != active or (error is not None) != active or
+                    (active and row[2] != 'AVAILABLE')):
                 raise ValueError('native diagnostic center/error mask differs')
+            # The engine can report a variance even when the error is withheld.
+            if ((diagnostic_variance is not None and diagnostic_variance < 0) or
+                    (active and (diagnostic_variance != variance or error < 0 or
+                                (variance == 0) != (row[4] == 'AVAILABLE_ZERO_DISPERSION')))):
+                raise ValueError('native diagnostic variance/status differs')
             tunes=[key['curve']['tune_id']]
             if key['curve']['reference_tune_id'] is not None:
                 tunes.append(key['curve']['reference_tune_id'])
@@ -558,12 +427,13 @@ def verify_native_diagnostic_stream(path,request):
                     raise ValueError('native diagnostic K10 leaves differ')
                 factors=[];means=[]
                 for block in range(1,11):
-                    field=next(stream).rstrip('\n').split('\t')
+                    field=stream.readline().rstrip('\n').split('\t')
                     if len(field)!=9 or field[:6]!=['F',str(index),tune,
                                 families[tune],str(block),str(int(active))]:
                         raise ValueError('native factor point/family/block identity differs')
                     leaf,mean,factor=map(number,field[6:9])
-                    if leaf!=declared[block-1] or (factor is None)==active:
+                    if (leaf != declared[block-1] or (factor is None) == active or
+                            (active and (leaf is None or mean is None))):
                         raise ValueError('native factor leaf/validity differs')
                     means.append(mean);factors.append(factor)
                 if active:
@@ -590,7 +460,7 @@ def verify_native_diagnostic_stream(path,request):
         for tune in sorted(value['scope']['ordered_tunes']):
             for klass in sorted(value['classes'],key=lambda item:item['id']):
                 for omit in range(11):
-                    field=next(stream).rstrip('\n').split('\t')
+                    field=stream.readline().rstrip('\n').split('\t')
                     if len(field)!=10 or field[:5]!=['Q',tune,families[tune],
                                                      str(klass['id']),str(omit)] or \
                             field[5] not in ('RESOLVED','UNRESOLVED') or \
@@ -607,7 +477,7 @@ def verify_native_diagnostic_stream(path,request):
                     elif field[6:8]!=['-','-'] or field[8]!='1' or weight is not None:
                         raise ValueError('native unresolved class boundary payload differs')
                     counts['boundaries']+=1
-        if next(stream).rstrip('\n')!='END' or stream.read():
+        if stream.readline().rstrip('\n')!='END' or stream.read(1):
             raise ValueError('native diagnostic trailing/foreign row differs')
     return counts
 

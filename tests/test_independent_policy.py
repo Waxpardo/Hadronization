@@ -193,7 +193,7 @@ class GenerationPolicy(unittest.TestCase):
                                                definition["tunes"][0])
         cmd = dataset.read_json(attempt/"accepted.json")["commands"]["validator"]
         self.assertEqual(cmd[-2:], ["--sample-contract", "independent-eta-v1"])
-        from pipeline.epjc.study import independent_manifest
+        from pipeline.study import independent_manifest
         manifest = independent_manifest(self.sample, pin)
         self.assertEqual(manifest["tunes"], ["MONASH"])
         self.assertEqual(manifest["files"][0]["events"], 1)

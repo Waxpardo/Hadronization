@@ -15,7 +15,6 @@ from pipeline.dataset import (PARENTS, ROOT, accepted_receipt, accepted_revision
                               require_inventory, sample_path, sha)
 
 
-PUBLISHED = ROOT / "data/results"
 ACCEPTED_SHA256 = "7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e"
 PUBLISHED_SHA256 = "fac37c10ce4261c193d95c428cf1eaf0947ed7cac0140b01785f4ce23ae06410"
 PACKAGE_SCHEMA = "hadronization_portable_collaboration_package_v2"
@@ -109,7 +108,7 @@ class SavedResults:
         """List shipped images by default, or current recipes for a new render."""
         roles = self.roles()
         if live:
-            from pipeline.epjc.workflow import ROLE, select_pages
+            from pipeline.plot.balance import ROLE, select_pages
             if ROLE in roles:
                 roots = {p for role, names in roles.items() if role != ROLE for p in names}
                 pages = list(select_pages())
@@ -158,7 +157,7 @@ class SavedResults:
             "plot_config": self.file(self.manifest["plot_config"]["path"]),
         }
         if "balance" in figures:
-            from pipeline.epjc.workflow import ROLE, INPUT
+            from pipeline.plot.balance import ROLE, INPUT
             if not roles or ROLE in roles:
                 record = figures["balance"]
                 path = self.file("figures/" + INPUT)
@@ -506,7 +505,7 @@ def inspect_root(path, tree=None, limit=0):
 
 
 def export_points(saved, args):
-    from pipeline.epjc import points
+    from pipeline.reduce.balance import observables as points
     args.tune = [t.upper() for t in args.tune]
     has_balance = points.INPUT in getattr(saved, 'manifest', {}).get('files', {})
     ordinary = [r for r in args.role if r not in points.ROLES]
@@ -586,7 +585,7 @@ def command(args):
                 with saved.file("numerical/exports/points.csv").open(newline="",encoding="utf-8") as stream:
                     for row in csv.DictReader(stream):
                         append(row)
-                from pipeline.epjc import points
+                from pipeline.reduce.balance import observables as points
                 if points.INPUT in saved.manifest['files']:
                     for (tune, _, _), role, quantity, _, _ in points.records(saved):
                         append(dict(tune_id=tune, role_id=role, quantity=quantity))

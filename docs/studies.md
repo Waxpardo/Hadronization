@@ -3,7 +3,7 @@
 Use `./hadronization run` for existing simulations with unit weights and the same
 positive number of successful events per tune. Check beam energy, selection,
 decays, particle content and stream independence before combining tunes.
-For the 71 original pages and the current A–D figure pairs, use [paper reproduction](paper.md#reproduce-from-retained-merged-data).
+For the 71 original pages and the current A–D figure pairs, use [paper reproduction](reproducibility.md#reproduce-from-retained-merged-data).
 
 Run from the checkout with Python 3.9+, CERN ROOT, `root-config` and a
 compatible C++17 compiler. Set `WORK` to an existing writable directory

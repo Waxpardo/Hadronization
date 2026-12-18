@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -59,12 +58,12 @@ def doctor(task=None):
 
 def requirements(task):
     modules, tools = [], []
-    if task in ("study", "render", "paper"):
+    if task in ("study", "render", "reference"):
         compiler = os.environ.get("CXX", "c++") if task == "study" else "c++"
         tools.extend(("root-config", compiler))
-    if task in ("inspect", "render", "paper"):
+    if task in ("inspect", "render", "reference"):
         modules.append("ROOT")
-    if task in ("figures", "render", "paper"):
+    if task in ("figures", "render", "reference"):
         modules.append("matplotlib")
         tools.extend(("gs", "pdfinfo", "pdffonts"))
     return modules, tools
@@ -186,38 +185,40 @@ STAGES = {
 }
 
 SCIENCE = {
-    "study": ("epjc.study", "run, inspect or verify a tune study"),
+    "study": ("study", "run, inspect or verify a tune study"),
     "intake": ("analyze.intake", "prepare accepted raw ROOT events for analysis"),
-    "balance-scan": ("epjc.scan", "count signed pairs from analyzed ROOT shards"),
-    "projections": ("epjc.projections", "reduce kinematic projections"),
-    "balance": ("epjc.sample", "analyse equal-size samples from signed counts"),
-    "compare": ("epjc.compare", "export tune observables and independent contrasts"),
-    "inference": ("epjc.inference", "review integrated trigger and acceptance contrasts"),
-    "paper": ("epjc.workflow", "reproduce and verify the paper figures and full-flavour results"),
-    "epjc-balance": ("epjc.cli", "compute published signed balancing-yield observables"),
+    "balance-scan": ("analyze.scan", "count signed pairs from analyzed ROOT shards"),
+    "projections": ("reduce.balance.projections", "reduce kinematic projections"),
+    "balance": ("reduce.balance.sample", "analyse equal-size samples from signed counts"),
+    "compare": ("reduce.balance.compare", "export tune observables and independent contrasts"),
+    "inference": ("reduce.balance.inference", "review integrated trigger and acceptance contrasts"),
+    "reference": ("replay", "reproduce and verify the reference campaign"),
+    "balance-root": ("reduce.balance.published", "compute published signed balancing-yield observables"),
 }
 
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        prog="hadronization", description="Compare heavy-flavour hadronisation tunes",
+        prog="hadronization", description="Compare heavy-flavour hadronisation tunes. Production stages run in order "
+                    "from generate through analyze, query, merge and reduce to plot.",
         epilog="Start with results list or plot list. Use run --help for new samples.")
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     for command, description in [
-            ("run", "analyse a sample or use --paper for the reference replay"),
+            ("run", "analyse a sample or use --replay for the reference campaign"),
             ("plot", "list, render and verify specific figures"),
             ("results", "list, inspect, export and verify saved results"),
             ("data", "inspect and verify retained data"),
             ("sample", "define and run independent samples")]:
         sub.add_parser(command, help=description, add_help=False)
     health = sub.add_parser("doctor", help="check runtime capabilities")
-    health.add_argument("--task", choices=("study", "inspect", "figures", "render", "paper"),
+    health.add_argument("--task", type=lambda value: "reference" if value == "paper" else value,
+                        choices=("study", "inspect", "figures", "render", "reference"),
                         help="fail when dependencies for this task are absent")
-    for command, (_, description) in {**SCIENCE, **STAGES}.items():
-        sub.add_parser(command, help=description, add_help=False)
     producer = sub.add_parser("generate", help="describe nominal generation work")
     producer.add_argument("--submit", action="store_true", help="contact the configured scheduler")
     producer.add_argument("--purpose", choices=("inventory", "continuation", "recovery", "new"))
+    for command, (_, description) in {**STAGES, **SCIENCE}.items():
+        sub.add_parser(command, help=description, add_help=False)
     sub.add_parser("verify", help="run the regression suite")
     mode = sub.add_parser("clean", help="remove reproducible residue").add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
@@ -228,9 +229,11 @@ def build_parser():
 def main():
     from importlib import import_module
     command, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else (None, [])
+    # Keep existing batch commands working without a second implementation.
+    command = {"paper": "reference", "epjc-balance": "balance-root"}.get(command, command)
     if command == "run":
-        if args[:1] == ["--paper"]:
-            command, args = "paper", ["reproduce", *args[1:]]
+        if args[:1] in (["--replay"], ["--paper"]):
+            command, args = "reference", ["reproduce", *args[1:]]
         else:
             command, args = "study", ["run", *args]
     if command == "data":

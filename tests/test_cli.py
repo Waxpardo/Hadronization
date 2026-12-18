@@ -29,6 +29,19 @@ class CliContract(unittest.TestCase):
                         "merge", "reduce", "plot", "verify", "clean"):
             self.assertIn(command, help_result.stdout)
 
+    def test_reference_commands_keep_batch_aliases(self):
+        for current, previous in [
+                (("reference",), ("paper",)),
+                (("run", "--replay"), ("run", "--paper")),
+                (("balance-root",), ("epjc-balance",)),
+                (("doctor", "--task", "reference"), ("doctor", "--task", "paper"))]:
+            with self.subTest(command=current):
+                help_result = self.run_cli(*current, "--help")
+                alias = self.run_cli(*previous, "--help")
+                self.assertEqual(help_result.returncode, 0, help_result.stderr)
+                self.assertEqual(alias.returncode, 0, alias.stderr)
+                self.assertEqual(help_result.stdout, alias.stdout)
+
     def test_study_doctor_checks_selected_compiler(self):
         missing = "/nonexistent/hadronization-test-compiler"
         result = subprocess.run([str(ROOT / "hadronization"), "doctor", "--task", "study"],

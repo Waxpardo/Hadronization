@@ -9,12 +9,8 @@ import hashlib
 import importlib.util
 import json
 import math
-import os
 from pathlib import Path
 import re
-import subprocess
-import sys
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 REQUEST_SCHEMA = "hadronization_projection_request_v2"
@@ -26,7 +22,6 @@ RESULT_SCHEMA_G9 = "hadronization_projection_result_v3_g9_science"
 RESULT_SCHEMA_NATIVE = "hadronization_projection_result_v4"
 RESULT_SCHEMA_INDEPENDENT = "hadronization_independent_projection_result_v1"
 NATIVE_RESULT_SCHEMAS = {RESULT_SCHEMA_NATIVE, RESULT_SCHEMA_INDEPENDENT}
-INTERFACE_SCHEMA = REQUEST_SCHEMA
 ESTIMATOR = "pooled_delete_one_source_block_jackknife_v2"
 STATUS = "AVAILABLE|AVAILABLE_ZERO_DISPERSION|UNDEFINED|UNSTABLE_DENOMINATOR|WITHHELD_UNCERTAINTY|EMPTY_CLASS|INCOMPLETE_BLOCK_COVERAGE"
 ROUTE = "COMPACT_PRIMITIVES|NATIVE_ALIGNED_SPARSE|EXACT_PREFILTERED_SPARSE|EXACT_ROWS"
@@ -812,10 +807,6 @@ def typed_source_profile(profile):
     if eta is None or eta <= 0 or profile != normalized_profile(source, eta, profile["structural_acceptance_id"]):
         raise ValueError("typed pair-selection profile is not an inclusive or ordered-minima rectangle")
     return source
-
-
-def typed_phase_a_profile_kind(profile):
-    return _query_model().phase_a_profile_kind(typed_source_profile(profile))
 
 
 def validate_typed_phase_a_profiles(profiles, pt_edges):

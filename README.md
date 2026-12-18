@@ -1,15 +1,17 @@
 # Heavy-flavour hadronisation
 
-Compare PYTHIA hadronisation tunes using signed heavy-flavour yields, correlations, spectra, activity classes and trigger comparisons. The included paper sample has 100 million accepted events each for Monash, SJ and CP. The [paper results](docs/paper.md#reading-the-results) include 71 original figures and 20 views of closure, displayed coverage, species fractions and trigger ratios.
+Compare PYTHIA hadronisation tunes using signed heavy-flavour yields, correlations, spectra, activity classes and trigger comparisons. The reference campaign has 100 million accepted events each for Monash, SJ and CP. The [saved results](docs/reproducibility.md#reading-the-results) include 71 original figures and 20 views of closure, displayed coverage, species fractions and trigger ratios.
 
-Open the [PDFs](data/results/figures/pdfs/), [PNGs](data/results/figures/pngs/), [balance tables](data/results/figures/tables/) or [numerical exports](data/results/numerical/exports/) directly. The full [render command](docs/paper.md#open-or-render-saved-results) draws all 91 figures from the saved results.
+Open the [PDFs](data/results/figures/pdfs/), [PNGs](data/results/figures/pngs/), [balance tables](data/results/figures/tables/) or [numerical exports](data/results/numerical/exports/) directly. The full [render command](docs/reproducibility.md#open-or-render-saved-results) draws all 91 figures from the saved results.
 
 ## Choose a workflow
+
+**Generate → analyze → query and merge → calculate observables → plot.** The merge combines histograms from analyzed shards. Keep the original statistical blocks for the uncertainty calculation. For a new tune comparison, `run` reads raw or analyzed samples and computes the observables directly.
 
 | Starting point | Command | Guide |
 | --- | --- | --- |
 | Saved figures or numbers | `./hadronization results list` | [Inspect and render](docs/quickstart.md) |
-| Retained paper inputs | `./hadronization run --paper --help` | [Reproduce the paper and A–D](docs/paper.md) |
+| Retained campaign inputs | `./hadronization run --replay --help` | [Reproduce all 91 figures](docs/reproducibility.md) |
 | Other raw or analyzed samples | `./hadronization run --help` | [Compare tunes and η selections](docs/studies.md) |
 | Campaign stages | `./hadronization analyze --help` | [Analysis, query, merge, reduction and plotting](docs/workflow.md) |
 | New PYTHIA sample | `./hadronization sample run --help` | [Experimental generation and downstream stages](docs/independent-samples.md) |
@@ -55,12 +57,12 @@ WORK=$(mktemp -d)
   --output "$WORK/study" --figures "$WORK/study-figures"
 ```
 
-This removes both heavy-particle η cuts and retains the finite charged estimator. Other charged intervals require the [corresponding charged data](docs/acceptance.md). To replay the fixed paper analysis from retained inputs, use [`run --paper`](docs/paper.md#reproduce-from-retained-merged-data).
+This removes both heavy-particle η cuts and retains the finite charged estimator. Other charged intervals require the [corresponding charged data](docs/acceptance.md). To replay the reference analysis from retained inputs, use [`run --replay`](docs/reproducibility.md#reproduce-from-retained-merged-data).
 
 ## Documentation
 
 - [Saved results and figure selection](docs/quickstart.md) · [Tune studies](docs/studies.md) · [Data access](data/README.md)
-- [Scientific definitions](docs/science.md) · [Paper workflow](docs/paper.md) · [Reproduction](docs/reproducibility.md)
+- [Scientific definitions](docs/science.md) · [Reproduction](docs/reproducibility.md)
 - [Architecture](docs/architecture.md) · [Configuration](docs/configuration.md) · [Command reference](docs/cli-reference.md)
 - [Site setup and retained inputs](docs/usage.md) · [Provenance](provenance/current.json)
 

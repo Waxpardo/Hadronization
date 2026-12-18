@@ -9,7 +9,6 @@ import gzip
 import hashlib
 import importlib.util
 import io
-import json
 import os
 from pathlib import Path
 import re
@@ -18,7 +17,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[2]
 

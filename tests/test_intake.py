@@ -11,8 +11,8 @@ import tempfile
 import unittest
 
 from pipeline.analyze import intake
-from pipeline.epjc import scan
-from pipeline.epjc.workflow import digest
+from pipeline.analyze import scan
+from pipeline.plot.balance import digest
 
 try:
     import ROOT

@@ -4,9 +4,9 @@
 
 ## Choose an entry point
 
-Use [paper reproduce](paper.md#reproduce-from-retained-merged-data) to run
+Use [reference reproduce](reproducibility.md#reproduce-from-retained-merged-data) to run
 the retained paper reduction, full-flavour A–D calculation, rendering and
-package verification together. The [saved figure commands](paper.md#open-or-render-saved-results)
+package verification together. The [saved figure commands](reproducibility.md#open-or-render-saved-results)
 also work without access to the raw event files.
 
 Use the [researcher handover guide](quickstart.md) to verify or browse the

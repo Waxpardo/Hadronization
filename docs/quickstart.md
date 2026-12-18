@@ -81,7 +81,7 @@ Open `$WORK/selected/pdfs/multiplicity.composite.pdf` or its PNG under `pngs/`. 
 | Integrated trigger ratios | `balancing.trigger-ratio-charm`, `balancing.trigger-ratio-beauty` |
 | Trigger ratios for selected classes | `balancing.trigger-selected-charm`, `balancing.trigger-selected-beauty` |
 
-Use `plot list` for current recipes and `results list` for archived files. See [the paper figure guide](paper.md#reading-the-results) for all A–D pages.
+Use `plot list` for current recipes and `results list` for archived files. See [the paper figure guide](reproducibility.md#reading-the-results) for all A–D pages.
 
 ## Read or visualize saved numbers
 

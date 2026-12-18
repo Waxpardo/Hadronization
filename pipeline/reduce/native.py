@@ -508,16 +508,6 @@ class RawDiagnostics:
         self.origin_pairs={}
         self.closure_terms={}
 
-    def add_pair(self,row,event_weight):
-        key=(int(row.associate_origin),int(row.associate_category),int(row.sign))
-        count,weighted=self.origin_pairs.get(key,(0,0.0))
-        self.origin_pairs[key]=(count+1,weighted+event_weight)
-
-    def add_closure(self,row,event_weight):
-        key=(int(row.dense_category),int(_root_byte(row.visible)),int(row.coefficient))
-        count,weighted=self.closure_terms.get(key,(0,0.0))
-        self.closure_terms[key]=(count+1,weighted+event_weight*key[2])
-
     def add_heavy(self,row,event_weight):
         charm=int(row.nc)+int(row.ncbar)
         beauty=int(row.nb)+int(row.nbbar)

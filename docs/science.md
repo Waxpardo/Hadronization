@@ -1,6 +1,6 @@
 # Scientific definitions
 
-[Project overview](../README.md) · [Study runs](studies.md) · [Paper figures](paper.md)
+[Project overview](../README.md) · [Study runs](studies.md) · [Paper figures](reproducibility.md)
 
 ## Sample and interpretation
 
@@ -97,7 +97,7 @@ Each eligible hadron counts once per applicable sector, including multiply-heavy
 | Observable | Charm | Beauty | Mixed charm–beauty states |
 |---|---:|---:|---|
 | Original ROOT sums, study angular sums and summed baryon/meson projections | 42 | 59 | Beauty only |
-| [Full balance A–D](paper.md#reading-the-results) and study balance | 61 | 59 | Both applicable sectors |
+| [Full balance A–D](reproducibility.md#reading-the-results) and study balance | 61 | 59 | Both applicable sectors |
 
 The 19 additional charm partners include mixed mesons and baryons. Integrating the angular sum recovers the original charm yield for matching cuts. Use the full set of 61 to compute charm closure and normalized shares. The study captions identify these domains as **Angular sums** and **Full balance**.
 
@@ -227,7 +227,7 @@ These values describe finite-acceptance OS-minus-SS yields of production-stage s
 
 [physics.hpp](../pipeline/generate/physics.hpp) implements raw particle and ancestry rules. [model.py](../pipeline/query/model.py) validates downstream selections and the signed registry. [native_engine.cpp](../pipeline/reduce/native_engine.cpp) and [statistics.hpp](../pipeline/reduce/statistics.hpp) evaluate observables and covariance.
 
-For the full balance, [analysis.py](../pipeline/epjc/analysis.py) constructs signed sums and ratios, while [estimator.py](../pipeline/epjc/estimator.py) evaluates joint deletions and uncertainty checks.
+For the full balance, [analysis.py](../pipeline/reduce/balance/analysis.py) constructs signed sums and ratios, while [estimator.py](../pipeline/reduce/balance/estimator.py) evaluates joint deletions and uncertainty checks.
 
 The numerical archive records the resolved model, source identities, class boundaries and estimator policy. The renderer consumes that archive. Presentation configuration controls layout, display selection and labelled scale factors. It does not change the estimator or its stored statistical uncertainty.
 

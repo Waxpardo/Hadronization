@@ -91,7 +91,7 @@ RESULT_PIN_HELP = "trusted SHA-256 of a package manifest or a sample reduce rece
 
 
 def balance_api():
-    from pipeline.epjc import workflow
+    from pipeline.plot import balance as workflow
     return workflow
 
 

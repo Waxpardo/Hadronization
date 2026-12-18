@@ -19,6 +19,9 @@ class LeanTreeContract(unittest.TestCase):
         expected = {".gitignore", ".gitattributes", "CITATION.cff", "README.md", "hadronization",
                     "setup.sh", "config", "pipeline", "data", "tests", "docs", "provenance"}
         self.assertEqual(top, expected)
+        stages = {path.split("/")[1] for path in paths
+                  if path.startswith("pipeline/") and path.count("/") >= 2}
+        self.assertEqual(stages, {"generate", "analyze", "query", "reduce", "plot"})
         self.assertFalse(any(path == "Makefile" or path.endswith("/Makefile")
                              for path in paths))
 
@@ -98,7 +101,7 @@ class LeanTreeContract(unittest.TestCase):
         # Keep the public entry points and non-Python build inputs explicit.
         # Splitting implementation modules must not require editing this inventory.
         stages = {
-            "analyze": {"run.py", "analyze.cpp", "intake.cpp", "intake.py"},
+            "analyze": {"run.py", "analyze.cpp", "acceptance.cpp", "intake.cpp", "intake.py"},
             "query": {"run.py", "query.cpp", "merge_sparse.hpp", "row_schema.hpp",
                       "selection.hpp", "sparse.hpp"},
             "reduce": {"projection.py", "archive.py", "native_engine.cpp", "support_scan.cpp",
@@ -111,8 +114,10 @@ class LeanTreeContract(unittest.TestCase):
             files = {path[len(prefix):] for path in paths if path.startswith(prefix)}
             self.assertFalse(required - files, (stage, required - files))
             for name in files - required:
-                self.assertRegex(name, r"^[a-z][a-z0-9_]*\.py$", stage)
                 self.assertFalse((ROOT / prefix / name).is_symlink(), name)
+                if stage == "reduce":
+                    name = name.removeprefix("balance/")
+                self.assertRegex(name, r"^[a-z][a-z0-9_]*\.py$", stage)
 
 
 if __name__ == "__main__":
