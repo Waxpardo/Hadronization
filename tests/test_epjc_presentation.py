@@ -74,7 +74,14 @@ class PresentationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'clips'):
             panel(ax, (-1, 1.2, .2), ylabel='x', labels=['a', 'b', 'c'])
 
-    def test_integrated_pairs_keep_units_errors_and_bin_edges(self):
+    def assert_stacked(self, column):
+        for upper, lower in zip(column, column[1:]):
+            self.assertTrue(upper.get_shared_x_axes().joined(upper, lower))
+            self.assertAlmostEqual(upper.get_position().y0, lower.get_position().y1)
+            self.assertFalse(upper.get_xticklabels(minor=True))
+        self.assertTrue(column[-1].get_xticklabels(minor=True))
+
+    def test_integrated_views_keep_units_errors_and_bin_edges(self):
         try:
             import matplotlib.pyplot as plt
         except ImportError:
@@ -85,12 +92,13 @@ class PresentationTest(unittest.TestCase):
         estimates.update({key+'_se': .001 for key in estimates})
         tables = {'closure': [dict(estimates, trigger_pdg=p, tune=tune, class_id=0)
                               for p in TRIGGERS for tune in TUNE_STYLES]}
-        for stem, expected in [('integrated', (.855, 14.5)), ('displayed', (.4, 49)),
-                               ('composition', (20, 80))]:
+        for stem, expected in [('integrated', (.855, 14.5)), ('displayed', (.4,)),
+                               ('coverage', (49,)), ('composition', (20, 80))]:
             with self.subTest(stem=stem):
                 fig = PLOTS[stem](tables)
                 self.addCleanup(plt.close, fig)
-                self.assertEqual(len(fig.axes), 2)
+                self.assertEqual(len(fig.axes), len(expected))
+                self.assert_stacked(fig.axes)
                 for ax, value in zip(fig.axes, expected):
                     self.assertEqual(len(ax.containers), 12)
                     self.assertEqual(list(ax.get_xticks()), [-.5, .5, 1.5, 2.5, 3.5])
@@ -103,6 +111,27 @@ class PresentationTest(unittest.TestCase):
                         endpoints = bar.lines[2][0].get_segments()[0][:, 1]
                         self.assertAlmostEqual(endpoints[1]-value, .1 if value > 1 else .001)
 
+    def test_activity_axes_share_ticks_across_trigger_and_ratio_rows(self):
+        try:
+            import matplotlib.pyplot as plt
+        except ImportError:
+            self.skipTest('Matplotlib unavailable')
+        from pipeline.epjc.presentation import CLASSES_ASC, PLOTS, TRIGGERS, TUNE_STYLES
+
+        rows = [dict(trigger_pdg=p, tune=t, class_id=c, baryon=.2, baryon_se=.01)
+                for p in TRIGGERS for t in TUNE_STYLES for c in CLASSES_ASC]
+        fig = PLOTS['baryon-evolution'](dict(closure=rows, activity_ratios=rows))
+        self.addCleanup(plt.close, fig)
+        grid = sorted(fig.axes, key=lambda ax: (-ax.get_position().y1, ax.get_position().x0))
+        self.assertEqual(len(grid), 8)
+        self.assert_stacked(grid[::2])
+        self.assert_stacked(grid[1::2])
+        for left, right in zip(grid[::2], grid[1::2]):
+            self.assertTrue(left.get_shared_y_axes().joined(left, right))
+            self.assertAlmostEqual(left.get_position().x1, right.get_position().x0)
+            self.assertTrue(left.yaxis.label.get_visible())
+            self.assertFalse(right.yaxis.label.get_visible())
+
     def test_trigger_views_keep_class_order_and_paired_scales(self):
         try:
             import matplotlib.pyplot as plt
@@ -114,7 +143,8 @@ class PresentationTest(unittest.TestCase):
                        K_raw=1+c/100, K_raw_se=.002, K_corrected=1+c/200, K_corrected_se=.001)
                   for t in TUNE_STYLES for c in range(12)
                   for sector in CHANNELS.values() for p in sector]
-        for name, classes in [('trigger-selected', [0, 1, 6, 10]),
+        for name, classes in [('trigger-ratio', [0] * len(CHANNELS['charm'])),
+                              ('trigger-selected', [0, 1, 6, 10]),
                               ('channels-beauty-mesons', [0, *range(11, 0, -1)])]:
             with self.subTest(name=name), plt.rc_context(PUBLICATION_STYLE):
                 fig = PLOTS[name]({'ratios': ratios})
@@ -124,8 +154,24 @@ class PresentationTest(unittest.TestCase):
                 header = fig.texts[0].get_window_extent(renderer)
                 first_panel = fig.axes[0].get_tightbbox(renderer)
                 self.assertLess(first_panel.ymax, header.ymin)
-                raw, corrected = fig.axes[0], fig.axes[2 if name == 'trigger-selected' else 1]
-                self.assertEqual(raw.get_ylim(), corrected.get_ylim())
+                if name != 'trigger-ratio':  # Integrated charm and beauty use different species.
+                    self.assert_stacked(fig.axes[::2])
+                    self.assert_stacked(fig.axes[1::2])
+                for left, right in zip(fig.axes[::2], fig.axes[1::2]):
+                    self.assertAlmostEqual(left.get_position().x1, right.get_position().x0)
+                    self.assertEqual(left.get_ylim(), right.get_ylim())
+                for ax in fig.axes:
+                    self.assertFalse(ax.patches)  # No shaded percentile bands.
+                    self.assertFalse(ax.get_title(loc='left'))
+                    self.assertTrue(ax.texts)
+                    for text in ax.texts:
+                        for point in text.get_window_extent(renderer).get_points():
+                            self.assertTrue(ax.bbox.fully_contains(*point))
+                raw, corrected = fig.axes[:2]
+                self.assertEqual(raw.yaxis.get_label_position(), 'left')
+                self.assertEqual(corrected.yaxis.get_label_position(), 'right')
+                self.assertIn('raw', raw.get_ylabel())
+                self.assertIn('corr', corrected.get_ylabel())
                 for ax, divisor in [(raw, 100), (corrected, 200)]:
                     self.assertNotIn('=', ax.get_ylabel())
                     self.assertIn('K_a', ax.get_ylabel())

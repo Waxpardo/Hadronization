@@ -8,7 +8,7 @@ The paper recipe is restricted to the authenticated HF_RUN3_V1 campaign.
 
 ## Open or render saved results
 
-Use `results list` for the 83 archived pairs and `plot list` for new renders. The latter has 71 original ROOT pages and 17 A–D pages. Both use `pdfs/` and `pngs/` within the figure directory. Each PNG is a 300 dpi raster of its final PDF. A new render uses the signed counts and joint block estimates in the archive and leaves the original images intact.
+Use `results list` for the 83 archived pairs and `plot list` for new renders. The latter has 71 original ROOT pages and 18 A–D pages. Both use `pdfs/` and `pngs/` within the figure directory. Each PNG is a 300 dpi raster of its final PDF. A new render uses the signed counts and joint block estimates in the archive and leaves the original images intact.
 
 Set WORK to an existing writable directory outside the checkout. Choose new destinations and save the printed render digest as PIN.
 
@@ -18,7 +18,7 @@ Set WORK to an existing writable directory outside the checkout. Choose new dest
       --output "$WORK/figures"
     ./hadronization plot verify "$WORK/figures" --figure-sha "$PIN"
 
-For all A–D figures, replace the two page selectors with `--role balancing.full_flavour`. This selection includes the six numerical tables and requires no ROOT read. To draw the first seven views below, pass their names as repeated `--page` arguments with the `balancing.` prefix. Omit the page selectors for the full set. The [installation guide](installation.md) lists the ROOT and Matplotlib dependencies. No manuscript files are needed. To check the saved tables against the independent counter implementation run
+For all A–D figures, replace the two page selectors with `--role balancing.full_flavour`. This selection includes the six numerical tables and requires no ROOT read. To draw the first eight views below, pass their names as repeated `--page` arguments with the `balancing.` prefix. Omit the page selectors for the full set. The [installation guide](installation.md) lists the ROOT and Matplotlib dependencies. No manuscript files are needed. To check the saved tables against the independent counter implementation run
 
     python3 tests/epjc_oracle.py data/results/figures/balance.json.gz data/results/figures/tables
 
@@ -59,12 +59,13 @@ independent SHA-256 pins of package-manifest.json and index.json.
 
 ## Reading the results
 
-The first seven views form a suggested paper sequence. Each name takes the prefix `balancing.`. For example, use `--page balancing.displayed` for the visible channels.
+The first eight views form a suggested paper sequence. Each name takes the prefix `balancing.`. For example, use `--page balancing.displayed` for the displayed yield or `--page balancing.coverage` for its share of the full balance.
 
 | View | Reading | Table |
 | --- | --- | --- |
 | A · `integrated` | Full sum per trigger and closure deficit ε | closure.csv |
-| B · `displayed` | Yield in Figs. 4–7 and its share of the full balance | closure.csv |
+| B · `displayed` | Summed yield in Figs. 4–7 | closure.csv |
+| B · `coverage` | Displayed share of the full balance | closure.csv |
 | C · `composition` | Baryonic and mesonic shares by trigger | closure.csv |
 | C · `baryon-evolution` | Baryonic shares by multiplicity, with D⁰ and B⁺ above the Λ triggers | closure.csv, activity_ratios.csv |
 | D · `trigger-activity` | Ratio C of the two full sums, separately for charm and beauty | corrections.csv |
@@ -75,15 +76,20 @@ For all eleven classes, use `closure-evolution`, `deficit-evolution`,
 `displayed-evolution`, `coverage-evolution` and `meson-evolution`.
 The integrated `partner-fractions` page shows the individual displayed
 shares on a log scale. Four `channels-{charm,beauty}-{mesons,baryons}`
-pages put the raw and corrected ratios for each displayed channel on
-matched scales. Their beauty labels give the numerator associate first.
+pages show each displayed channel. All K plots put raw ratios on the
+left and corrected ratios on the right, with matched scales in each row.
+The beauty channel labels give the numerator associate first.
+On `trigger-ratio`, charm species are labelled along the top edge and
+beauty species along the bottom. On `partner-fractions`, the two
+beauty rows have their own labels because their charges differ.
 In `trigger-selected`, the charm associate is anti-Λc and the beauty pair
 is anti-Λb for the Λb trigger and Λb for the B⁺ trigger.
 
 Bin edges delimit categories of equal graphical width. Horizontal lines
 span one category. Vertical bars show one jackknife standard error and
-may be smaller than the marker. On the D scans, All denotes 0–100% and
-shading singles out the three requested intervals. The dotted unit line
+may be smaller than the marker. On the D scans, a vertical line
+separates All (0–100%) from the disjoint classes. The selected view
+follows All with 0–1%, 40–50% and 80–90%. The dotted unit line
 on the corrected ratios is the common-composition prediction. Compare
 raw K to C using the separate closure-ratio panel. For the displayed
 set, summing the individual fractions gives the displayed sum divided

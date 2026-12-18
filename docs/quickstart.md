@@ -76,7 +76,8 @@ Open `$WORK/selected/pdfs/multiplicity.composite.pdf` or its PNG under `pngs/`. 
 | Baryon-trigger divided by meson-trigger balancing yields | `balancing.trigger_comparison` |
 | Summed baryon yield divided by summed meson yield | `balancing.baryon_meson.all_triggers` |
 | Full-flavour figures from saved counts | `balancing.full_flavour` |
-| Partial yield and its share | `balancing.displayed` |
+| Displayed yield | `balancing.displayed` |
+| Displayed share of full balance | `balancing.coverage` |
 | Trigger ratios for selected classes | `balancing.trigger-selected` |
 
 Use `plot list` for current recipes and `results list` for archived files. See [the paper figure guide](paper.md#reading-the-results) for all A–D pages.

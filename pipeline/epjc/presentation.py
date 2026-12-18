@@ -38,65 +38,86 @@ RATIO_TITLES = {
 }
 
 
-def publication_panels(titles, xlabel, *, height, ratio_height=0, note='', repeat_x=False,
-                       short_bins=False):
-    """Keep fixed physical margins and type sizes at the paper's 18 cm width."""
+def publication_panels(titles, xlabel, *, height, ratio_height=0, note='', short_bins=False,
+                       paired=False, distinct_x=(), bottom_rows=()):
+    """Join equal scales. Separate category sets use the two outer x edges."""
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.ticker import AutoMinorLocator
 
     activity = xlabel == ACTIVITY
-    width = 18 * 72 / 2.54
-    left, right, gap = 53, 10, 58
-    column_width = (width - left - gap - right) / 2
-    # Allow for the taller math-text metrics of the cluster Matplotlib build.
-    header = 56 if activity else 40
+    columns = len(titles[0])
+    single = columns == 1
+    width = (9 if single else 18) * 72 / 2.54
+    left, right = 51, 51 if paired else 10
+    column_width = (width - left - right) / columns
+    header = 72 if single else (55 if activity else 40)
+    if distinct_x:
+        header += 23
     footer = 54 if activity and not short_bins else 39
-    spacing = 41 if repeat_x else 23
     row_height = height + ratio_height
-    total = header + 15 + len(titles)*row_height + (len(titles)-1)*spacing + footer
+    total = header + len(titles)*row_height + footer
     fig = plt.figure(figsize=(width/72, total/72))
-    caption = (r'PYTHIA-8.317, pp at $\sqrt{s}=13.6$ TeV' '\n'
-               r'Hard $\mathrm{c\bar{c}}$, $\mathrm{b\bar{b}}$; '
-               r'$\hat{p}_{\mathrm{T}}\geq 2$ GeV/$c$; $|\eta|\leq 4$')
+    caption = r'PYTHIA-8.317, pp at $\sqrt{s}=13.6$ TeV'
+    caption += ('\n' r'Hard $\mathrm{c\bar{c}}$, $\mathrm{b\bar{b}}$; '
+                r'$\hat{p}_{\mathrm{T}}\geq 2$ GeV/$c$; $|\eta|\leq 4$')
     if activity:
         caption += '\n' + r'$N_{\mathrm{ch}}$: charged primaries, $p_{\mathrm{T}}>0.15$ GeV/$c$; $|\eta|\leq 4$'
-    fig.text(left/width, 1-5/total, caption, va='top', fontsize=8.4, linespacing=1.24)
+    if single:
+        caption += '\n' + note
+    fig.text(.5 if single else left/width, 1-5/total, caption, va='top',
+             ha='center' if single else 'left', fontsize=8.4, linespacing=1.24)
     key = [Line2D([], [], color=color, marker=marker, markersize=4, markeredgewidth=0,
                   linewidth=.7, label=tune)
            for tune, (color, marker, _) in TUNE_STYLES.items()]
-    fig.legend(handles=key, loc='upper right', bbox_to_anchor=(1-right/width, 1-5/total),
+    center = (left+width-right)/(2*width)
+    corner = (.5, 1-54/total) if single else (1-right/width, 1-5/total)
+    fig.legend(handles=key, loc='upper center' if single else 'upper right', bbox_to_anchor=corner,
                ncol=3, borderaxespad=0, borderpad=0, handlelength=1.4,
                handletextpad=.4, columnspacing=1.3, frameon=False, fontsize=9.2)
-    if note:
+    if note and not single:
         fig.text(1-right/width, 1-21/total, note, ha='right', va='top', fontsize=8.2)
-    fig.text((left+width-right)/(2*width), 4/total, xlabel, ha='center', fontsize=10, va='bottom')
-
-    def axes(x, top, size, show_labels):
-        ax = fig.add_axes([x/width, (top-size)/total, column_width/width, size/total])
-        ax.tick_params(which='both', top=True, right=True, direction='in', width=.65)
-        ax.tick_params(axis='y', which='major', length=4, pad=3, labelsize=8.5)
-        ax.tick_params(axis='y', which='minor', length=2.3)
-        ax.yaxis.set_minor_locator(AutoMinorLocator(4))
-        ax.tick_params(axis='x', which='major', length=3.5, labelbottom=False)
-        ax.tick_params(axis='x', which='minor', length=0, labelbottom=show_labels,
-                       pad=5, labelsize=8.6 if activity else 10,
-                       labelrotation=90 if activity and not short_bins else 0)
-        return ax
+    fig.text(center, 4/total, xlabel, ha='center', fontsize=10, va='bottom')
 
     grid = []
-    for row, pair in enumerate(titles):
-        top = total - header - 15 - row*(row_height + spacing)
-        show = repeat_x or row == len(titles)-1
+
+    def axes(column, top, size, row_axes, show_bottom, *, sharex=None):
+        x = left + column*column_width
+        independent = column in distinct_x
+        top_labels = independent and not grid
+        ax = fig.add_axes([x/width, (top-size)/total, column_width/width, size/total],
+                          sharex=sharex, sharey=row_axes[0] if column else None)
+        ax.tick_params(which='both', top=True, right=True, direction='in', width=.65)
+        ax.tick_params(axis='y', which='major', length=4, pad=3, labelsize=8.5,
+                       labelleft=column == 0, labelright=column == 1 and paired)
+        ax.tick_params(axis='y', which='minor', length=2.3)
+        if column:
+            ax.yaxis.set_label_position('right')
+            ax.yaxis.label.set_visible(paired)
+        ax.yaxis.set_minor_locator(AutoMinorLocator(4))
+        ax.tick_params(axis='x', which='major', length=3.5, labelbottom=False,
+                       top=not independent or top_labels, bottom=not independent or show_bottom)
+        ax.tick_params(axis='x', which='minor', length=0, labelbottom=show_bottom,
+                       labeltop=top_labels, pad=5, labelsize=8.6 if activity else 10,
+                       labelrotation=90 if activity and not short_bins else 0)
+        row_axes.append(ax)
+        return ax
+
+    for row, names in enumerate(titles):
+        top = total - header - row*row_height
+        show = row == len(titles)-1
+        bottom = row in bottom_rows
         upper, lower = [], []
-        for column, title in enumerate(pair):
-            x = left + column*(column_width + gap)
-            ax = axes(x, top, height, show and not ratio_height)
-            letter = chr(97 + 2*row + column)
-            ax.set_title(f'{letter})  {title}', loc='left', fontsize=9.5, pad=6)
-            upper.append(ax)
+        for column, title in enumerate(names):
+            shared = grid[0][column] if row and column not in distinct_x else None
+            ax = axes(column, top, height, upper, show and not ratio_height, sharex=shared)
+            letter = chr(97 + columns*row + column)
+            text = title if single and len(titles) == 1 else f'{letter})  {title}'
+            y = 7/height if bottom else 1-7/height
+            ax.text(7/column_width, y, text, transform=ax.transAxes, fontsize=9.5,
+                    va='bottom' if bottom else 'top')
             if ratio_height:
-                lower.append(axes(x, top-height, ratio_height, show))
+                axes(column, top-height, ratio_height, lower, show, sharex=ax)
         grid.append(upper)
         if lower:
             grid.append(lower)
@@ -193,10 +214,11 @@ def quantity(field, *, activity=False):
 
 def integrated_plot(tables, *, fields):
     rows = {(r['trigger_pdg'], r['tune']): r for r in tables['closure'] if r['class_id'] == 0}
-    titles = tuple(FIELDS[f][0] for f in fields)
-    fig, grid = publication_panels([titles], 'Trigger species', height=148,
+    titles = [(FIELDS[f][0],) for f in fields]
+    fig, grid = publication_panels(titles, 'Trigger species', height=146,
+                                   bottom_rows=(1,) if 'meson' in fields else (),
                                    note='Multiplicity integrated')
-    for ax, field in zip(grid[0], fields):
+    for (ax,), field in zip(grid, fields):
         _, label, scale, limits = quantity(field)
         for tune in TUNE_STYLES:
             plot_categories(ax, tune, [rows[t, tune] for t in TRIGGERS], field, scale=scale)
@@ -205,7 +227,7 @@ def integrated_plot(tables, *, fields):
 
 
 def trigger_titles():
-    return [[TRIGGER_NAMES[t]+' trigger' for t in pair] for pair in TRIGGER_PAIRS]
+    return [[TRIGGER_NAMES[t]+' Trigger' for t in pair] for pair in TRIGGER_PAIRS]
 
 
 def activity_plot(tables, *, field):
@@ -217,7 +239,8 @@ def activity_plot(tables, *, field):
     title, label, scale, limits = quantity(field, activity=True)
     compare = field in TUNE_RATIOS
     fig, grid = publication_panels(trigger_titles(), ACTIVITY, height=123 if compare else 140,
-                                   ratio_height=63 if compare else 0, note=title)
+                                   ratio_height=63 if compare else 0, note=title,
+                                   bottom_rows=(0, 1) if field in ('meson', 'epsilon') else ())
     labels = activity_labels(CLASSES_ASC)
     for i, pair in enumerate(TRIGGER_PAIRS):
         k = 2*i if compare else i
@@ -235,11 +258,17 @@ def activity_plot(tables, *, field):
     return fig
 
 
+def divider(ax, edge, color='#bcbcbc'):
+    # Reserve the top 29 pt for the in-panel label on both Matplotlib builds.
+    height = ax.get_window_extent().height * 72 / ax.figure.dpi
+    ax.axvline(edge, ymax=1-29/height, color=color, lw=.7, zorder=0)
+
+
 def partner_plot(tables):
     partners = {(r['trigger_pdg'], abs(r['os_pdg']), r['tune']): r
                 for r in tables['partners'] if r['class_id'] == 0 and r['displayed']}
     fig, grid = publication_panels(trigger_titles(), 'Associate species', height=154,
-                                   repeat_x=True, note='Multiplicity integrated')
+                                   distinct_x=(1,), note='Multiplicity integrated')
     for axes, pair in zip(grid, TRIGGER_PAIRS):
         for ax, trigger in zip(axes, pair):
             species = CHARM if trigger in (421, 4122) else BEAUTY
@@ -248,9 +277,9 @@ def partner_plot(tables):
             for tune in TUNE_STYLES:
                 rows = [partners[trigger, p, tune] for p in species]
                 plot_categories(ax, tune, rows, 'b', scale=100)
-            panel(ax, (.011, 48, None), log=True, labels=species_labels(species),
+            panel(ax, (.011, 110, None), log=True, labels=species_labels(species),
                   ylabel=r'$b_{t,a}$ (%)')
-            ax.axvline(2.5 if species is CHARM else 3.5, color='#bcbcbc', lw=.65, zorder=0)
+            divider(ax, 2.5 if species is CHARM else 3.5)
     return fig
 
 
@@ -272,27 +301,22 @@ def k_label(field, *, activity=False):
 
 def trigger_plot(tables):
     rows = trigger_data(tables)
-    titles = [list(RATIO_TITLES.values()) for _ in RATIOS]
-    fig, grid = publication_panels(titles, 'Associate species for the meson trigger', height=142,
-                                   note='Multiplicity integrated')
-    for axes, field in zip(grid, RATIOS):
-        for ax, species in zip(axes, CHANNELS.values()):
+    titles = [(title, title) for title in RATIO_TITLES.values()]
+    fig, grid = publication_panels(titles, 'Associate species for the meson trigger', height=148,
+                                   paired=True, distinct_x=(0, 1), note='Multiplicity integrated')
+    for axes, species in zip(grid, CHANNELS.values()):
+        for ax, field in zip(axes, RATIOS):
             for tune in TUNE_STYLES:
                 plot_categories(ax, tune, [rows[p, 0, tune] for p in species], field)
             panel(ax, (.45, 1.55, .25), unity=True, labels=species_labels(species),
                   ylabel=k_label(field))
-            ax.axvline(2.5 if species is CHARM else 3.5, color='#bcbcbc', lw=.65, zorder=0)
+            divider(ax, 2.5 if species is CHARM else 3.5)
     return fig
 
 
 def comparison_axis(ax, limits, label, classes):
     panel(ax, limits, unity=True, labels=activity_labels(classes), ylabel=label)
-    # The inclusive sample is not another disjoint percentile class.
-    ax.axvline(.5, color='#8f8f8f', lw=.7, zorder=0)
-    if classes != SELECTED:
-        for i, cls in enumerate(classes):
-            if cls in SELECTED[1:]:
-                ax.axvspan(i-.5, i+.5, color='#f0f0f0', lw=0, zorder=-1)
+    divider(ax, .5, color='#8f8f8f')  # Pooled sample, then disjoint classes.
 
 
 def correction_plot(tables):
@@ -303,7 +327,7 @@ def correction_plot(tables):
     for ax, sector in zip(grid[0], CHANNELS):
         for tune in TUNE_STYLES:
             plot_categories(ax, tune, [rows[sector, c, tune] for c in classes], 'C')
-        comparison_axis(ax, (.97, 1.016, .01), r'$C^{(m)}$', classes)
+        comparison_axis(ax, (.97, 1.021, .01), r'$C^{(m)}$', classes)
     return fig
 
 
@@ -311,11 +335,11 @@ def lambda_plot(tables):
     """A compact comparison at the three specified activity percentiles."""
     rows = trigger_data(tables)
     classes = SELECTED
-    titles = [tuple(RATIO_TITLES.values()) for _ in RATIOS]
-    fig, grid = publication_panels(titles, ACTIVITY, height=122, short_bins=True,
+    titles = [(title, title) for title in RATIO_TITLES.values()]
+    fig, grid = publication_panels(titles, ACTIVITY, height=132, short_bins=True, paired=True,
                                    note=r'$\Lambda$ associates, selected classes')
-    for axes, field in zip(grid, RATIOS):
-        for ax, pdg in zip(axes, (4122, 5122)):
+    for axes, pdg in zip(grid, (4122, 5122)):
+        for ax, field in zip(axes, RATIOS):
             for tune in TUNE_STYLES:
                 plot_categories(ax, tune, [rows[pdg, c, tune] for c in classes], field)
             comparison_axis(ax, (.8, 1.52, .2), k_label(field, activity=True), classes)
@@ -327,12 +351,14 @@ def channel_limits(pdg):
     if pdg == 541:
         return (-.65, 4.4, 1)
     if pdg == 531:
-        return (.72, 1.44, .2)
+        return (.72, 1.60, .2)
     if pdg < 1000:
-        return (.77, 1.16, .1)
-    if pdg in (4122, 5122):
+        return (.77, 1.24, .1)
+    if pdg == 5122:
+        return (.8, 1.68, .2)
+    if pdg == 4122:
         return (.8, 1.52, .2)
-    return (.55, 2.15, .5) if pdg in CHARM else (.05, 2.55, .5)
+    return (.55, 2.15, .5) if pdg in CHARM else (.05, 3.05, .5)
 
 
 def channel_plot(tables, *, sector, kind):
@@ -345,11 +371,11 @@ def channel_plot(tables, *, sector, kind):
         associate = species[pdg]
         if sector == 'beauty':
             associate = BEAUTY_BARYON_PARTNERS[pdg] + r'\,/\, ' + associate
-        titles.append(('$'+associate+'$   raw', '$'+associate+'$   corrected'))
+        titles.append((f'${associate}$',) * 2)
     note = RATIO_TITLES[sector]
     if 541 in subset:
         note += '\nOpen markers have unresolved precision'
-    fig, grid = publication_panels(titles, ACTIVITY, height=111, note=note)
+    fig, grid = publication_panels(titles, ACTIVITY, height=123, note=note, paired=True)
     for axes, pdg in zip(grid, subset):
         for ax, field in zip(axes, RATIOS):
             for tune in TUNE_STYLES:
@@ -361,7 +387,8 @@ def channel_plot(tables, *, sector, kind):
 # Each stem is independently selectable in the common plotting workflow.
 PLOTS = {
     'integrated': partial(integrated_plot, fields=('S', 'epsilon')),
-    'displayed': partial(integrated_plot, fields=('shown', 'coverage')),
+    'displayed': partial(integrated_plot, fields=('shown',)),
+    'coverage': partial(integrated_plot, fields=('coverage',)),
     'composition': partial(integrated_plot, fields=('baryon', 'meson')),
     'baryon-evolution': partial(activity_plot, field='baryon'),
     'trigger-activity': correction_plot,
