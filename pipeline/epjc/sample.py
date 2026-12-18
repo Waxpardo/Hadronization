@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .controls import BLOCKS, HEADER, PROFILES, TRIGGERS, _catalog, _evaluate
 from .estimator import K, Series, T9_TWO_SIDED_95
+from .observables import displayed_channels
 from .selection import check_recipes, Selection, read_header
 from pipeline.dataset import ROOT, sha as digest
 
@@ -131,18 +132,18 @@ def reduce_tune(tune, events, pairs, size, states, partners, display, cuts=None)
                 **data)
 
 
-def analyse(stream, tunes, size, profile=0, cuts=None):
+def analyse(stream, tunes, size, profile=0, cuts=None, *, requested=None):
     check_recipes()
     if size < 1 or not tunes or len(set(tunes)) != len(tunes) or profile not in PROFILES:
         raise ValueError('require distinct tune IDs, positive event target and a valid profile')
     states, partners = _catalog()
     allowed = {s*a for domain in partners.values() for a in domain for s in (-1, 1)}
     recipe = json.loads((ROOT/'config/trigger-comparison.json').read_text())
-    display = {sec[role]: [pair[i] for pair in sec['associate_pairs']]
-               for sec in recipe['sectors']
-               for i, role in enumerate(('numerator_trigger', 'denominator_trigger'))}
+    display = displayed_channels(recipe)
     reader = csv.reader(stream, delimiter='\t', quoting=csv.QUOTE_NONE)
     windows = read_header(reader, HEADER)
+    if requested is not None and windows != requested:
+        raise ValueError('count windows differ from request')
     results = {}
     for tune, rows in groupby(reader, key=lambda r: r[0] if r else None):
         if not tune or tune not in tunes or tune in results:
@@ -161,7 +162,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="hadronization balance", description=__doc__)
     parser.add_argument('--counts', required=True, type=Path)
     parser.add_argument('--sha256', required=True)
-    parser.add_argument('--tunes', nargs='+', required=True)
+    tune_args = parser.add_mutually_exclusive_group(required=True)
+    tune_args.add_argument('--tunes', nargs='+')
+    tune_args.add_argument('--tune', dest='tunes', action='append',
+                           help='repeat --tune=NAME for labels beginning with a dash')
     parser.add_argument('--events-per-tune', type=int, required=True)
     parser.add_argument('--profile', type=int, choices=PROFILES, default=0)
     parser.add_argument('--fixed-nch', type=int, nargs=10, metavar='N',

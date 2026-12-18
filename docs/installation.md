@@ -24,7 +24,7 @@ describes their use for generation.
 | --- | --- |
 | Git | Required for repository identity, build provenance and source-based tests. Use a clone with commit history. |
 | Python | Version 3.9 or later according to `doctor`. Numerical ROOT access additionally needs PyROOT. |
-| C++ compiler | C++17 support. Builds record their compiler and flags. Query and native statistical builds disable floating-point contraction. |
+| C++ compiler | C++17 support. Builds record their compiler and flags. When ROOT brings a GCC runtime, ROOT-only commands give the selected compiler’s `libstdc++.so.6` precedence. Check `CXX` in the site configuration if a worker reports missing `GLIBCXX` versions. Query and native statistical builds disable floating-point contraction. |
 | ROOT | Required for analysis, query, merge, numerical archives and rendering. Provide `root-config` and matching PyROOT. |
 | Matplotlib | Required for balancing pages and tune-study plots. Install with NumPy and a sans-serif font such as Liberation Sans. |
 | PYTHIA | Version 8.317 for generation. Provide headers, library, XML data and `pythia8-config`. |

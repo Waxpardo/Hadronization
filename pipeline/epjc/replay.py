@@ -7,7 +7,7 @@ import tempfile
 from pipeline.locations import _verify_execution_attestations
 from pipeline.results import SavedResults
 from .study import stage
-from .workflow import ROOT, PAGES, digest
+from .workflow import ROOT, INPUT, PAGES, TABLES, digest
 
 KEYS = ('campaign_state', 'source_ledger_status', 'scientific_request_sha256',
         'science_content_sha256', 'class_boundary_deletions', 'points',
@@ -58,6 +58,22 @@ def check_figures(old, new, *, require_balance=False):
             raise ValueError('paper drawing plan differs')
     return {kind: sum(digest(old/r[kind]) == digest(new/r[kind]) for r in before.values())
             for kind in ('pdf','png')}
+
+
+def check_balance(published, fresh):
+    """Match the measured quantities independently of runtime and parent file hashes."""
+    with gzip.open(published/INPUT) as stream:
+        expected = json.load(stream)
+    with gzip.open(fresh/INPUT) as stream:
+        actual = json.load(stream)
+    # Ordered lists include signed PDGs, all class edges, blocks, leaves and flags.
+    for field in expected:
+        if field != 'source' and expected[field] != actual[field]:
+            raise ValueError('balance replay differs in ' + field)
+    for name in TABLES:
+        table = Path('tables') / (name + '.csv')
+        if digest(published/table) != digest(fresh/table):
+            raise ValueError('balance table differs in ' + name)
 
 
 def render_verified(numerical, report, published_figures, plot_config, work, figures, balance=None):
@@ -138,12 +154,14 @@ def reproduce(args):
               '--work-dir', work/'verify')
         images = check_figures(saved.directory/'figures', package/'figures', require_balance=not args.compute_only)
         if not args.compute_only:
-            with gzip.open(package/'figures/balance.json.gz') as stream:
+            check_balance(saved.directory/'figures', package/'figures')
+            with gzip.open(package/'figures'/INPUT) as stream:
                 if stream.read() != balance.read_bytes():
                     raise ValueError('packaged balance differs from computed result')
         receipt = dict(verified_package_sha256=psha, numerical_sha256=nsha, balance_sha256=bsha,
                        science_content_sha256=report['science_content_sha256'], points=report['points'],
                        identical_drawing_plans=71, byte_identical_images=images,
-                       balance_image_pairs=0 if args.compute_only else len(PAGES))
+                       balance_image_pairs=0 if args.compute_only else len(PAGES),
+                       balance_matches_archive=None if args.compute_only else True)
         (out/'replay.json').write_text(json.dumps(receipt, indent=2))
         print(json.dumps(receipt))

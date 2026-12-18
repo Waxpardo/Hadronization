@@ -2,9 +2,10 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from .compare import Identity, validated_estimates
+from .observables import GROUPS, SECTORS
 from .selection import selection
 
-SECTORS = {'charm': (4122, 421), 'beauty': (5122, 521)}
 METRICS = (
     ('a-full-balance', 'Full integrated balance', 'total', 'Integrated balance S', 1),
     ('a-closure-deficit', 'Closure deficit', 'epsilon', 'Closure deficit ε', 0),
@@ -14,6 +15,10 @@ METRICS = (
     ('c-baryon-fraction', 'Integrated baryonic fraction', 'baryon_fraction', 'Baryonic fraction', None),
     ('c-meson-fraction', 'Integrated mesonic fraction', 'meson_fraction', 'Mesonic fraction', None),
 )
+RATIO_PLOTS = {
+    'K_raw': ('raw', 'Raw trigger ratios'),
+    'K_corrected': ('corrected', 'Closure-corrected trigger ratios'),
+}
 
 
 @dataclass
@@ -42,54 +47,79 @@ def categories(title, label, points, guide=None):
                  {i: points[p] for i, p in enumerate(labels)}, tuple(map(str, labels)))
 
 
+def _points(document, tune, displayed):
+    data = document['tunes'][tune]
+    if 'schema' in document:
+        for _, key, value in validated_estimates(dict(document, tunes={tune: data})):
+            yield key, value
+        return
+
+    # Compact legacy summaries contain only plotted fields and no full domain.
+    for row in data['observables']:
+        for name, metric in GROUPS.items():
+            if name in row:
+                key = Identity(metric.table, name, row['class_id'], row.get('sector', ''), row['trigger_pdg'])
+                yield key, row[name]
+    for row in data.get('charge_weighted_sum', ()):
+        yield Identity('A', 'charge_weighted_sum', row['class_id'], '', row['trigger_pdg']), row['total']
+    support = {}
+    for row in data.get('partners', ()):
+        t, p, c = row['trigger_pdg'], row['associate_pdg'], row['class_id']
+        support[t, p, c] = row['support_status']
+        if p in displayed[t]:
+            yield Identity('C', 'fraction', c, '', t, p), dict(row['fraction'], support_status=support[t, p, c])
+    for row in data.get('corrections', ()):
+        sector = row['sector']
+        yield Identity('D', 'C', row['class_id'], sector, SECTORS[sector][0]), row['C']
+    for row in data['comparisons']:
+        sector, c = row['sector'], row['class_id']
+        b, m = SECTORS[sector]
+        p, q = row['baryon_associate_pdg'], row['meson_associate_pdg']
+        if p in displayed[b] and q in displayed[m]:
+            for name in RATIO_PLOTS:
+                key = Identity('D', name, c, sector, b, p, m, q)
+                yield key, dict(row[name], support_status=support.get((b, p, c)))
+
+
 def balance_views(document, tune):
     """Keep the signed partner identity, including conjugate beauty channels."""
-    # Study documents carry the full contrast domain. Compact legacy summaries
-    # have only the plotted estimates, so retain their original fields.
-    data = document['tunes'][tune]
-    estimates = {}
-    if 'schema' in document:
-        from .compare import comparison_rows
-        for r in comparison_rows(dict(document, tunes={tune: data})):
-            if r['observable'] not in ('yield', 'K_raw_over_C'):
-                key = r['observable'], r['trigger_pdg'], r['class_id'], r['associate_pdg']
-                estimates[key] = r
-    by_trigger = defaultdict(dict)
-    for row in data['observables']:
-        by_trigger[row['trigger_pdg']][row['class_id']] = row
-    triggers = sorted(by_trigger)
-    displayed = {t: rows[0].get('displayed_associate_pdgs', ()) for t, rows in by_trigger.items()}
-    support = {(r['trigger_pdg'], r['associate_pdg'], r['class_id']): r['support_status']
-               for r in data.get('partners', ())}
+    displayed = {r['trigger_pdg']: r.get('displayed_associate_pdgs', ())
+                 for r in document['tunes'][tune]['observables'] if r['class_id'] == 0}
+    triggers = sorted(displayed)
+    groups = defaultdict(lambda: defaultdict(dict))
+    partners = defaultdict(dict)
+    corrections = defaultdict(dict)
+    ratios = defaultdict(lambda: defaultdict(dict))
+    for key, value in _points(document, tune, displayed):
+        name, c, t, p = key.observable, key.class_id, key.trigger_pdg, key.associate_pdg
+        if name == 'C':
+            corrections[key.sector][c] = value
+        elif p is None:
+            groups[name][t][c] = value
+        elif name == 'fraction' and p in displayed[t]:
+            partners[t, p][c] = value
+        elif name in RATIO_PLOTS:
+            q = key.meson_associate_pdg
+            if p in displayed[t] and q in displayed[key.meson_trigger_pdg]:
+                ratios[name][t, p, q][c] = value
+
     overview = []
     for name, title, metric, ylabel, guide in METRICS:
         panels = []
-        for t in triggers:
-            points = {c: estimates.get((metric, t, c, None), r[metric])
-                      for c, r in by_trigger[t].items() if metric in r}
-            if points:
-                panels.append(Panel(f'Trigger PDG {t}', ylabel, guide=guide, points=points))
-                if metric == 'baryon_fraction' and t in (421, 521):
-                    overview.append(panels[-1])
+        for t, points in sorted(groups[metric].items()):
+            panel = Panel(f'Trigger PDG {t}', ylabel, guide=guide, points=points)
+            panels.append(panel)
+            if metric == 'baryon_fraction' and t in (421, 521):
+                overview.append(panel)
         if panels:
             yield name, title, panels
 
-    charge = defaultdict(dict)
-    for r in data.get('charge_weighted_sum', ()):
-        t, c = r['trigger_pdg'], r['class_id']
-        charge[t][c] = estimates.get(('charge_weighted_sum', t, c, None), r['total'])
+    charge = groups['charge_weighted_sum']
     if charge:
         yield 'a-charge-weighted', 'Charge-weighted balance', [
             Panel(f'Trigger PDG {t}', 'Charge-weighted sum', guide=1, points=points)
             for t, points in sorted(charge.items())]
 
-    partners = defaultdict(dict)
-    for row in data.get('partners', ()):
-        t, p = row['trigger_pdg'], row['associate_pdg']
-        if p in displayed[t]:
-            c = row['class_id']
-            partners[t, p][c] = estimates.get(('fraction', t, c, p),
-                                               dict(row['fraction'], support_status=row['support_status']))
     if partners:
         pooled = []
         for t in triggers:
@@ -104,28 +134,15 @@ def balance_views(document, tune):
         if pooled:
             yield 'c-channel-fractions', 'Displayed channel fractions · pooled activity', pooled
 
-    corrections = defaultdict(dict)
-    for r in data.get('corrections', ()):
-        sector, c = r['sector'], r['class_id']
-        corrections[sector][c] = estimates.get(('C', SECTORS[sector][0], c, None), r['C'])
     if corrections:
         yield 'd-closure-correction', 'Baryon-to-meson trigger closure correction', [
             Panel(sector.capitalize(), 'Correction C', guide=1, points=points)
             for sector, points in corrections.items()]
 
-    for metric, tag, title in (('K_raw', 'raw', 'Raw trigger ratios'),
-                               ('K_corrected', 'corrected', 'Closure-corrected trigger ratios')):
-        ratios = defaultdict(dict)
-        for r in data['comparisons']:
-            b, m = SECTORS[r['sector']]
-            p, q, cls = r['baryon_associate_pdg'], r['meson_associate_pdg'], r['class_id']
-            if p in displayed[b] and q in displayed[m]:
-                # Old balances lack D support. OS minus SS equal to zero is not a support test.
-                ratios[b, p, q][cls] = estimates.get(
-                    (metric, b, cls, p), dict(r[metric], support_status=support.get((b, p, cls))))
+    for metric, (tag, title) in RATIO_PLOTS.items():
         pooled = []
         for sector, (b, m) in SECTORS.items():
-            channels = {p: (q, pts) for (t, p, q), pts in ratios.items() if t == b}
+            channels = {p: (q, pts) for (t, p, q), pts in ratios[metric].items() if t == b}
             if not channels:
                 continue
             label = f'K ({tag})'

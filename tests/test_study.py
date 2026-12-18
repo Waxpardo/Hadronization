@@ -127,29 +127,23 @@ class StudyContract(unittest.TestCase):
 
     def test_generated_contract_check_rejects_any_field_or_digest_drift(self):
         header = (ROOT / "pipeline/generate/study_contract.hpp").read_bytes()
+        mutations = (
+            (b'"dzero"', b'"dzero_DRIFT"'),
+            (b'kStudyDefinitionSha256 = "', b'kStudyDefinitionSha256 = "0'),
+            (b"  return -1;", b"  return 0;"),
+        )
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "study_contract.hpp"
-            target.write_bytes(header.replace(b'"dzero"', b'"dzero_DRIFT"', 1))
-            result = subprocess.run(
-                [sys.executable, str(ROOT / "pipeline/generate/study_contract.py"),
-                 "check", "--output", str(target)], text=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("stale", result.stderr)
-            target.write_bytes(header.replace(b"kStudyDefinitionSha256 = \"",
-                                              b"kStudyDefinitionSha256 = \"0", 1))
-            result = subprocess.run(
-                [sys.executable, str(ROOT / "pipeline/generate/study_contract.py"),
-                 "check", "--output", str(target)], text=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.assertNotEqual(result.returncode, 0)
-            target.write_bytes(header.replace(b"  return -1;", b"  return 0;", 1))
-            result = subprocess.run(
-                [sys.executable, str(ROOT / "pipeline/generate/study_contract.py"),
-                 "check", "--output", str(target)], text=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("stale", result.stderr)
+            command = [sys.executable, str(ROOT / "pipeline/generate/study_contract.py"),
+                       "check", "--output", str(target)]
+            for original, replacement in mutations:
+                with self.subTest(original=original):
+                    mutated = header.replace(original, replacement, 1)
+                    self.assertNotEqual(mutated, header)
+                    target.write_bytes(mutated)
+                    result = subprocess.run(command, text=True, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("stale", result.stderr)
 
     def test_reference_gate_rejects_dangling_and_mis_pdg_states(self):
         dangling = copy.deepcopy(self.study)

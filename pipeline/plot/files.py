@@ -5,11 +5,19 @@ import hashlib
 import io
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def page_stem(token):
+    """Accept a filename or a stem, never a path."""
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", token):
+        raise ValueError("use an exact page filename or stem from plot list")
+    return token[:-4] if token.endswith((".png", ".pdf")) else token
 
 
 def canonical(value):

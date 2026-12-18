@@ -1,7 +1,6 @@
 """Independent sample planning, immutable pins and saved figure selection."""
 
 from concurrent.futures import ThreadPoolExecutor
-import copy
 import hashlib
 import json
 import os
@@ -372,14 +371,29 @@ class FigureRevisionSources(unittest.TestCase):
 
             git("init", "-q")
             roles = [results.TRIGGER_COMPARISON, results.BARYON_MESON_COMPARISON]
-            names = plot.drawing_source_files(plot.INDEPENDENT_NUMERICS, plot.COMPANION_ROLES.values())
+            legacy = {"pipeline/plot/run.py", "pipeline/plot/render.cpp", "pipeline/reduce/archive.py",
+                      "pipeline/reduce/typed_nodes.py", "pipeline/reduce/projection.py",
+                      "pipeline/reduce/archive_v4.py"}
+            modules = "captions comparisons drawing files images inputs layout records renderer spectra views"
+            current = legacy | {"pipeline/generate/runtime.py"} | {
+                f"pipeline/plot/{name}.py" for name in modules.split()}
+            companions = {"pipeline/reduce/trigger_comparison.py", "pipeline/reduce/statistics.hpp",
+                          "pipeline/reduce/baryon_meson_comparison.py", "pipeline/reduce/family_products.py",
+                          "pipeline/reduce/family_product_stream.hpp", "config/heavy-hadron-classification.json"}
             recipes = {"config/trigger-comparison.json", "config/baryon-meson-comparison.json"}
-            for name in [*names, *sorted(recipes)]:
+            names = current | companions | recipes
+            for name in names:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("{}\n", encoding="ascii")
+            git("add", *sorted(legacy | companions | recipes | {"pipeline/generate/runtime.py"}))
+            git("commit", "-qm", "Monolithic plotter")
+            original = git("rev-parse", "HEAD")
+            git("add", *sorted(names - {"pipeline/plot/images.py"}))
+            git("commit", "-qm", "Incomplete split")
+            incomplete = git("rev-parse", "HEAD")
             git("add", ".")
-            git("commit", "-qm", "First figure revision")
+            git("commit", "-qm", "Split drawing helpers")
             first = git("rev-parse", "HEAD")
             pins = {name: dataset.sha(root / name) for name in names}
             identity = dict(schema="hadronization_plot_renderer_build_v1", source_sha256=pins[plot.RENDERER_SOURCE],
@@ -387,8 +401,12 @@ class FigureRevisionSources(unittest.TestCase):
             receipt = dict(schema="hadronization_plot_renderer_build_receipt_v1",
                            build_id=hashlib.sha256(plot.canonical(identity).encode("ascii")).hexdigest(),
                            build_identity=identity, binary_sha256="1" * 64)
-            manifest = dict(source_sha256=pins, renderer_build=receipt)
-            revision = dict(source_commit=first, config_sha256={n: dataset.sha(root / n) for n in recipes})
+            configs = {name: pins[name] for name in recipes}
+
+            def verify(commit, sources, selected=roles, *, config=configs, build=receipt):
+                manifest = dict(source_sha256={n: pins[n] for n in sources}, renderer_build=build)
+                revision = dict(source_commit=commit, config_sha256=config)
+                return dataset.verify_figure_sources(manifest, plot.INDEPENDENT_NUMERICS, selected, revision)
 
             (root / "README.md").write_text("Documentation only\n", encoding="ascii")
             git("add", "README.md")
@@ -400,18 +418,29 @@ class FigureRevisionSources(unittest.TestCase):
             changed = git("rev-parse", "HEAD")
 
             with patch.object(dataset, "ROOT", root), patch.object(plot, "build_renderer") as build:
-                for commit in (first, docs_only):
-                    self.assertEqual(dataset.verify_figure_sources(
-                        manifest, plot.INDEPENDENT_NUMERICS, roles, dict(revision, source_commit=commit)),
-                        {name: {} for name in recipes})
-                for commit, error in ((changed, "render.cpp"), ("0" * 40, "unavailable locally")):
+                for commit, base in ((original, legacy), (first, current), (docs_only, current)):
+                    with self.subTest(commit=commit):
+                        self.assertEqual(verify(commit, base, ["multiplicity.composite"]), {})
+                        self.assertEqual(verify(commit, base | companions), {name: {} for name in recipes})
+                for commit, base in ((original, current), (first, legacy), (incomplete, legacy),
+                                     (first, current - {"pipeline/plot/images.py"})):
+                    with self.assertRaisesRegex(ValueError, "source inventory"):
+                        verify(commit, base | companions)
+                with self.assertRaisesRegex(ValueError, "source inventory"):
+                    verify(original, (legacy | companions) - {"pipeline/reduce/family_product_stream.hpp"})
+                with patch.dict(pins, {"pipeline/reduce/trigger_comparison.py": "0" * 64}):
+                    with self.assertRaisesRegex(ValueError, "trigger_comparison.py"):
+                        verify(original, legacy | companions)
+                recipe = "config/trigger-comparison.json"
+                for bad in ({}, {**configs, recipe: "0" * 64}):
+                    with self.assertRaisesRegex(ValueError, "companion recipe"):
+                        verify(original, legacy | companions, config=bad)
+                for commit, error in ((incomplete, "images.py"), (changed, "render.cpp"),
+                                      ("0" * 40, "unavailable locally")):
                     with self.assertRaisesRegex(ValueError, error):
-                        dataset.verify_figure_sources(
-                            manifest, plot.INDEPENDENT_NUMERICS, roles, dict(revision, source_commit=commit))
-                mutant = copy.deepcopy(manifest)
-                mutant["renderer_build"]["build_id"] = "0" * 64
+                        verify(commit, current | companions)
                 with self.assertRaisesRegex(ValueError, "canonical build identity"):
-                    dataset.verify_figure_sources(mutant, plot.INDEPENDENT_NUMERICS, roles, revision)
+                    verify(first, current | companions, build=dict(receipt, build_id="0" * 64))
                 build.assert_not_called()
 
 

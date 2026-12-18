@@ -17,7 +17,8 @@ ROLE = 'balancing.full_flavour'
 INPUT = 'balance.json.gz'
 TABLES = ('closure', 'partners', 'corrections', 'ratios', 'activity_ratios', 'standardized')
 PAGES = tuple('balancing.' + name + '.pdf' for name in PAPER_PLOTS)
-SOURCES = ('presentation', 'tables', 'workflow', 'standardize', 'estimator', 'projection_compare')
+SOURCES = ('presentation', 'tables', 'workflow', 'standardize', 'estimator', 'projection_compare',
+           'controls', 'inference', 'analysis', 'selection', 'supplement', 'observables')
 
 
 def select_pages(pages=None):

@@ -139,21 +139,26 @@ def with_support(estimate, support_status):
     return estimate
 
 
-def _count_precision(direct, reconstructed, counts):
-    """Resolve discrepant zero spreads without discarding either set of leaves.
-
-    The two floating-point division orders can disagree by one ulp on a
-    constant ratio. Compare exact signed count ratios in this case only.
-    """
-    baryon, baryon_total, meson, meson_total = counts
-    values = [Fraction(int(b) * int(mt), int(m) * int(bt))
-              for b, bt, m, mt in zip(baryon.leaves, baryon_total.leaves,
-                                     meson.leaves, meson_total.leaves)]
-    mean = sum(values) / K
-    var = float(Fraction(K - 1, K) * sum((v - mean) ** 2 for v in values))
+def count_precision(*estimates, counts):
+    """Check the spread of (b / bt) / (m / mt) without changing stored leaves."""
+    if counts is None or any(e['standard_error'] is None for e in estimates):
+        return estimates
+    leaves = zip(*(series.leaves for series in counts))
+    products = [(b * mt, m * bt) for b, bt, m, mt in leaves]
+    first_n, first_d = products[0]
+    if all(n * first_d == first_n * d for n, d in products):
+        # Even two independent division orders can both show spurious spread.
+        var = 0.0
+    elif any(e['standard_error'] == 0 for e in estimates):
+        # A real difference can also round away in one or both forms.
+        values = [Fraction(n, d) for n, d in products]
+        mean = sum(values) / K
+        var = float(Fraction(K - 1, K) * sum((v - mean) ** 2 for v in values))
+    else:
+        return estimates
     status = 'AVAILABLE' if var else 'AVAILABLE_ZERO_DISPERSION'
-    return tuple(dict(estimate, variance=var, standard_error=math.sqrt(var),
-                      uncertainty_status=status) for estimate in (direct, reconstructed))
+    return tuple(dict(e, variance=var, standard_error=math.sqrt(var),
+                      uncertainty_status=status) for e in estimates)
 
 
 def corrected_precision(direct, reconstructed, *, counts=None):
@@ -163,10 +168,8 @@ def corrected_precision(direct, reconstructed, *, counts=None):
     also screens historical results where only one form checked a denominator.
     """
     ea, eb = direct['standard_error'], reconstructed['standard_error']
-    if ea is not None and eb is not None and counts is not None and (ea == 0) != (eb == 0):
-        return _count_precision(direct, reconstructed, counts)
     if (ea is None) == (eb is None):
-        return direct, reconstructed
+        return count_precision(direct, reconstructed, counts=counts)
     failed = direct if ea is None else reconstructed
 
     def withhold(estimate):

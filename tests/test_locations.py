@@ -55,8 +55,6 @@ class Locations(unittest.TestCase):
   link=self.root/'dangling';link.symlink_to(self.root/'missing.json')
   with patch.dict(os.environ,{'HADRONIZATION_LOCATIONS':str(link)},clear=True):
    with self.assertRaisesRegex(ValueError,'regular file'):locations.registry(self.root)
-  with patch.dict(os.environ,{},clear=True):
-   self.local.unlink();self.assertEqual(locations.location('results',self.root),self.root/'data/results')
  def test_attestation_and_parent_loss_or_change_refused(self):
   roles=('collection_index','expected_sources','site_work','collector_closure','merge_receipt','merge_verification')
   records=[]

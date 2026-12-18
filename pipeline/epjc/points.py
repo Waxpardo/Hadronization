@@ -3,17 +3,12 @@ import gzip
 import hashlib
 import json
 from .estimator import ratio_support, with_support
+from .observables import GROUPS, PARTNERS, SECTORS, TRIGGER_METRICS
 
-GROUPS = {
-    'balancing.closure': ('total', 'epsilon'),
-    'balancing.coverage': ('displayed_sum', 'displayed_fraction'),
-    'balancing.fractions': ('baryon_fraction', 'meson_fraction'),
-}
 CHANNELS = 'balancing.channels'
 RATIOS = 'balancing.trigger_ratios'
-ROLES = (*GROUPS, CHANNELS, RATIOS)
-TRIGGER_METRICS = ('K_raw', 'K_corrected', 'K_raw_over_C')
-QUANTITIES = {'Y', 'b', 'C', *TRIGGER_METRICS}.union(*GROUPS.values())
+ROLES = (*dict.fromkeys(metric.role for metric in GROUPS.values()), CHANNELS, RATIOS)
+QUANTITIES = {*GROUPS, *(alias for _, alias in PARTNERS.values()), 'C', *TRIGGER_METRICS}
 INPUT = 'figures/balance.json.gz'
 
 
@@ -26,19 +21,18 @@ def records(saved):
     support = {}
     for group in data['observables']:
         key = group['tune'], group['class_id'], group['trigger_pdg']
-        for role, metrics in GROUPS.items():
-            for metric in metrics:
-                yield key, role, metric, {}, group[metric]
+        for field, metric in GROUPS.items():
+            yield key, metric.role, field, {}, group[field]
         for row in group['species']:
             pdg, state = row['associate_pdg'], row['support_status']
             support[(*key, pdg)] = state
-            for metric, field in (('Y', 'yield'), ('b', 'fraction')):
+            for field, (_, metric) in PARTNERS.items():
                 yield key, CHANNELS, metric, dict(associate_pdg=pdg, support_status=state), with_support(row[field], state)
 
     seen = set()
     for row in data['comparisons']:
         tune, cls = row['tune'], row['class_id']
-        bt, mt = (4122, 421) if row['sector'] == 'charm' else (5122, 521)
+        bt, mt = SECTORS[row['sector']]
         key = tune, cls, bt
         if key not in seen:
             yield key, RATIOS, 'C', dict(denominator_trigger_pdg=mt), row['C']

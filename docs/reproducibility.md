@@ -14,7 +14,7 @@ python3 tests/epjc_oracle.py data/results/figures/balance.json.gz data/results/f
 
 Only the two pinned releases qualify for the archive check. This verifies the numerical ROOT, historical source identities, canvas key inventory, image pairs and applicable signed-count tables. Its renderer status is `HISTORICAL_PIN_ONLY`. A package built with current code must pass live renderer verification. For a reconstruction use [the paper replay](paper.md). Compare the original drawing records and numerical exports separately from runtime-dependent PDF bytes.
 
-The signed archive preserves the pre-refinement balance digest, original rendering source digests and reporting code digests. Updated support decisions retain all centers, count blocks and delete-one estimates. For channels without observed pairs the raw dispersion is retained in JSON when available. A blank quoted error prevents interpreting a zero spread as rare-channel precision. Verify the six CSVs against newly computed ones before accepting a replay.
+The signed archive preserves the pre-refinement balance digest, original rendering source digests and reporting code digests. Updated support decisions retain all centers, count blocks and delete-one estimates. For channels without observed pairs the raw dispersion is retained in JSON when available. A blank quoted error prevents interpreting a zero spread as rare-channel precision. The full paper replay checks all six CSVs against the archive byte for byte and compares every saved scientific field in the balance document. Require `balance_matches_archive` in `replay.json` to be true. A compute-only run leaves this check pending.
 
 ## Preserve identities
 

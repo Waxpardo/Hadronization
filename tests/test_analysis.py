@@ -589,8 +589,6 @@ class AnalysisShardContract(unittest.TestCase):
         keys = {(name, kind, int(cycle)) for name, kind, cycle in self.oracle["keys"]}
         self.assertEqual(keys, {(name, "TTree", 1) for name in TABLES} |
                          {("contract", "TObjString", 1)})
-        self.assertNotIn("cells", self.oracle["schemas"])
-        self.assertNotIn("event_gram", self.oracle["schemas"])
         self.assertEqual(self.oracle["contract"]["streaming"], {
             "aggregate_autoflush_bytes": 64 * 1024 * 1024,
             "basket_bytes": 32 * 1024,

@@ -336,16 +336,15 @@ def partner_plot(tables, output):
     save_plot(fig, output, 'partner-fractions')
 
 
-# Each page declares its data and its drawing function once. The key is the file stem.
+# Each stem names the drawing function used by listing, rendering and replay.
 PLOTS = {
-    'integrated': (('closure', 'corrections'), integrated_plot),
-    **{spec[1]: (('closure', 'activity_ratios'), partial(activity_plot, spec=spec))
-       for spec in ACTIVITY_PANELS},
-    'closure-meson-evolution': (('closure',), composition_plot),
-    'partner-fractions': (('partners',), partner_plot),
-    'trigger-ratio': (('ratios',), trigger_plot),
-    'trigger-activity': (('ratios', 'corrections'), correction_plot),
-    **{f'channels-{sector}-{kind}': (('ratios',), partial(channel_plot, sector=sector, kind=kind))
+    'integrated': integrated_plot,
+    **{spec[1]: partial(activity_plot, spec=spec) for spec in ACTIVITY_PANELS},
+    'closure-meson-evolution': composition_plot,
+    'partner-fractions': partner_plot,
+    'trigger-ratio': trigger_plot,
+    'trigger-activity': correction_plot,
+    **{f'channels-{sector}-{kind}': partial(channel_plot, sector=sector, kind=kind)
        for sector in ('charm', 'beauty') for kind in ('mesons', 'baryons')},
 }
 PAPER_PLOTS = tuple(PLOTS)
@@ -356,5 +355,4 @@ def write_plots(tables, output, names=PAPER_PLOTS):
 
     with plt.rc_context(PUBLICATION_STYLE):
         for name in names:
-            _, draw = PLOTS[name]
-            draw(tables, output)
+            PLOTS[name](tables, output)

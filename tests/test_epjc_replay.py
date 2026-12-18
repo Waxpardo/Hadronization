@@ -4,9 +4,9 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from pipeline.epjc.replay import render_verified
-
-from pipeline.epjc.replay import KEYS, check_figures, check_numerical, digest
+from pipeline.epjc.replay import (KEYS, check_balance, check_figures, check_numerical,
+                                  digest, render_verified)
+from pipeline.epjc.workflow import INPUT, TABLES
 
 
 class PaperParity(unittest.TestCase):
@@ -23,6 +23,24 @@ class PaperParity(unittest.TestCase):
             (p/'numerics.root').write_bytes(b'edit')
             with self.assertRaisesRegex(ValueError, 'digest'):
                 check_numerical(expected, p)
+
+    def test_balance_replay_checks_leaves_and_tables_against_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp)/'old', Path(tmp)/'new'
+            for folder in (old, new):
+                (folder/'tables').mkdir(parents=True)
+                for table in TABLES:
+                    (folder/'tables'/(table+'.csv')).write_text('center')
+                record = dict(source=folder.name, comparisons=[dict(center=1, delete_one=[1]*10)])
+                (folder/INPUT).write_bytes(gzip.compress(json.dumps(record).encode()))
+            check_balance(old, new)
+            (new/'tables/partners.csv').write_text('different')
+            with self.assertRaisesRegex(ValueError, 'partners'):
+                check_balance(old, new)
+            record['comparisons'][0]['delete_one'][1] = 0
+            (new/INPUT).write_bytes(gzip.compress(json.dumps(record).encode()))
+            with self.assertRaisesRegex(ValueError, 'comparisons'):
+                check_balance(old, new)
 
     def test_drawing_and_byte_equality_are_distinct(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,7 +10,9 @@ import tempfile
 
 from .selection import Selection, options, selection, check_recipes, RECIPES
 from .sample import analyse, fixed_edges
+from .compare import write_csv
 from pipeline.dataset import ROOT, sha as digest, unique_mapping
+from pipeline.plot.cli import page_option, study_filters, study_views, render_study
 from .controls import PROFILES
 
 SCHEMA = 'hadronization_tune_study_v2'
@@ -24,7 +26,7 @@ def provenance():
         'reduce/baryon_meson_comparison.py', 'reduce/family.py', 'epjc/acceptance.cpp',
         *(f'epjc/{name}.py' for name in ('study', 'analysis', 'compare', 'controls', 'estimator',
                                         'projections', 'projection_compare', 'sample', 'scan',
-                                        'selection', 'supplement')))]
+                                        'selection', 'supplement', 'observables')))]
     return dict(python=platform.python_version(),
                 root=subprocess.check_output(['root-config','--version'],text=True).strip(),
                 recipes=RECIPES,
@@ -84,34 +86,57 @@ def inventory(directory):
     return files
 
 
+def check_windows(document, requested, profile=None):
+    """Custom charged intervals share a field name. Compare the actual bounds."""
+    if profile is None:
+        if selection(document) != requested:
+            raise ValueError('projection windows differ from request')
+        return
+    expected = requested.profile(profile)
+    # Original scans omitted the default window metadata even for profiles 1 and 2.
+    actual = selection(document) if 'selection' in document else Selection().profile(profile)
+    if (actual != expected or document['acceptance'] != expected.name()
+            or document['activity'] != expected.field):
+        raise ValueError(f'balance windows differ from request for profile {profile}')
+
+
 def verify(directory, pin):
     manifest = read(directory / 'manifest.json', pin)
-    if (manifest['schema'] not in (SCHEMA, 'hadronization_study_v1') or manifest['files'] != inventory(directory)
-            or not manifest['profiles']):
+    files = inventory(directory)
+    profiles = manifest['profiles']
+    if manifest['files'] != files or not profiles:
         raise ValueError('invalid or changed study')
-    if manifest['schema'] == SCHEMA:
-        selection(manifest)
-        required = {'input.json'}
-        if manifest['input_kind'] == 'raw':
-            required.add('analyzed.json')
-        if manifest['projection_counts_sha256'] is not None:
-            required.add('projections.json')
-            if manifest['reference'] is not None:
-                required.add('projection-comparisons.csv')
-        for profile in manifest['profiles']:
-            required.update((f'balance-{profile}.csv', f'balance-{profile}.json'))
-        if (required != manifest['files'].keys()
-                or len(set(manifest['profiles'])) != len(manifest['profiles'])):
-            raise ValueError('study members differ from request')
-        if (manifest['files'].get('input.json') != manifest['input_sha256']
-                or manifest['files'].get('analyzed.json', manifest['input_sha256']) != manifest['analyzed_sha256']):
-            raise ValueError('inconsistent input provenance')
-    for profile in manifest['profiles']:
-        if profile not in PROFILES:
-            raise ValueError('invalid profile')
-        for suffix in ('json', 'csv'):
-            if f'balance-{profile}.{suffix}' not in manifest['files']:
-                raise ValueError('missing profile')
+    if len(set(profiles)) != len(profiles) or any(i not in PROFILES for i in profiles):
+        raise ValueError('invalid or duplicate profile')
+    required = {f'balance-{i}.{ext}' for i in profiles for ext in ('json', 'csv')}
+    if manifest['schema'] == 'hadronization_study_v1':
+        if not required <= files.keys():
+            raise ValueError('missing profile')
+        return manifest
+    if manifest['schema'] != SCHEMA:
+        raise ValueError('invalid study schema')
+
+    required.add('input.json')
+    if manifest['input_kind'] == 'raw':
+        required.add('analyzed.json')
+    projections = manifest['projection_counts_sha256'] is not None
+    if projections:
+        required.add('projections.json')
+        if manifest['reference'] is not None:
+            required.add('projection-comparisons.csv')
+    if required != files.keys():
+        raise ValueError('study members differ from request')
+    if (files['input.json'] != manifest['input_sha256']
+            or files.get('analyzed.json', files['input.json']) != manifest['analyzed_sha256']):
+        raise ValueError('inconsistent input provenance')
+
+    windows = selection(manifest)
+    for profile in profiles:
+        path = directory / f'balance-{profile}.json'
+        check_windows(json.loads(path.read_bytes(), object_pairs_hook=unique_mapping), windows, profile)
+    if projections:
+        path = directory / 'projections.json'
+        check_windows(json.loads(path.read_bytes(), object_pairs_hook=unique_mapping), windows)
     return manifest
 
 
@@ -126,8 +151,11 @@ def cross_check(balance, projections):
         raise ValueError('projection tune domain differs')
     for tune, data in balance['tunes'].items():
         other = projections['tunes'][tune]
-        for field in ('block_events', 'thresholds', 'boundary_reasons'):
-            if data[field] != other[field]:
+        if data['block_events'] != other['block_events']:
+            raise ValueError(f'{tune} projection block_events differs')
+        for field in ('thresholds', 'boundary_reasons'):
+            rows = [None if row is None else list(row) for row in data[field]]
+            if rows != other[field]:
                 raise ValueError(f'{tune} projection {field} differs')
         if sum(data['block_events']) != balance['events_per_tune']:
             raise ValueError('wrong block exposure')
@@ -150,9 +178,8 @@ def cross_check(balance, projections):
                 raise ValueError(f'{tune} integrated angular yield differs for {key}')
 
 
-def run(args):
+def inputs(args, windows):
     dest = args.output.absolute()
-    windows = Selection.from_args(args)
     check_recipes()
     if args.fixed_nch is not None:
         fixed_edges(args.fixed_nch)
@@ -181,12 +208,84 @@ def run(args):
         if not args.manifest or not args.sha256:
             raise ValueError('provide --manifest and its trusted --sha256')
         definition = read(args.manifest, args.sha256)
-    if args.reference is not None and (args.reference not in definition['tunes'] or len(definition['tunes'])<2):
+    if args.reference is not None and (args.reference not in definition['tunes'] or len(definition['tunes']) < 2):
         raise ValueError('a comparison needs at least two tunes and a known reference')
     if args.events_per_tune is not None and (not args.raw or args.events_per_tune < 1):
         raise ValueError('positive prefix lengths apply to raw inputs only')
     if len(set(args.profiles)) != len(args.profiles):
         raise ValueError('duplicate profile')
+    return source, definition
+
+
+def scan(args, windows, source, definition, work, product):
+    """Keep raw input, analyzed rows and the accepted scan in one temporary workspace."""
+    manifest = product / 'input.json'
+    if args.published or args.definition_sha:
+        manifest.write_text(json.dumps(definition, sort_keys=True))
+    else:
+        manifest.write_bytes(args.manifest.read_bytes())
+        if digest(manifest) != args.sha256:
+            raise ValueError('input manifest changed')
+    initial_pin = digest(manifest)
+    if args.raw:
+        analyzed = work / 'analyzed'
+        extra = ['--events-per-tune', args.events_per_tune] if args.events_per_tune else []
+        stage('intake', '--raw', source, '--manifest', manifest, '--manifest-sha',
+              initial_pin, '--output', analyzed, '--activity-eta='+windows.activity_label, *extra)
+        source, manifest = analyzed, analyzed / 'manifest.json'
+        shutil.copyfile(manifest,product/'analyzed.json')
+        print('Analyzed bytes', sum(p.stat().st_size for p in source.iterdir()), flush=True)
+    analyzed_pin = digest(manifest)
+    info = read(manifest, analyzed_pin)
+    tunes, size = info['tunes'], info['expected_events_per_tune']
+    if tunes != definition['tunes'] or (args.events_per_tune and args.events_per_tune != size):
+        raise ValueError('intake returned a different sample')
+    extra = [] if args.balance_only else ['--projections', work / 'projections.tsv']
+    stage('balance-scan', source, work / 'counts.tsv', '--manifest', manifest,
+          '--manifest-sha', analyzed_pin, *windows.cli(), *extra)
+    return info, initial_pin, analyzed_pin
+
+
+def reduce_counts(args, windows, work, product, tunes, size):
+    """Use the common scanner output for independent projection and balance checks."""
+    counts = work / 'counts.tsv'
+    sidecar = work / 'projections.tsv'
+    count_pin = digest(counts)
+    projection_pin = None
+    if not args.balance_only:
+        projection_pin = digest(sidecar)
+        stage('projections', '--input', sidecar, '--sha256', projection_pin,
+              '--output', product / 'projections.json',
+              *(['--fixed-nch', *args.fixed_nch] if args.fixed_nch else []))
+        projections = json.loads((product/'projections.json').read_bytes())
+        check_windows(projections, windows)
+        if args.reference:
+            from .projection_compare import export
+            export(projections, args.reference, product / 'projection-comparisons.csv')
+    for profile in args.profiles:
+        parent = product / f'balance-{profile}.json'
+        with counts.open(encoding='utf8',newline='') as stream:
+            balance = analyse(stream, tunes, size, profile, args.fixed_nch, requested=windows)
+        if profile == args.profiles[0]:
+            for name, sample in balance['tunes'].items():
+                if len(set(sample['block_events'])) != 1:
+                    print(f'Warning: {name} has unequal blocks. Jackknife errors are withheld.',
+                          file=sys.stderr)
+        check_windows(balance, windows, profile)
+        if not args.balance_only:
+            cross_check(balance, projections)
+        balance['counts_sha256'] = count_pin
+        with parent.open('x') as stream:
+            json.dump(balance, stream, separators=(',', ':'), allow_nan=False)
+        write_csv(balance, digest(parent), parent.with_suffix('.csv'), args.reference)
+        del balance
+    return count_pin, projection_pin
+
+
+def run(args):
+    dest = args.output.absolute()
+    windows = Selection.from_args(args)
+    source, definition = inputs(args, windows)
     print('Study selection', json.dumps(dict(
         projections=None if args.balance_only else windows.metadata(),
         balance={i: windows.profile(i).metadata() for i in args.profiles},
@@ -195,70 +294,17 @@ def run(args):
         work = Path(tmp)
         product = work / 'product'
         product.mkdir()
-        manifest = product / 'input.json'
-        if args.published or args.definition_sha:
-            manifest.write_text(json.dumps(definition, sort_keys=True))
-        else:
-            manifest.write_bytes(args.manifest.read_bytes())
-            if digest(manifest) != args.sha256:
-                raise ValueError('input manifest changed')
-        initial_pin = digest(manifest)
-        if args.raw:
-            analyzed = work / 'analyzed'
-            extra = ['--events-per-tune', args.events_per_tune] if args.events_per_tune else []
-            stage('intake', '--raw', source, '--manifest', manifest, '--manifest-sha',
-                  initial_pin, '--output', analyzed, '--activity-eta='+windows.activity_label, *extra)
-            source, manifest = analyzed, analyzed / 'manifest.json'
-            shutil.copyfile(manifest,product/'analyzed.json')
-            print('Analyzed bytes', sum(p.stat().st_size for p in source.iterdir()), flush=True)
-        info = read(manifest, digest(manifest))
+        info, input_pin, analyzed_pin = scan(args, windows, source, definition, work, product)
         tunes, size = info['tunes'], info['expected_events_per_tune']
-        if tunes != definition['tunes'] or (args.events_per_tune and args.events_per_tune != size):
-            raise ValueError('intake returned a different sample')
-        counts = work / 'counts.tsv'
-        sidecar = work / 'projections.tsv'
-        stage('balance-scan', source, counts, '--manifest', manifest, '--manifest-sha',
-              digest(manifest), *windows.cli(), *([] if args.balance_only else ['--projections', sidecar]))
-        count_pin = digest(counts)
-        if not args.balance_only:
-            stage('projections', '--input', sidecar, '--sha256', digest(sidecar),
-                  '--output', product / 'projections.json',
-                  *(['--fixed-nch', *args.fixed_nch] if args.fixed_nch else []))
-            projections = json.loads((product/'projections.json').read_bytes())
-            if selection(projections) != windows:
-                raise ValueError('scanner projection windows differ from request')
-            if args.reference:
-                from .projection_compare import export
-                export(projections, args.reference, product / 'projection-comparisons.csv')
-        for profile in args.profiles:
-            parent = product / f'balance-{profile}.json'
-            with counts.open(encoding='utf8',newline='') as stream:
-                balance = analyse(stream, tunes, size, profile, args.fixed_nch)
-            if profile == args.profiles[0]:
-                for name, sample in balance['tunes'].items():
-                    if len(set(sample['block_events'])) != 1:
-                        print(f'Warning: {name} has unequal blocks. Jackknife errors are withheld.',
-                              file=sys.stderr)
-            balance['counts_sha256'] = count_pin
-            with parent.open('x') as stream:
-                json.dump(balance, stream, separators=(',', ':'), allow_nan=False)
-            if (balance['acceptance'] != windows.profile(profile).name()
-                    or balance['activity'] != windows.field):
-                raise ValueError('scanner balance windows differ from request')
-            if not args.balance_only:
-                cross_check(json.loads(parent.read_bytes()), projections)
-            del balance
-            stage('compare', '--balance', parent, '--sha256', digest(parent),
-                  '--output', parent.with_suffix('.csv'),
-                  *(['--reference='+args.reference] if args.reference else []))
-        record = dict(schema=SCHEMA, software=provenance(), input_sha256=initial_pin, analyzed_sha256=digest(manifest),
-                      counts_sha256=count_pin, tunes=tunes, events_per_tune=size,
-                      selection=windows.metadata(), reference=args.reference, profiles=args.profiles, fixed_nch=args.fixed_nch,
-                      block_rule=info.get('block_rule', 'fixed'),
-                      projection_counts_sha256=None if args.balance_only else digest(sidecar),
-                      events_requested=args.events_per_tune, published=args.published,
-                      input_kind='raw' if args.raw else 'analyzed',
-                      files=inventory(product))
+        count_pin, projection_pin = reduce_counts(args, windows, work, product, tunes, size)
+        record = dict(
+            schema=SCHEMA, software=provenance(), files=inventory(product),
+            input_sha256=input_pin, analyzed_sha256=analyzed_pin,
+            counts_sha256=count_pin, projection_counts_sha256=projection_pin,
+            tunes=tunes, events_per_tune=size, reference=args.reference,
+            selection=windows.metadata(), profiles=args.profiles, fixed_nch=args.fixed_nch,
+            block_rule=info.get('block_rule', 'fixed'), events_requested=args.events_per_tune,
+            published=args.published, input_kind='raw' if args.raw else 'analyzed')
         target = product / 'manifest.json'
         target.write_text(json.dumps(record, indent=2, sort_keys=True))
         pin = digest(target)
@@ -266,7 +312,7 @@ def run(args):
         product.rename(dest)
         print('Verified study manifest SHA256', pin, flush=True)
     if args.figures is not None:
-        save_plots(dest, record, pin, args.figures, pages=args.pages, all_pages=True)
+        render_study(dest, record, pin, args.figures, pages=args.page, all_pages=True, legacy=True)
 
 
 def main(argv=None):
@@ -291,8 +337,7 @@ def main(argv=None):
     run_cmd.add_argument('--fixed-nch', type=int, nargs=10, metavar='N')
     run_cmd.add_argument('--output', type=Path, required=True)
     run_cmd.add_argument('--figures', type=Path, help='render all or selected pages to a separate new directory or .pdf after verification')
-    run_cmd.add_argument('--page', dest='pages', metavar='STEM', action='append',
-                         help='exact figure stem, repeatable with --figures')
+    page_option(run_cmd)
     figures = sub.add_parser('verify-figures', help='verify a paired figure directory and its receipt')
     figures.add_argument('directory', type=Path)
     figures.add_argument('--sha256', required=True, help='trusted figures/manifest.json SHA-256')
@@ -309,9 +354,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == 'run':
-            if args.pages is not None and args.figures is None:
+            if args.page is not None and args.figures is None:
                 raise ValueError('--page needs --figures')
-            if args.pages and len(args.pages) != len(set(args.pages)):
+            if args.page and len(args.page) != len(set(args.page)):
                 raise ValueError('duplicate page')
             run(args)
         elif args.command == 'verify-figures':
@@ -329,7 +374,9 @@ def main(argv=None):
             elif args.command == 'inspect':
                 print(json.dumps(record, indent=2))
             elif args.command == 'plot':
-                plot(args, record)
+                if args.all_pages and (args.list or args.output.suffix.lower() != '.pdf'):
+                    raise ValueError('--all-pages applies to a single PDF')
+                study_views(args, args.directory, record, legacy=True)
             else:
                 print('Verified study', args.sha256)
     except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as e:
@@ -343,36 +390,6 @@ def plot_options(cmd):
     action.add_argument('--list', action='store_true', help='list exact page stems and panel contents')
     action.add_argument('--output', type=Path, help='new figure directory or legacy .pdf summary unless --page or --all-pages is set')
     page = cmd.add_mutually_exclusive_group()
-    page.add_argument('--page', dest='pages', action='append', metavar='STEM',
-                      help='exact page stem from --list, repeatable for either output format')
+    page_option(page)
     page.add_argument('--all-pages', action='store_true', help='include the full catalogue in a single PDF')
-    cmd.add_argument('--tune', dest='tunes', action='append', metavar='NAME',
-                     help='select a manifest tune, repeat to compare')
-    cmd.add_argument('--profile', dest='profiles', type=int, choices=PROFILES, action='append',
-                     help='restrict to a balance profile, repeatable. Omits profile-independent projections')
-    cmd.add_argument('--reference', help='selected tune to subtract on overlays. Defaults to the study reference')
-
-
-def plot(args, record):
-    from .study_plot import catalogue
-    selectors = dict(pages=args.pages, tunes=args.tunes, profiles=args.profiles, reference=args.reference)
-    if args.all_pages and (args.list or args.output.suffix.lower() != '.pdf'):
-        raise ValueError('--all-pages applies to a single PDF')
-    if args.list:
-        rows = [page.metadata() for page in catalogue(args.directory, record, **selectors)]
-        for row in rows:
-            print(row['stem'], json.dumps(row, ensure_ascii=False), sep='\t')
-        return
-    save_plots(args.directory, record, args.sha256, args.output, all_pages=args.all_pages, **selectors)
-
-
-def save_plots(directory, record, study_sha256, output, **selectors):
-    from .study_plot import render
-    try:
-        pin = render(directory, record, output, study_sha256=study_sha256, **selectors)
-    except ModuleNotFoundError as exc:
-        if exc.name != 'matplotlib':
-            raise
-        raise ValueError('study plot requires Matplotlib. Use the verified directory on a plotting host.') from exc
-    if pin:
-        print('Verified figure manifest SHA256', pin)
+    study_filters(cmd)

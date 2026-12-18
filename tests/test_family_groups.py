@@ -108,12 +108,10 @@ class FamilyMapTests(unittest.TestCase):
             self.assertEqual(grouped[field], historical[field])
         self.assertEqual(grouped["pair_query_registry"]["trigger_pdgs"],
                          historical["pair_query_registry"]["trigger_pdgs"])
-        plot_source = (ROOT / "pipeline/plot/run.py").read_text()
         renderer = (ROOT / "pipeline/plot/render.cpp").read_text()
         docs = (ROOT / "docs/science.md").read_text()
-        for text in (plot_source, renderer, docs):
+        for text in (renderer, docs):
             self.assertIn("Charged primaries", text)
-        self.assertNotIn("(study definition)", plot_source)
         self.assertNotIn("(study definition)", renderer)
         self.assertIn("not a claim of equivalence", docs)
         self.assertIn("ParticleDecays:tau0Max = 0.01 mm", docs)

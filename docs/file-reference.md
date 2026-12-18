@@ -60,6 +60,7 @@ Paths below are relative to [pipeline/epjc/](../pipeline/epjc). See [trace a run
 | [study.py](../pipeline/epjc/study.py), `selection.py` | Verify inputs, resolve windows, run the stages, compare overlapping results and publish the study manifest. |
 | `scan.py`, `acceptance.cpp` | Compile and run the event scan for signed block counts and optional projection cells. |
 | `sample.py`, [analysis.py](../pipeline/epjc/analysis.py), `estimator.py` | Assign activity classes and reduce trigger and partner counts to correlated estimates with support and uncertainty statuses. |
+| [observables.py](../pipeline/epjc/observables.py) | Share signed partner identities, support domains, field names and integer activity bounds between exports and figures. |
 | `compare.py`, `projections.py`, `projection_compare.py` | Export balance estimates and independent tune differences, reduce projection cells and compare projection estimates. |
 | `study_figures.py`, `study_plot.py` | Map saved estimates to panels, select pages and tune groups, draw them and verify paired exports. |
 | `cli.py`, `published.py`, `extract_mixed.py`, `supplement.py` | Authenticate the paper's signed fine-yield parents and recover the additional mixed charm–beauty channels. |

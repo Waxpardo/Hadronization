@@ -907,18 +907,20 @@ def run_reduce(directory, definition, revision):
     return run_independent(directory, definition, revision)
 
 
+def _plot_git(*args):
+    """Read only local, unreplaced objects from the authorized plot revision."""
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(ROOT), *args],
+                          capture_output=True, env=dict(os.environ, GIT_NO_LAZY_FETCH="1"))
+
+
 def plot_revision_blobs(commit, names):
-    """Read the plot revision from local immutable objects, including on recovery."""
     check_digest(commit, "plot revision source commit", 40)
-    environment = dict(os.environ, GIT_NO_LAZY_FETCH="1")
-    git = ["git", "--no-replace-objects", "-C", str(ROOT), "cat-file"]
-    kind = subprocess.run([*git, "-t", commit], capture_output=True, env=environment)
+    kind = _plot_git("cat-file", "-t", commit)
     if kind.returncode or kind.stdout != b"commit\n":
         raise ValueError(f"plot revision source commit is unavailable locally: {commit}")
     blobs = {}
     for name in names:
-        result = subprocess.run([*git, "blob", f"{commit}:{name}"],
-                                capture_output=True, env=environment)
+        result = _plot_git("cat-file", "blob", f"{commit}:{name}")
         if result.returncode:
             raise ValueError(f"plot revision source blob is unavailable locally: {commit}:{name}")
         blobs[name] = result.stdout
@@ -928,19 +930,24 @@ def plot_revision_blobs(commit, names):
 def verify_figure_sources(manifest, payload_schema, roles, revision):
     from pipeline.plot import run
 
+    commit = revision["source_commit"]
+    check_digest(commit, "plot revision source commit", 40)
+    tree = _plot_git("ls-tree", "-z", "--name-only", commit, "pipeline/plot/")
+    if tree.returncode:
+        raise ValueError(f"plot revision source tree is unavailable locally: {commit}")
     companions = {run.COMPANION_ROLES[role] for role in roles if role in run.COMPANION_ROLES}
-    names = run.drawing_source_files(payload_schema, companions)
+    names = run.drawing_source_files(payload_schema, companions, plot_tree=os.fsdecode(tree.stdout).split("\0"))
     pins = manifest.get("source_sha256")
     if not isinstance(pins, dict) or set(pins) != set(names):
         raise ValueError("figure drawing source inventory differs from the accepted scope")
     recipes = {f"config/{field.replace('_', '-')}.json" for field in companions}
-    blobs = plot_revision_blobs(revision["source_commit"], [*names, *sorted(recipes)])
+    blobs = plot_revision_blobs(commit, [*names, *sorted(recipes)])
     for name in names:
         if hashlib.sha256(blobs[name]).hexdigest() != pins[name]:
             raise ValueError(f"figure drawing source SHA-256 differs from the authorized plot revision: {name}")
     run.verify_renderer_build(manifest.get("renderer_build"), pins[run.RENDERER_SOURCE])
     for name in sorted(recipes):
-        if hashlib.sha256(blobs[name]).hexdigest() != revision["config_sha256"][name]:
+        if hashlib.sha256(blobs[name]).hexdigest() != revision["config_sha256"].get(name):
             raise ValueError(f"figure companion recipe differs from the authorized plot revision: {name}")
     return {name: json.loads(blobs[name], object_pairs_hook=unique_mapping) for name in recipes}
 

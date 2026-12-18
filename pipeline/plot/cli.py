@@ -8,7 +8,50 @@ from tempfile import TemporaryDirectory
 
 from pipeline.dataset import ROOT, sha
 from pipeline.results import open_results
-from pipeline.epjc import study
+from pipeline.epjc.controls import PROFILES
+from .files import page_stem
+
+
+def page_option(cmd):
+    cmd.add_argument('--page', action='append', type=page_stem, metavar='STEM',
+                     help='exact stem or filename, repeatable')
+
+
+def study_filters(cmd):
+    cmd.add_argument('--tune', action='append', metavar='NAME', help='select a study tune, repeatable')
+    cmd.add_argument('--profile', type=int, choices=PROFILES, action='append',
+                     help='restrict to a balance profile, repeatable. Omits independent projections')
+    cmd.add_argument('--reference', help='selected tune to subtract on overlays')
+
+
+def render_study(directory, record, pin, output, *, legacy=False, **selectors):
+    from pipeline.epjc.study_plot import render
+    try:
+        result = render(directory, record, output, study_sha256=pin, **selectors)
+    except ModuleNotFoundError as exc:
+        if exc.name != 'matplotlib':
+            raise
+        raise ValueError('study plot requires Matplotlib. Use the verified directory on a plotting host.') from exc
+    if result:
+        print('Verified figure manifest SHA256' if legacy else 'Figure manifest SHA256', result)
+
+
+def study_views(args, directory, record, *, legacy=False):
+    """Use one selection for both public commands and the legacy summary."""
+    from pipeline.epjc.study_plot import catalogue
+    filters = dict(tunes=args.tune, profiles=args.profile, reference=args.reference,
+                   pages=getattr(args, 'page', None))
+    if args.list:
+        rows = [page.metadata() for page in catalogue(directory, record, **filters)]
+        if legacy:
+            for row in rows:
+                print(row['stem'], json.dumps(row, ensure_ascii=False), sep='\t')
+        else:
+            print(json.dumps(rows, indent=2))
+    else:
+        render_study(directory, record, args.sha256, args.output, legacy=legacy,
+                     all_pages=args.all_pages, **filters)
+
 
 
 def parser():
@@ -25,12 +68,13 @@ def parser():
             cmd.add_argument('directory', type=Path, help='directory emitted by plot render')
             cmd.add_argument('--figure-sha', required=True, help='rendered manifest SHA-256')
         else:
-            cmd.add_argument('--tune', action='append', help='select a study tune, repeatable')
-            cmd.add_argument('--profile', action='append', type=int, choices=(0, 1, 2))
-            cmd.add_argument('--reference', help='study reference tune')
+            study_filters(cmd)
+            cmd.set_defaults(list=action == 'list', all_pages=True)
+        if action == 'list':
+            cmd.add_argument('--legacy-roles', action='store_true', help='group the signed paper pages together')
         if action == 'render':
             cmd.add_argument('--output', required=True, type=Path)
-            cmd.add_argument('--page', action='append', help='exact stem or filename, repeatable')
+            page_option(cmd)
             cmd.add_argument('--role', action='append', help='ROOT role including all of its pages')
         if action != 'list':
             cmd.add_argument('--work-dir', type=Path, help='optional reusable ROOT build directory')
@@ -38,23 +82,16 @@ def parser():
 
 
 def study_plot(args, record):
-    from pipeline.epjc.study_plot import catalogue, render, verify_figures
     if args.plot_config or getattr(args, 'role', None) or getattr(args, 'work_dir', None):
         raise ValueError('study figures use --page with the paper theme, without ROOT role or build options')
+    if getattr(args, 'legacy_roles', False):
+        raise ValueError('--legacy-roles applies to saved paper figures only')
     if args.action == 'verify':
+        from pipeline.epjc.study_plot import verify_figures
         receipt = verify_figures(args.directory, args.figure_sha, args.sha256)
         print('Verified figure pairs', len(receipt['image_pairs']))
-        return
-    directory = Path(args.results)
-    selection = dict(tunes=args.tune, profiles=args.profile, reference=args.reference)
-    if args.action == 'list':
-        pages = catalogue(directory, record, **selection)
-        print(json.dumps([page.metadata() for page in pages], indent=2))
     else:
-        pages = [p.removesuffix('.pdf').removesuffix('.png') for p in args.page] if args.page else None
-        pin = render(directory, record, args.output, study_sha256=args.sha256, pages=pages, all_pages=True, **selection)
-        if pin:
-            print('Figure manifest SHA256', pin)
+        study_views(args, Path(args.results), record)
 
 
 def saved_plot(args, saved):
@@ -65,7 +102,7 @@ def saved_plot(args, saved):
         if hasattr(saved, 'role_listing'):
             roles = saved.role_listing(style=args.plot_config)
         else:
-            roles = saved.figure_roles()
+            roles = saved.figure_roles(legacy=args.legacy_roles)
         print(json.dumps(roles, indent=2, sort_keys=True))
         return
     verifying = args.action == 'verify'
@@ -104,6 +141,7 @@ def saved_plot(args, saved):
 
 
 def main(argv):
+    from pipeline.epjc import study
     top = parser()
     args = top.parse_args(argv)
     try:

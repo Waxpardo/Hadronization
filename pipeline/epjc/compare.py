@@ -5,25 +5,31 @@ import hashlib
 from itertools import product
 import json
 import math
+import os
 from pathlib import Path
-
+import tempfile
+from typing import NamedTuple, Optional
 
 from .controls import PROFILES, _catalog
 from .estimator import K, corrected_precision, pair_support, ratio_support, with_support
+from .observables import GROUPS, PARTNERS, TRIGGER_METRICS, class_bounds, displayed_channels
 from .sample import fixed_edges
 from .selection import CLASSES, selection
 from pipeline.dataset import ROOT, sha as digest, unique_mapping
 
 
-GROUP_ESTIMATES = {
-    'A': ('total', 'epsilon'),
-    'B': ('displayed_sum', 'displayed_fraction'),
-    'C': ('baryon_fraction', 'meson_fraction'),
-}
-RATIO_ESTIMATES = ('K_raw', 'K_corrected', 'K_raw_over_C')
-IDENTITY = ('table', 'observable', 'class_id', 'sector', 'trigger_pdg',
-            'associate_pdg', 'meson_trigger_pdg', 'meson_associate_pdg')
-FIELDS = ('kind', 'tune', 'reference', *IDENTITY, 'percentile', 'nch_min', 'nch_max', 'activity', 'acceptance',
+class Identity(NamedTuple):
+    table: str
+    observable: str
+    class_id: int
+    sector: str
+    trigger_pdg: int
+    associate_pdg: Optional[int] = None
+    meson_trigger_pdg: Optional[int] = None
+    meson_associate_pdg: Optional[int] = None
+
+
+FIELDS = ('kind', 'tune', 'reference', *Identity._fields, 'percentile', 'nch_min', 'nch_max', 'activity', 'acceptance',
           'events_per_tune', 'class_events', 'reference_class_events', 'reference_nch_min', 'reference_nch_max', 'center', 'standard_error',
           'center_status', 'uncertainty_status', 'reasons', 'support_status', 'jackknife_standard_error',
           'test_positive_t9_alpha_0_05', 'reference_center_status', 'reference_uncertainty_status', 'reference_reasons',
@@ -110,9 +116,7 @@ def _estimates(tune, data, partners, recipe):
     sectors = {row['id']: row for row in recipe['sectors']}
     triggers = {trigger: name for name, row in sectors.items()
                 for trigger in (row['numerator_trigger'], row['denominator_trigger'])}
-    displayed = {row[role]: {pair[i] for pair in row['associate_pairs']}
-                 for row in sectors.values()
-                 for i, role in enumerate(('numerator_trigger', 'denominator_trigger'))}
+    displayed = {t: set(ids) for t, ids in displayed_channels(recipe).items()}
     observables = _index(data['observables'], tune, ('class_id', 'trigger_pdg'),
                          set(product(classes, triggers)))
     weighted = _index(data['charge_weighted_sum'], tune, ('class_id', 'trigger_pdg'),
@@ -141,31 +145,32 @@ def _estimates(tune, data, partners, recipe):
         if (row['sector'] != sector or row['state_count'] != len(partners[trigger])
                 or len(ids) != len(displayed[trigger]) or set(ids) != displayed[trigger]):
             raise ValueError(f'invalid group metadata for {tune}, class {cls}, trigger {trigger}')
-        populated = {a for a in partners[trigger]
+        # Pair presence, including OS−SS cancellations, determines support.
+        populated = {a: species[cls, trigger, a]['kind'] for a in partners[trigger]
                      if species[cls, trigger, a]['support_status'] == 'POPULATED'}
-        total_support[cls, trigger] = 'POPULATED' if populated else 'ZERO_SUPPORT'
-        for table, names in GROUP_ESTIMATES.items():
-            for name in names:
-                subset = populated
-                if name.startswith('displayed_'):
-                    subset = populated.intersection(ids)
-                elif name in ('baryon_fraction', 'meson_fraction'):
-                    subset = {a for a in populated
-                              if species[cls, trigger, a]['kind'] == name.split('_')[0]}
-                support = 'POPULATED' if subset else 'ZERO_SUPPORT'
-                yield (table, name, cls, sector, trigger, None, None, None), _estimate(row[name], support)
-        yield ('A', 'charge_weighted_sum', cls, sector, trigger, None, None, None), _estimate(
-            weighted[cls, trigger]['total'], total_support[cls, trigger])
+        domains = {
+            'all': bool(populated),
+            'displayed': not displayed[trigger].isdisjoint(populated),
+            'baryon': 'baryon' in populated.values(),
+            'meson': 'meson' in populated.values(),
+        }
+        support = {k: 'POPULATED' if present else 'ZERO_SUPPORT' for k, present in domains.items()}
+        total_support[cls, trigger] = support['all']
+        for name, metric in GROUPS.items():
+            key = Identity(metric.table, name, cls, sector, trigger)
+            yield key, _estimate(row[name], support[metric.domain])
+        yield Identity('A', 'charge_weighted_sum', cls, sector, trigger), _estimate(
+            weighted[cls, trigger]['total'], support['all'])
     for (cls, trigger, pdg), row in species.items():
         support = row['support_status']
-        for table, name in (('common', 'yield'), ('C', 'fraction')):
-            yield (table, name, cls, triggers[trigger], trigger, pdg, None, None), _estimate(row[name], support)
+        for name, (table, _) in PARTNERS.items():
+            yield Identity(table, name, cls, triggers[trigger], trigger, pdg), _estimate(row[name], support)
     for (cls, sector), row in corrections.items():
         bt, mt = sectors[sector]['numerator_trigger'], sectors[sector]['denominator_trigger']
         support = ratio_support(total_support[cls, bt], total_support[cls, mt])
         if any(row.get(key, status) != status for key, status in support.items()):
             raise ValueError(f'inconsistent correction support for {tune}, class {cls}, sector {sector}')
-        yield ('D', 'C', cls, sector, bt, None, mt, None), _estimate(row['C'], **support)
+        yield Identity('D', 'C', cls, sector, bt, None, mt), _estimate(row['C'], **support)
     for (cls, sector, baryon, meson), row in comparisons.items():
         if row['C'] != corrections[cls, sector]['C']:
             raise ValueError(f'inconsistent correction for {tune}, class {cls}, sector {sector}')
@@ -176,11 +181,12 @@ def _estimates(tune, data, partners, recipe):
             raise ValueError(f'inconsistent ratio support for {tune}, class {cls}, sector {sector}')
         # Older records lack the channel labels and may screen the two forms differently.
         corrected = corrected_precision(row['K_corrected'], row['K_raw_over_C'])
-        for name, estimate in zip(RATIO_ESTIMATES, (row['K_raw'], *corrected)):
-            yield ('D', name, cls, sector, bt, baryon, mt, meson), _estimate(estimate, **support)
+        for name, estimate in zip(TRIGGER_METRICS, (row['K_raw'], *corrected)):
+            yield Identity('D', name, cls, sector, bt, baryon, mt, meson), _estimate(estimate, **support)
 
 
-def comparison_rows(balance, reference=None):
+def validated_estimates(balance, reference=None):
+    """Iterate checked, support-aware absolute estimates before CSV formatting."""
     if (not isinstance(balance, dict) or balance['schema'] != 'hadronization_sample_balance_v1'
             or balance['activity'] != selection(balance).field
             or ('selection' in balance and balance['acceptance'] != selection(balance).name())
@@ -196,7 +202,6 @@ def comparison_rows(balance, reference=None):
     recipe = json.loads((ROOT / 'config/trigger-comparison.json').read_text(encoding='utf-8'))
     cuts = balance.get('fixed_nch')
     edges = fixed_edges(cuts) if cuts is not None else None
-    estimates = {}
     for tune, data in sorted(tunes.items()):
         blocks, classes = data['block_events'], data['class_events']
         if edges and list(map(tuple, data['thresholds'])) != [edges] * (K + 1):
@@ -205,30 +210,52 @@ def comparison_rows(balance, reference=None):
                 or not classes or type(classes[0]) is not int or classes[0] != size
                 or not _counts(classes[1:], len(CLASSES) - 1, size)):
             raise ValueError(f'event exposure differs for {tune}')
-        estimates[tune] = dict(_estimates(tune, data, partners, recipe))
-        if len(set(blocks)) != 1 and any(row['standard_error'] is not None
-                                        for row in estimates[tune].values()):
-            raise ValueError(f'estimated errors require equal nonempty deletion groups for {tune}')
+        unequal = len(set(blocks)) != 1
+        for key, estimate in _estimates(tune, data, partners, recipe):
+            if unequal and estimate['standard_error'] is not None:
+                raise ValueError(f'estimated errors require equal nonempty deletion groups for {tune}')
+            yield tune, key, estimate
 
+
+def comparison_rows(balance, reference=None):
+    estimates = {}
+    for tune, key, estimate in validated_estimates(balance, reference):
+        estimates.setdefault(tune, {})[key] = estimate
+    tunes = balance['tunes']
+    activity = selection(balance).estimator
+    fixed = balance.get('fixed_nch') is not None
     for tune, rows in estimates.items():
         for key, estimate in sorted(rows.items()):
-            row = dict(zip(IDENTITY, key))
-            cls = row['class_id']
-            limits = tunes[tune]['thresholds'][0]
-            row.update(tune=tune, percentile=CLASSES[cls] if not edges else '',
-                       nch_min=limits[cls-1]+1 if 1 <= cls <= len(limits) else 0,
-                       nch_max=limits[cls-2] if cls >= 2 else None,
-                       activity=selection(balance).estimator,
-                       acceptance=balance['acceptance'], events_per_tune=size,
+            cls = key.class_id
+            lo, hi = class_bounds(tunes[tune]['thresholds'][0], cls)
+            row = key._asdict()
+            row.update(tune=tune, percentile='' if fixed else CLASSES[cls],
+                       nch_min=lo, nch_max=hi, activity=activity,
+                       acceptance=balance['acceptance'], events_per_tune=balance['events_per_tune'],
                        class_events=tunes[tune]['class_events'][cls])
             yield dict(row, kind='absolute', **estimate)
             if reference is not None and tune != reference:
                 contrast = _difference(estimate, estimates[reference][key])
-                limits = tunes[reference]['thresholds'][0]
+                lo, hi = class_bounds(tunes[reference]['thresholds'][0], cls)
                 yield dict(row, kind='difference', reference=reference,
-                           reference_nch_min=limits[cls-1]+1 if 1 <= cls <= len(limits) else 0,
-                           reference_nch_max=limits[cls-2] if cls >= 2 else None,
+                           reference_nch_min=lo, reference_nch_max=hi,
                            reference_class_events=tunes[reference]['class_events'][cls], **contrast)
+
+
+def write_csv(balance, balance_sha256, path, reference=None):
+    """Publish a complete comparison of an already authenticated or just-written balance."""
+    path = Path(path)
+    if path.exists() or path.is_symlink() or ROOT in path.resolve().parents:
+        raise ValueError('choose a new output outside the checkout')
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / 'comparison.csv'
+        with staged.open('x', encoding='utf-8', newline='') as stream:
+            writer = csv.DictWriter(stream, fieldnames=FIELDS)
+            writer.writeheader()
+            for row in comparison_rows(balance, reference):
+                writer.writerow(dict(row, balance_sha256=balance_sha256))
+        os.link(staged, path)
+    return path
 
 
 def main(argv=None):
@@ -239,17 +266,11 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        if args.output.is_symlink() or ROOT in args.output.resolve().parents:
-            raise ValueError('choose an output outside the checkout')
         raw = args.balance.read_bytes()
         if hashlib.sha256(raw).hexdigest() != args.sha256:
             raise ValueError('balance digest mismatch')
         balance = json.loads(raw, object_pairs_hook=unique_mapping)
-        rows = [dict(row, balance_sha256=args.sha256) for row in comparison_rows(balance, args.reference)]
-        with args.output.open('x', encoding='utf-8', newline='') as stream:
-            writer = csv.DictWriter(stream, fieldnames=FIELDS)
-            writer.writeheader()
-            writer.writerows(rows)
+        write_csv(balance, args.sha256, args.output, args.reference)
         print(digest(args.output), args.output)
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
         parser.error(str(exc))

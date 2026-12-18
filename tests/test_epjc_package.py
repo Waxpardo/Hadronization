@@ -30,6 +30,9 @@ class BalanceFigures(unittest.TestCase):
             with patch.object(workflow, 'table_rows', return_value=tables), \
                     patch.object(workflow, 'standardized', return_value=tables['standardized']):
                 workflow.verify_members(root, record, 'physical', 'numerical')
+                with patch.object(workflow, 'source_pins', return_value={'presentation': 'changed'}):
+                    with self.assertRaisesRegex(ValueError, 'binding differs'):
+                        workflow.verify_members(root, record, 'physical', 'numerical')
                 for parent, pin in [('other', 'numerical'), ('physical', 'other')]:
                     with self.assertRaises(ValueError):
                         workflow.verify_members(root, record, parent, pin)
@@ -50,7 +53,8 @@ class BalanceFigures(unittest.TestCase):
         self.assertNotIn('balance', saved.plot_inputs(['multiplicity.composite']))
         self.assertEqual(digest(saved.plot_inputs([ROLE])['balance']), info['balance']['sha256'])
         workflow.verify_members(saved.directory/'figures', info['balance'],
-                                info['numerics_root']['sha256'], saved.manifest['numerical_manifest_sha256'])
+                                info['numerics_root']['sha256'], saved.manifest['numerical_manifest_sha256'],
+                                archived=True)
         self.assertEqual({p.relative_to(saved.directory/'figures').as_posix()
                           for p in plot.render_artifacts(saved.directory/'figures')},
                          set(info['filesystem_set']) - {'manifest.json'})

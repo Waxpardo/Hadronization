@@ -274,6 +274,19 @@ test -z "${HADRONIZATION_DATASET+x}"
                              shlex.split(valid_cxxflags))
             self.assertEqual(resolved["pythia_libs"], shlex.split(valid_libs))
 
+            # The site uses a newer CXX than the compiler that built ROOT.
+            older = base / "root-gcc"
+            (older / "bin").mkdir(parents=True)
+            (older / "lib64").mkdir()
+            library = gcc / "lib64/libstdc++.so.6"
+            library.touch()
+            compiler.write_text(f"#!/bin/sh\necho '{library}'\n", encoding="utf-8")
+            plot = runtime.resolve(dict(values, ROOT_GCC_PREFIX=str(older)),
+                                   require_root=True, root_only=True)
+            self.assertEqual(plot["environment"]["LD_LIBRARY_PATH"].split(os.pathsep)[0],
+                             str(library.parent.resolve()))
+            self.assertNotIn("PYTHIA8", plot["environment"])
+
             portable_values = dict(values)
             portable_values.pop("PYTHIA8_PREFIX")
             portable_values["PYTHIA8_CONFIG"] = str(pythia_config)

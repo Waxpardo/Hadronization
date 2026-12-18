@@ -8,8 +8,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pipeline.epjc.compare import comparison_rows, main
-from pipeline.epjc.sample import analyse
+from pipeline.epjc.compare import comparison_rows, main, write_csv
+from pipeline.epjc.observables import class_bounds
+from pipeline.epjc.sample import HEADER, analyse
 from test_epjc_sample import sample
 
 
@@ -62,6 +63,44 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(conjugate['meson_associate_pdg'], -511)
         reordered = dict(self.balance, tunes=dict(reversed(list(self.balance['tunes'].items()))))
         self.assertEqual(rows, list(comparison_rows(reordered, reference='new-default')))
+
+    def test_empty_subsets_and_cancelling_pairs(self):
+        # Only non-displayed mesons occur. The -415 channel has OS == SS.
+        counts = ['\t'.join(HEADER)]
+        for block in range(1, 11):
+            for t, p, n in ((0, 0, 10), (421, 0, 10), (421, -413, 10),
+                            (421, -415, 3), (421, 415, 3)):
+                counts.append(f'only\t{block}\t0\t1\t{t}\t{p}\t{n}')
+        data = analyse(io.StringIO('\n'.join(counts)), ['only'], 100)
+        rows = {(r['observable'], r['associate_pdg']): r for r in comparison_rows(data)
+                if r['class_id'] == 0 and r['trigger_pdg'] == 421}
+        for field in ('total', 'epsilon', 'meson_fraction', 'charge_weighted_sum'):
+            self.assertEqual(rows[field, None]['support_status'], 'POPULATED')
+        for field in ('baryon_fraction', 'displayed_sum', 'displayed_fraction'):
+            point = rows[field, None]
+            self.assertEqual(point['support_status'], 'ZERO_SUPPORT')
+            self.assertEqual(point['uncertainty_status'], 'WITHHELD_ZERO_SUPPORT')
+            self.assertIsNone(point['standard_error'])
+        for field in ('yield', 'fraction'):
+            point = rows[field, -415]
+            self.assertEqual(point['support_status'], 'POPULATED')
+            self.assertEqual((point['center'], point['standard_error']), (0, 0))
+
+    def test_pooled_tied_and_tune_local_class_bounds(self):
+        edges = (15, 12, 12, 11, 8, 7, 5, 4, 3, 1)
+        self.assertEqual(class_bounds(edges, 0), (0, None))
+        self.assertEqual(class_bounds(edges, 1), (16, None))
+        self.assertEqual(class_bounds(edges, 3), (13, 12))  # empty
+        self.assertEqual(class_bounds(edges, 4), (12, 12))
+        self.assertEqual(class_bounds(edges, 11), (0, 1))
+        tunes = dict(self.balance['tunes'])
+        left, ref = NAMES
+        shifted = [tuple(n + 5 for n in cuts) for cuts in tunes[left]['thresholds']]
+        tunes[left] = dict(tunes[left], thresholds=shifted)
+        rows = comparison_rows(dict(self.balance, tunes=tunes), reference=ref)
+        delta = total(rows, left, 'difference', cls=2)
+        self.assertEqual(delta['nch_min'], delta['reference_nch_min'] + 5)
+        self.assertEqual(delta['nch_max'], delta['reference_nch_max'] + 5)
 
     def test_unavailable_and_withheld_estimates_are_retained(self):
         uneven = balance((11,) + (10,) * 9)
@@ -155,6 +194,16 @@ class CompareTests(unittest.TestCase):
             self.assertFalse(dest.exists())
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(main([*args, '--sha256', pin]), 0)
+            direct = Path(temp) / 'direct.csv'
+            write_csv(self.balance, pin, direct, 'variant-42')
+            self.assertEqual(dest.read_bytes(), direct.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'new output'):
+                write_csv(self.balance, pin, direct)
+            self.assertEqual(dest.read_bytes(), direct.read_bytes())
+            failed = Path(temp) / 'failed.csv'
+            with self.assertRaisesRegex(ValueError, 'reference tune'):
+                write_csv(self.balance, pin, failed, 'missing')
+            self.assertFalse(failed.exists())
             with dest.open(newline='', encoding='utf-8') as stream:
                 rows = list(csv.DictReader(stream))
             self.assertEqual({row['balance_sha256'] for row in rows}, {pin})

@@ -105,8 +105,10 @@ class SavedResults:
             roles[bind["role"]] = list(bind["pages"])
         return roles
 
-    def figure_roles(self):
+    def figure_roles(self, *, legacy=False):
         roles = self.roles()
+        if legacy:
+            return roles
         for pdf in roles.pop("balancing.full_flavour", []):
             roles[Path(pdf).stem] = [pdf]
         return roles
@@ -531,6 +533,9 @@ def add_parser(sub):
     for name in ("list", "inspect", "verify", "export"):
         parser = commands.add_parser(name)
         add_source(parser)
+        if name == "list":
+            parser.add_argument("--legacy-roles", action="store_true",
+                                help="group the signed paper pages together")
         if name == "inspect":
             source = parser.add_mutually_exclusive_group()
             source.add_argument("--file", default=NUMERICS, help="ROOT member path within the selected package")
@@ -576,7 +581,7 @@ def command(args):
                 if points.INPUT in saved.manifest['files']:
                     for (tune, _, _), role, quantity, _, _ in points.records(saved):
                         append(dict(tune_id=tune, role_id=role, quantity=quantity))
-                roles = {"figure_roles": saved.figure_roles(),
+                roles = {"figure_roles": saved.figure_roles(legacy=args.legacy_roles),
                          "root_files": sorted(n for n in saved.manifest['files'] if n.endswith('.root'))}
             value = {"numerical_roles": {
                 key: {field: sorted(item) if isinstance(item, set) else item

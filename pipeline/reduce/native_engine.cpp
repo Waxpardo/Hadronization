@@ -141,10 +141,8 @@ Data ReadData(const std::string& path,const std::string& expectedIndex) {
   if (fields[0]!="SOURCE" || fields[1]!=expectedIndex)
     throw std::runtime_error("native authenticated index binding differs");
   data.indexSha=fields[1];data.scienceSha=fields[2];data.analysisSha=fields[3];
-  bool ended=false;
-  while (std::getline(input,line)) {
-    fields=Fields(line);
-    if (fields==std::vector<std::string>{"END"}) {ended=true;break;}
+  while (std::getline(input, line) && line != "END") {
+    fields = Fields(line);
     if (fields.empty()) throw std::runtime_error("native empty row");
     if (fields[0]=="ACTIVITY_FIELD") {
       Need(fields,2);
@@ -226,7 +224,7 @@ Data ReadData(const std::string& path,const std::string& expectedIndex) {
       data.tunes.insert(fields[1]);
     } else throw std::runtime_error("native transport record differs");
   }
-  if (!ended || input.peek()!=std::ifstream::traits_type::eof() ||
+  if (line != "END" || input.peek()!=std::ifstream::traits_type::eof() ||
       data.exposure.empty() || data.activityField.empty() ||
       data.profiles.empty() || data.triggerScope.empty() || data.pairScope.empty())
     throw std::runtime_error("native transport ending/domain differs");
@@ -307,10 +305,8 @@ Queries ReadQueries(const std::string& path,Data& data) {
   auto fields=Fields(line);Need(fields,4);
   if (fields!=std::vector<std::string>{"BIND",data.indexSha,data.scienceSha,data.analysisSha})
     throw std::runtime_error("native points/scanned source binding differs");
-  bool ended=false;
-  while (std::getline(input,line)) {
-    fields=Fields(line);
-    if (fields==std::vector<std::string>{"END"}) {ended=true;break;}
+  while (std::getline(input, line) && line != "END") {
+    fields = Fields(line);
     if (fields.empty()) throw std::runtime_error("native empty query");
     if (fields[0]=="REQUEST") {
       Need(fields,3);
@@ -486,7 +482,7 @@ Queries ReadQueries(const std::string& path,Data& data) {
       query.points.push_back(point);
     } else throw std::runtime_error("native query record differs");
   }
-  if (!ended || input.peek()!=std::ifstream::traits_type::eof() ||
+  if (line != "END" || input.peek()!=std::ifstream::traits_type::eof() ||
       query.points.empty() || query.classes.empty() || !query.dphiBins ||
       query.sourceFamilyDigests.size()!=data.tunes.size() ||
       query.requestSha.empty())

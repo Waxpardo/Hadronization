@@ -36,7 +36,7 @@ from pipeline.plot.comparisons import (
 from pipeline.plot.drawing import drawing_plan
 from pipeline.plot.files import (
     ROOT, atomic_json, canonical, deterministic_gzip, exact_keys, fsync_directory, fsync_file,
-    json_file, regular_file, reject_symlink_components, relative_artifact_name, sha_bytes,
+    json_file, page_stem, regular_file, reject_symlink_components, relative_artifact_name, sha_bytes,
     sha_file, verify_flat_fileset, verify_nested_fileset, write_payload,
 )
 from pipeline.plot.images import (
@@ -178,14 +178,18 @@ def drawing_presentation_scope(config, plan):
     }
 
 
-def drawing_source_files(payload_schema, companions):
-    """The source pins recorded by the supported cold figure manifests."""
-    # The synthetic review gate and historical replay tools do not draw pages.
+def drawing_source_files(payload_schema, companions, *, plot_tree=None):
+    """Use the current inventory for rendering, or the authorized Git layout on recovery."""
+    # V1 kept all drawing helpers in run.py. V2 requires the entire split, even
+    # when only some modules survive in the tree. Both use the same manifest schema.
+    names = {"pipeline/plot/run.py", RENDERER_SOURCE, "pipeline/reduce/archive.py",
+             "pipeline/reduce/typed_nodes.py", "pipeline/reduce/projection.py"}
     modules = ("captions", "comparisons", "drawing", "files", "images", "inputs",
-               "layout", "records", "renderer", "run", "spectra", "views")
-    names = {f"pipeline/plot/{module}.py" for module in modules}
-    names.update((RENDERER_SOURCE, "pipeline/generate/runtime.py", "pipeline/reduce/archive.py",
-                  "pipeline/reduce/typed_nodes.py", "pipeline/reduce/projection.py"))
+               "layout", "records", "renderer", "spectra", "views")
+    split = {f"pipeline/plot/{module}.py" for module in modules}
+    if plot_tree is None or not split.isdisjoint(plot_tree):
+        names.update(split)
+        names.add("pipeline/generate/runtime.py")
     if payload_schema in NATIVE_NUMERICS:
         names.add("pipeline/reduce/archive_v4.py")
     if "trigger_comparison" in companions:
@@ -319,9 +323,7 @@ def _resolve_pages(requested, catalogue):
         raise ValueError("empty or malformed page selection")
     selected = set()
     for token in requested:
-        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", token):
-            raise ValueError("use an exact page filename or stem from plot list")
-        name = (token[:-4] if token.endswith((".png", ".pdf")) else token) + ".pdf"
+        name = page_stem(token) + ".pdf"
         if name in selected:
             raise ValueError("duplicate figure page: " + name)
         selected.add(name)

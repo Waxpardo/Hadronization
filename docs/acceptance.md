@@ -121,6 +121,8 @@ to `balance`. Save `COUNTS_SHA` from the scan receipt's `sha256` and
   --reference run-a --output "$WORK/differences.csv"
 ```
 
+For labels beginning with a dash, replace `--tunes run-a run-b` with repeated options such as `--tune=-shift --tune="variant B"`. Use the same names and order as in the counts.
+
 Keep the sparse TSV intact, including the `#windows` line for nondefault
 selections. One scan supplies all three [balance profiles](studies.md#choose-windows-and-activity-classes).
 Repeat `balance` with another profile or new `--fixed-nch` cuts and a fresh

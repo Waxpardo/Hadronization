@@ -63,7 +63,8 @@ class StudyPlotTest(unittest.TestCase):
             tune_data = dict(observables=observables, partners=[partner], corrections=[correction],
                              comparisons=[comparison], thresholds=[[11, 9, 7, 7, 3, 2, 2, 0, 0, 0]])
             cuts = dict(trigger_eta='-3:-1', associate_eta='all', activity_eta='0.2:1.7')
-            balance = dict(tunes={tune: tune_data}, selection=cuts, events_per_tune=60, fixed_nch=None)
+            balance = dict(tunes={tune: tune_data}, selection=cuts, events_per_tune=60, fixed_nch=None,
+                           acceptance='trigger=-3.0:-1.0;associate=all', activity='a15_custom')
             projections = dict(multiplicity=[dict(activity='a15_custom', bin=0, **available)],
                                correlations=[], spectra=[], baryon_meson=[])
             (directory/'balance-1.json').write_text(json.dumps(balance))
@@ -174,6 +175,18 @@ class StudyPlotTest(unittest.TestCase):
 
 
 class StudyCatalogueTest(unittest.TestCase):
+    def test_duplicate_page_is_rejected_before_selection(self):
+        from unittest.mock import patch
+        from pipeline.epjc.study_plot import catalogue
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'balance-0.json').write_text('{}')
+            record = dict(tunes=['sample'], profiles=[0], files={})
+            views = [('share', 'First', []), ('share', 'Second', [])]
+            with patch('pipeline.epjc.study_plot.balance_views', return_value=views):
+                with self.assertRaisesRegex(ValueError, 'duplicate study figure'):
+                    list(catalogue(root, record))
+
     def test_support_and_arbitrary_tune_pagination(self):
         from pipeline.epjc.study_plot import point_style, _groups
         estimate = dict(center=0, standard_error=0, center_status='AVAILABLE')

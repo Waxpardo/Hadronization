@@ -36,8 +36,12 @@ the 19 additional mixed charm candidates, calculates the signed counts
 and renders the combined figure set. The exact portable package is in
 `$NEW_RUN/paper`. Its figures directory includes `balance.json.gz` and
 `tables/`. The final `replay.json` separates the original drawing-plan
-comparison, exact image matches and the number of new pairs. A missing
-receipt means the run is incomplete.
+comparison, exact image matches and the number of new pairs. A full run
+requires `balance_matches_archive` to be true. The check covers the ordered
+observables, comparisons, signed blocks, class edges, deletion estimates,
+support and precision flags, and the bytes of all six CSVs. Source identities
+are verified separately. A missing receipt means the run is incomplete.
+For `--compute-only` the field is null because the joint package check is pending.
 
 To reuse a verified reduction, pass `--numerical-dir "$N" --numerical-sha "$NSHA"`.
 For a compute host without Matplotlib use `--compute-only` to retain
@@ -79,7 +83,11 @@ equality of individual shares. Counting multiply heavy states once also
 affects ε. A geometric interpretation needs acceptance checks.
 
 Ten paired block deletions recompute the sums, shares, ratios and
-class boundaries. The deficit diagnostics use a one-sided Student
+class boundaries. After the support and denominator checks, integer
+cross-products identify constant deletion ratios for raw K, C and both
+corrected forms. If floating-point rounding hides a real spread, the
+variance is recalculated with exact fractions before conversion to a float.
+Each form retains its own numerical leaves. The deficit diagnostics use a one-sided Student
 reference and Bonferroni adjustment for 144 comparisons. Open symbols
 flag unresolved precision. A channel with no OS or SS entries can have a zero estimate. It has no reportable error from those deletions. Check `no_pairs`, `unstable` and `undefined` separately. A populated channel can also have zero dispersion. No t test is reported for zero spread. In activity_ratios.csv, independent tunes
 vary separately and the variances add. The standardized.csv comparison

@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import re
+from .observables import GROUPS, PARTNERS, SECTORS, TRIGGER_METRICS
 from .selection import CLASSES
 from .published import SCIENTIFIC_REQUEST, PUBLISHED_MERGE
 from pathlib import Path
@@ -100,10 +101,8 @@ def table_rows(data):
                 display = shown[key]
                 label = dict(**labels(tune, cls), trigger=TRIGGER_NAMES[trigger], trigger_pdg=trigger)
                 row = dict(**label, species=len(species), displayed_species=len(display))
-                for column, field in (('S', 'total'), ('epsilon', 'epsilon'), ('shown', 'displayed_sum'),
-                                      ('coverage', 'displayed_fraction'), ('baryon', 'baryon_fraction'),
-                                      ('meson', 'meson_fraction')):
-                    row.update(values(column, group[field]))
+                for field, metric in GROUPS.items():
+                    row.update(values(metric.column, group[field]))
                 total = group['total']
                 template = Series(total['center'], tuple(total['delete_one']), total['center_status'],
                                   total['uncertainty_status'], tuple(total['reasons']))
@@ -120,22 +119,24 @@ def table_rows(data):
                     p = s['associate_pdg']
                     support = ('no_pairs' if s['support_status'] == 'ZERO_SUPPORT' else
                                'balance_zero' if s['yield']['center'] == 0 else 'present')
-                    partners.append(dict(**label, os_pdg=p, ss_pdg=-p, os_name=s['name'],
-                                         type=s['kind'], displayed=p in display, has_c_and_b=p in mixed,
-                                         support=support, **values('Y', with_support(s['yield'], s['support_status'])),
-                                         **values('b', with_support(s['fraction'], s['support_status']))))
+                    partner = dict(**label, os_pdg=p, ss_pdg=-p, os_name=s['name'],
+                                   type=s['kind'], displayed=p in display, has_c_and_b=p in mixed,
+                                   support=support)
+                    for field, (_, column) in PARTNERS.items():
+                        partner.update(values(column, with_support(s[field], s['support_status'])))
+                    partners.append(partner)
     class_order = {cls: i for i, cls in enumerate(COMPARISON_CLASSES)}
 
     def comparison_key(record):
         cls, tune = record['class_id'], record['tune']
-        trigger = 421 if record['sector'] == 'charm' else 521
+        _, trigger = SECTORS[record['sector']]
         p = record['meson_associate_pdg']
         return class_order[cls], trigger, list(ALIASES).index(tune), p not in shown[cls, trigger, tune], abs(p)
 
     seen = {}
     for record in sorted(data['comparisons'], key=comparison_key):
         cls, tune, sector = (record[field] for field in ('class_id', 'tune', 'sector'))
-        m, b = (421, 4122) if sector == 'charm' else (521, 5122)
+        b, m = SECTORS[sector]
         p, a = record['meson_associate_pdg'], record['baryon_associate_pdg']
         label = dict(**labels(tune, cls), sector=sector, lambda_pdg=b, meson_pdg=m)
         key = cls, tune, sector
@@ -149,7 +150,7 @@ def table_rows(data):
         if any(record.get(k, v) != v for k, v in support.items()):
             raise ValueError(f'Inconsistent support for {key}, PDG {p}')
         raw, direct, reconstructed = (with_support(record[k], support['support_status'])
-                                      for k in ('K_raw', 'K_corrected', 'K_raw_over_C'))
+                                      for k in TRIGGER_METRICS)
         if direct['center'] is not None:
             se, via_se = direct['standard_error'], reconstructed['standard_error']
             if ((se is None) != (via_se is None) or
@@ -184,8 +185,8 @@ def activity_ratios(groups):
             for tune in ('JUNCTIONS', 'CLOSEPACKING'):
                 obs = groups[cls, trigger, tune]
                 row = dict(**labels(tune, cls), reference='Monash', trigger_pdg=trigger)
-                for key, field in [('epsilon', 'epsilon'), ('coverage', 'displayed_fraction'),
-                                   ('baryon', 'baryon_fraction')]:
+                for field in ('epsilon', 'displayed_fraction', 'baryon_fraction'):
+                    key = GROUPS[field].column
                     a, b = _series(obs[field]), _series(ref[field])
                     v, se, status, _ = _comparison(a, b, ratio)
                     if not status.startswith('AVAILABLE'):

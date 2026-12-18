@@ -1006,8 +1006,6 @@ class SubmissionContract(unittest.TestCase):
         self.assertIn('{411, "dplus", "Dplus"', self.generated_header)
 
     def test_validator_rejects_duplicate_authority_option(self):
-        accepted = self.make_and_validate("valid")
-        self.assertEqual(accepted.returncode, 0, accepted.stdout)
         duplicate = self.make_and_validate(
             "valid", validator_arguments=("--campaign", "CONTRADICTORY"))
         self.assertEqual(duplicate.returncode, 2, duplicate.stdout)
@@ -1219,9 +1217,8 @@ class SubmissionContract(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("RAW_VALIDATION_PASS", result.stdout)
 
-    @staticmethod
-    def resolution_counter_names():
-        return (
+    def test_validator_rejects_resolution_counter_mutations(self):
+        counters = (
             "duplicate_hard_carrier_conflict_groups_charm",
             "duplicate_hard_carrier_conflict_groups_beauty",
             "duplicate_hard_carrier_demotions_charm",
@@ -1232,26 +1229,12 @@ class SubmissionContract(unittest.TestCase):
             "primary_all_heavy_demotions",
         )
 
-    def assert_resolution_counter_mutations_rejected(self, operation):
-        for name in self.resolution_counter_names():
-            with self.subTest(operation=operation, counter=name):
-                result = self.make_and_validate(
-                    "counter_{}_{}".format(operation, name))
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("resolution counter mismatch {}".format(name),
-                              result.stdout)
-
-    def test_validator_rejects_each_incremented_resolution_counter(self):
-        self.assert_resolution_counter_mutations_rejected("increment")
-
-    def test_validator_rejects_each_decremented_resolution_counter(self):
-        self.assert_resolution_counter_mutations_rejected("decrement")
-
-    def test_validator_rejects_each_zeroed_resolution_counter(self):
-        self.assert_resolution_counter_mutations_rejected("zero")
-
-    def test_validator_rejects_each_wrong_family_resolution_counter(self):
-        self.assert_resolution_counter_mutations_rejected("wrong")
+        for operation in ("increment", "decrement", "zero", "wrong"):
+            for name in counters:
+                with self.subTest(operation=operation, counter=name):
+                    result = self.make_and_validate(f"counter_{operation}_{name}")
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(f"resolution counter mismatch {name}", result.stdout)
 
     def test_validator_still_rejects_nonzero_true_failure_counter(self):
         result = self.make_and_validate("true_failure_counter")

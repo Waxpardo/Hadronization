@@ -10,7 +10,8 @@ import textwrap
 
 from pipeline.dataset import ROOT, sha as digest, unique_mapping
 
-from .selection import CLASSES, selection
+from .observables import class_bounds
+from .selection import CLASSES, RECIPES, selection
 from .study_figures import eta_region, balance_views, projection_views
 
 SCHEMA = 'hadronization_study_figures_v2'
@@ -111,7 +112,11 @@ def catalogue(directory, record, *, tunes=None, profiles=None, pages=None, refer
         for tune in names:
             items = (projection_views(document, document['tunes'][tune]) if profile is None
                      else balance_views(document, tune))
-            views[tune] = {slug: (title, panels) for slug, title, panels in items}
+            views[tune] = {}
+            for slug, title, panels in items:
+                if slug in views[tune]:
+                    raise ValueError(f'duplicate study figure name {slug}')
+                views[tune][slug] = title, panels
         for tag, group in _groups(names, record, reference):
             overlay = len(group) > 1
             for slug, (title, panels) in views[group[0]].items():
@@ -211,8 +216,7 @@ def _classes(page):
     fixed = page.document.get('fixed_nch') is not None
     edges = page.document['tunes'][page.tunes[0]]['thresholds'][0]
     for i in range(1, len(CLASSES)):
-        lo = edges[i-1]+1 if i <= len(edges) else 0
-        hi = edges[i-2] if i >= 2 else None
+        lo, hi = class_bounds(edges, i)
         bounds = f'≥{lo}' if hi is None else 'empty' if hi < lo else str(lo) if lo == hi else f'{lo}–{hi}'
         labels.append(bounds if fixed else CLASSES[i] if len(page.tunes) > 1 else f'{CLASSES[i]}\n{bounds}')
     title = 'Charged-primary count' if fixed else 'Tune-local percentile (%)'
@@ -325,10 +329,12 @@ def figure(page):
 def renderer():
     import matplotlib
     from pipeline.plot.style import PUBLICATION_STYLE, TUNE_STYLES
-    paths = ['config/plot.json', 'config/trigger-comparison.json', 'config/heavy-catalog.json',
+    paths = ['config/plot.json', 'config/heavy-catalog.json', *(f'config/{name}' for name in RECIPES),
+             'pipeline/reduce/projection.py', 'pipeline/reduce/baryon_meson_comparison.py',
              'pipeline/plot/style.py', 'pipeline/plot/images.py', 'pipeline/plot/files.py',
              *(f'pipeline/epjc/{module}.py' for module in ('study_plot', 'study_figures', 'selection',
-                 'compare', 'controls', 'projection_compare', 'projections', 'estimator', 'sample'))]
+                 'compare', 'controls', 'projection_compare', 'projections', 'estimator', 'sample',
+                 'observables', 'analysis', 'supplement'))]
     style = {key: matplotlib.rcParams[key] for key in (*PUBLICATION_STYLE, 'text.parse_math')
              if key in matplotlib.rcParams}
     return dict(matplotlib=matplotlib.__version__, style=style, tune_styles=TUNE_STYLES,

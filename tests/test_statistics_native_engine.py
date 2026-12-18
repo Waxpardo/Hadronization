@@ -775,57 +775,43 @@ class NativeEngineContract(unittest.TestCase):
         self.assertEqual(float.fromhex(row[3]),1.)
         self.assertIn('DENOMINATOR_STATISTICALLY_UNRESOLVED:',row[9])
 
-    def test_missing_ss_scope_cannot_masquerade_as_zero(self):
-        sha,source,query=self.inputs()
-        content=source.read_text().replace('PAIR_SCOPE\t411\t411\n','')
-        source.write_text(content)
-        output=self.base/'rejected.tsv'
-        run=subprocess.run([str(self.binary),str(source),sha,str(query),str(output)],
-                           capture_output=True,text=True)
-        self.assertNotEqual(run.returncode,0)
-        self.assertIn('outside scanned scope',run.stderr)
-
-    def test_missing_original_block_exposure_cannot_masquerade_as_zero(self):
-        sha,source,query=self.inputs()
-        source.write_text(source.read_text().replace('EXPOSURE\tMONASH\t10\t10\n',''))
-        output=self.base/'missing-block.tsv'
-        run=subprocess.run([str(self.binary),str(source),sha,str(query),str(output)],
-                           capture_output=True,text=True)
-        self.assertNotEqual(run.returncode,0)
-        self.assertIn('ten-block event exposure is incomplete',run.stderr)
-
-    def test_out_of_design_source_block_is_rejected(self):
-        sha,source,query=self.inputs()
-        source.write_text(source.read_text().replace('EXPOSURE\tMONASH\t10\t10',
-                                                     'EXPOSURE\tMONASH\t11\t10'))
-        output=self.base/'block-eleven.tsv'
-        run=subprocess.run([str(self.binary),str(source),sha,str(query),str(output)],
-                           capture_output=True,text=True)
-        self.assertNotEqual(run.returncode,0)
-        self.assertIn('outside the ten-block design',run.stderr)
-
-    def test_unsupported_point_role_does_not_fall_through_to_balance_formula(self):
-        sha,source,query=self.inputs()
-        query.write_text(query.read_text().replace('balancing.activity.charm',
-                                                   'balancing.unknown'))
-        output=self.base/'unsupported-role.tsv'
-        run=subprocess.run([str(self.binary),str(source),sha,str(query),str(output)],
-                           capture_output=True,text=True)
-        self.assertNotEqual(run.returncode,0)
-        self.assertIn('point role is unsupported',run.stderr)
-
-    def test_out_of_domain_binned_point_is_rejected(self):
-        sha,source,query=self.inputs()
-        content=query.read_text().replace('balancing.activity.charm',
-            'multiplicity.composite').replace('os_minus_ss_per_trigger',
-            'normalized_distribution').replace('\t-\tinclusive\t1\t411\t-411\t-411\tNONE\t-\t-1\t',
-            '\t-\t-\t0\t0\t0\t0\tNONE\tnch\t3\t')
-        query.write_text(content)
-        output=self.base/'out-of-domain-point.tsv'
-        run=subprocess.run([str(self.binary),str(source),sha,str(query),str(output)],
-                           capture_output=True,text=True)
-        self.assertNotEqual(run.returncode,0)
-        self.assertIn('P1 point shape differs',run.stderr)
+    def test_engine_rejects_invalid_primitives_and_points(self):
+        cases = (
+            ('source-extra-field', 'source', 'END\n', 'END\tignored\n',
+             'native transport record differs'),
+            ('query-extra-field', 'query', 'END\n', 'END\tignored\n',
+             'native query record differs'),
+            ('no-source-terminator', 'source', 'END\n', '',
+             'native transport ending/domain differs'),
+            ('trailing-data', 'query', 'END\n', 'END\nEXTRA\n',
+             'native point ending/domain differs'),
+            ('missing-ss', 'source', 'PAIR_SCOPE\t411\t411\n', '',
+             'outside scanned scope'),
+            ('missing-block', 'source', 'EXPOSURE\tMONASH\t10\t10\n', '',
+             'ten-block event exposure is incomplete'),
+            ('block-eleven', 'source', 'EXPOSURE\tMONASH\t10\t10', 'EXPOSURE\tMONASH\t11\t10',
+             'outside the ten-block design'),
+            ('unsupported-role', 'query', 'balancing.activity.charm', 'balancing.unknown',
+             'point role is unsupported'),
+            ('out-of-domain-point', 'query',
+             'balancing.activity.charm\tos_minus_ss_per_trigger\tMONASH'
+             '\t-\tinclusive\t1\t411\t-411\t-411\tNONE\t-\t-1\t',
+             'multiplicity.composite\tnormalized_distribution\tMONASH'
+             '\t-\t-\t0\t0\t0\t0\tNONE\tnch\t3\t',
+             'P1 point shape differs'),
+        )
+        for case, target, original, replacement, diagnostic in cases:
+            with self.subTest(case=case):
+                sha, source, query = self.inputs()
+                path = {'source': source, 'query': query}[target]
+                content = path.read_text()
+                self.assertIn(original, content)
+                path.write_text(content.replace(original, replacement))
+                output = self.base / f'{case}.tsv'
+                run = subprocess.run([self.binary, source, sha, query, output],
+                                     capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(diagnostic, run.stderr)
 
     def test_exposed_tune_with_no_occupied_activity_is_a_missing_point(self):
         sha,source,query=self.inputs()

@@ -22,6 +22,9 @@ class PaperWorkflow(unittest.TestCase):
             roles = SavedResults().figure_roles()
         self.assertEqual(roles, self.cli('plot', 'list'))
         self.assertEqual(sum(map(len, roles.values())), 83)
+        archived = self.cli('plot', 'list', '--legacy-roles')
+        self.assertEqual(len(archived['balancing.full_flavour']), 12)
+        self.assertEqual(sorted(sum(archived.values(), [])), sorted(sum(roles.values(), [])))
         self.assertIn('G9_421_pt.pdf', sum(roles.values(), []))
         self.assertEqual(roles['balancing.trigger-ratio'], ['balancing.trigger-ratio.pdf'])
 
@@ -41,6 +44,5 @@ class PaperWorkflow(unittest.TestCase):
         # Two also have unstable denominators and retain that stricter decision.
         self.assertEqual(sum(p['uncertainty_status'] == 'WITHHELD_DENOMINATOR' for p in unsupported), 2)
         empty, = [p for p in unsupported if p['uncertainty_status'] == 'WITHHELD_ZERO_SUPPORT']
-        self.assertEqual(empty['uncertainty_status'], 'WITHHELD_ZERO_SUPPORT')
         self.assertIsNone(empty['standard_error'])
         self.assertEqual(float.fromhex(empty['jackknife_standard_error']), 0)

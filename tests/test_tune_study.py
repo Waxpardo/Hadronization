@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 import unittest
 
-from pipeline.epjc.study import main, verify, digest
+from pipeline.epjc.study import check_windows, main, verify, digest
+from pipeline.epjc.selection import Selection
 from test_intake import fixture, ROOT
 
 
@@ -39,7 +40,7 @@ class StudyTest(unittest.TestCase):
             plotting = (importlib.util.find_spec('matplotlib') and
                         all(shutil.which(x) for x in ('gs', 'pdffonts', 'pdfinfo')))
             if plotting:
-                cmd += ['--figures', str(figures), '--page', requested[0], '--page', requested[1]]
+                cmd += ['--figures', str(figures), '--page', requested[0]+'.png', '--page', requested[1]+'.pdf']
             self.assertEqual(main(cmd+['--reference=-shift']), 0)
             pin = digest(out/'manifest.json')
             moved = out.rename(d/'moved')
@@ -85,6 +86,42 @@ class StudyTest(unittest.TestCase):
 
 
 class StudyPreflightTest(unittest.TestCase):
+    def test_activity_bounds_checked_in_scan_and_saved_study(self):
+        from pipeline.epjc import study
+        from test_epjc_sample import sample
+
+        requested = Selection(activity=(1.5, 2.))
+        wrong = Selection(activity=(2., 3.))
+        header = '#windows\t-4\t4\t-4\t4\t2:3\n'
+        for profile in (0, 1, 2):
+            with self.subTest(profile=profile):
+                with self.assertRaisesRegex(ValueError, 'count windows'):
+                    stream = io.StringIO(header + sample([100]*10).read())
+                    study.analyse(stream, ['alpha'], 1000, profile, requested=requested)
+                # The original default profiles legitimately omitted explicit bounds.
+                default = dict(acceptance=Selection().profile(profile).name(), activity='a15_eta4')
+                check_windows(default, Selection(), profile)
+                with self.assertRaisesRegex(ValueError, 'balance windows'):
+                    check_windows(default, requested, profile)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d/'input.json').write_text('{}')
+            (d/'balance-0.csv').write_text('center')
+            document = dict(acceptance=wrong.name(), activity=wrong.field, selection=wrong.metadata())
+            (d/'balance-0.json').write_text(json.dumps(document))
+            manifest = d/'manifest.json'
+            for projections in (False, True):
+                if projections:
+                    (d/'projections.json').write_text(json.dumps(dict(selection=requested.metadata())))
+                files = study.inventory(d)
+                manifest.write_text(json.dumps(dict(
+                    schema=study.SCHEMA, profiles=[0], reference=None, input_kind='analyzed',
+                    files=files, selection=requested.metadata(), input_sha256=files['input.json'],
+                    analyzed_sha256=files['input.json'], projection_counts_sha256='a'*64 if projections else None)))
+                with self.assertRaisesRegex(ValueError, 'balance windows'):
+                    verify(d, digest(manifest))
+
     def test_page_requires_figures_before_intake(self):
         from unittest.mock import patch
         with patch('pipeline.epjc.study.run') as run, contextlib.redirect_stderr(io.StringIO()) as err:
@@ -104,8 +141,8 @@ class StudyPreflightTest(unittest.TestCase):
         balance = dict(acceptance='both_eta4', activity='a15_eta4', events_per_tune=10, tunes={'A': sample})
 
         def stage(command, *args):
-            path = args[1] if command == 'balance-scan' else args[args.index('--output')+1]
-            path.write_text('fixture')
+            self.assertEqual(command, 'balance-scan')
+            args[1].write_text('fixture')
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -115,7 +152,8 @@ class StudyPreflightTest(unittest.TestCase):
             manifest.write_text(json.dumps(dict(tunes=['A'], expected_events_per_tune=10)))
             full, summary = base/'full.pdf', base/'summary.pdf'
             with patch('pipeline.epjc.study.stage', stage), patch('pipeline.epjc.study.provenance', return_value={}), \
-                    patch('pipeline.epjc.study.analyse', return_value=balance):
+                    patch('pipeline.epjc.study.analyse', return_value=balance), \
+                    patch('pipeline.epjc.study.write_csv', side_effect=lambda b, pin, p, r: p.write_text("fixture")):
                 self.assertEqual(main(['run', '--analyzed', str(source), '--manifest', str(manifest),
                                        '--sha256', digest(manifest), '--balance-only', '--output', str(out),
                                        '--figures', str(full)]), 0)

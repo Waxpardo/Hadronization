@@ -19,10 +19,6 @@ class LeanTreeContract(unittest.TestCase):
         expected = {".gitignore", ".gitattributes", "CITATION.cff", "README.md", "hadronization",
                     "setup.sh", "config", "pipeline", "data", "tests", "docs", "provenance"}
         self.assertEqual(top, expected)
-        forbidden = {"paper", "evidence", "docs2", "environment",
-                     "Validation", "contracts", "tools", "generation", "analysis",
-                     "merging", "extraction", "plotting"}
-        self.assertTrue(forbidden.isdisjoint(top))
         self.assertFalse(any(path == "Makefile" or path.endswith("/Makefile")
                              for path in paths))
 

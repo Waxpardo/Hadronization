@@ -315,6 +315,12 @@ def resolve(values=None, base_environment=None, require_root=False,
     if pythia_gcc:
         path_prefixes.append(str(pythia_gcc / "bin"))
         library_prefixes.insert(0, str(pythia_gcc / "lib64"))
+    # ROOT can be older than the compiler selected for the renderer. Its
+    # GCC runtime must not shadow the libstdc++ used to link that binary.
+    if root_only and root_gcc:
+        library = command_output(cxx, ["-print-file-name=libstdc++.so.6"])
+        if library and Path(library).is_absolute() and Path(library).is_file():
+            library_prefixes.insert(0, str(Path(library).parent.resolve()))
     for label, paths in (("runtime PATH", path_prefixes),
                          ("runtime library", library_prefixes)):
         if verify:

@@ -3,14 +3,13 @@ import argparse
 from collections import Counter, defaultdict
 import csv
 import gzip
-import hashlib
 from itertools import product
 import json
 from pathlib import Path
 
 from pipeline.epjc.analysis import TRIGGERS, _count_series, _observables, _stable_boundaries
 from pipeline.epjc.estimator import K, Series, pair_support, ratio, ratio_support, result, with_support
-from pipeline.epjc.supplement import CATALOG_PIN, TUNES
+from pipeline.epjc.supplement import TUNES, catalog
 
 HEADER = 'tune block profile nch trigger associate count'.split()
 BLOCKS = range(1, K + 1)
@@ -87,20 +86,7 @@ def classify(events, baseline):
 
 
 def _catalog():
-    raw = CATALOG.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != CATALOG_PIN:
-        raise ValueError('heavy catalog digest differs')
-    states = {s['pdg']: s for s in json.loads(raw)['states']}
-    partners = {}
-    for trigger in TRIGGERS:
-        flavour = 'c' if trigger in (421, 4122) else 'b'
-        quark, antiquark = 'n' + flavour, 'n' + flavour + 'bar'
-        trigger_charge = states[trigger][quark] - states[trigger][antiquark]
-        partners[trigger] = {
-            pdg: abs(s[quark] - s[antiquark]) for pdg, s in states.items()
-            if (s[quark] - s[antiquark]) * trigger_charge < 0
-        }
-    return states, partners
+    return catalog(CATALOG)
 
 
 def _reclassify(counts, events, classes):

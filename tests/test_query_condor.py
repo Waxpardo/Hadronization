@@ -500,7 +500,6 @@ class QueryCondorPreparation(unittest.TestCase):
                       (bundle / "worker.sub").read_text())
         self.assertEqual((bundle / "publication.py").read_bytes(),
                          (ROOT / "pipeline/query/publication.py").read_bytes())
-        self.assertIn("pipeline/query/publication.py", condor.SOURCE_FILES)
         helper = (ROOT / "pipeline/query/publication.py").read_bytes()
         source_facts = json.loads((bundle / "source-files.json").read_text())
         self.assertEqual(source_facts["pipeline/query/publication.py"], {

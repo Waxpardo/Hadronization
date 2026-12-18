@@ -92,7 +92,7 @@ signed interval with increasing finite endpoints, or `all`. For example,
 | 1 | Requested | All |
 | 2 | All | All |
 
-All profiles share the chosen activity estimator. [Projections](projections.md)
+All profiles share the chosen activity estimator. The run checks the exact requested bounds in the count stream. Study verification also compares each saved profile and any projections with the manifest, including both endpoints of custom activity windows. [Projections](projections.md)
 always use the requested windows, even with `--profiles 2`. Set both heavy
 options to `all` to extend projections too. Use `--balance-only` to omit them.
 

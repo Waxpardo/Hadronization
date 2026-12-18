@@ -1,7 +1,11 @@
 import io
+import json
+import tempfile
+from pathlib import Path
+from contextlib import redirect_stdout
 import unittest
 
-from pipeline.epjc.sample import analyse, boundaries, classify, HEADER
+from pipeline.epjc.sample import analyse, boundaries, classify, HEADER, digest, main
 
 
 def sample(exposures, names=('alpha',)):
@@ -17,6 +21,19 @@ def sample(exposures, names=('alpha',)):
 
 
 class SampleTests(unittest.TestCase):
+    def test_repeatable_tune_names(self):
+        names = ['-shift', 'variant B']
+        with tempfile.TemporaryDirectory() as tmp:
+            counts = Path(tmp) / 'counts.tsv'
+            output = Path(tmp) / 'balance.json'
+            counts.write_text(sample([1] * 10, names).read())
+            with redirect_stdout(io.StringIO()):
+                status = main(['--counts', str(counts), '--sha256', digest(counts),
+                               '--tune=-shift', '--tune', 'variant B',
+                               '--events-per-tune', '10', '--output', str(output)])
+            self.assertEqual(status, 0)
+            self.assertEqual(list(json.loads(output.read_text())['tunes']), names)
+
     def test_billion_per_tune_and_conjugation(self):
         names = ['x', 'y', 'z', 'other']
         result = analyse(sample([10**8]*10, names), names[::-1], 10**9)

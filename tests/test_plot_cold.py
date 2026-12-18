@@ -33,7 +33,7 @@ class ExactPageSelection(unittest.TestCase):
         pages = [("one.pt.pdf", "a"), ("two.pdf", "b"), ("three.pdf", "a")]
         selected = plot._resolve_pages(["three.pdf", "two", "one.pt.png"], pages)
         self.assertEqual(list(selected.items()), pages)
-        for request in ([], ["one"], ["../two.pdf"], ["/two.pdf"], ["two.pdf.png"],
+        for request in ([], [None], ["one"], ["../two.pdf"], ["/two.pdf"], ["two.pdf.png"],
                         ["*"], ["two", "two.png"], ["two.pdf", "two"], ["Two.pdf"]):
             with self.subTest(request=request), self.assertRaises(ValueError):
                 plot._resolve_pages(request, pages)
@@ -214,8 +214,8 @@ class ExactPageSelection(unittest.TestCase):
     def test_drawing_attests_the_imported_render_modules(self):
         import ast
         inputs = set(plot.drawing_source_files(plot.INDEPENDENT_NUMERICS, {}))
-        self.assertIn("pipeline/plot/images.py", inputs)
-        self.assertIn("pipeline/plot/drawing.py", inputs)
+        self.assertIn("pipeline/plot/run.py", inputs)
+        self.assertIn("pipeline/generate/runtime.py", inputs)  # Dynamically loaded by renderer.py.
         for name in inputs:
             if not name.startswith("pipeline/plot/") or not name.endswith(".py"):
                 continue
@@ -229,6 +229,22 @@ class ExactPageSelection(unittest.TestCase):
 
 
 class ColdDrawingBoundary(unittest.TestCase):
+    def _run_root_probe(self, source, *runs):
+        """Compile once per test and start a fresh process for each argument tuple."""
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        root = Path(workspace.name)
+        cpp, binary = root / "probe.cpp", root / "probe"
+        cpp.write_text(source)
+        flags = shlex.split(subprocess.check_output(["root-config", "--cflags", "--libs"], text=True))
+        built = subprocess.run(["c++", "-std=c++17", "-I", ROOT, cpp, "-o", binary, *flags],
+                               cwd=root, capture_output=True, text=True)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        for args in runs or ((),):
+            result = subprocess.run([binary, *args], cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return root
+
     @unittest.skipUnless(shutil.which('root-config'), 'ROOT development files required')
     def test_final_y_axes_keep_legible_numeric_anchors(self):
         # These ranges exercise the two published failures: a narrow linear
@@ -413,18 +429,7 @@ int main() {
   return 0;
 }
 '''
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cpp, binary = root / 'yaxis.cpp', root / 'yaxis'
-            cpp.write_text(source)
-            flags = shlex.split(subprocess.check_output(
-                ['root-config', '--cflags', '--libs'], text=True))
-            built = subprocess.run(
-                ['c++', '-std=c++17', '-I', str(ROOT), str(cpp),
-                 '-o', str(binary)] + flags, capture_output=True, text=True)
-            self.assertEqual(built.returncode, 0, built.stderr)
-            run = subprocess.run([str(binary)], capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stderr)
+        self._run_root_probe(source)
 
     @unittest.skipUnless(all(shutil.which(x) for x in
                              ('root-config', 'gs', 'pdftoppm', 'pdffonts')),
@@ -504,36 +509,27 @@ int main(int argc, char** argv) {
   return 0;
 }
 """
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp); cpp=root/'stack.cpp'; binary=root/'stack'
-            cpp.write_text(source)
-            flags=shlex.split(subprocess.check_output(
-                ['root-config','--cflags','--libs'],text=True))
-            built=subprocess.run(['c++','-std=c++17','-I',str(ROOT),str(cpp),
-                                  '-o',str(binary)]+flags,capture_output=True,text=True)
-            self.assertEqual(built.returncode,0,built.stderr)
-            run=subprocess.run([str(binary),str(root/'out')],capture_output=True,text=True)
-            self.assertEqual(run.returncode,0,run.stderr)
-            for fixture,width in enumerate((1900,1900,4300,2800)):
-                bounds=[]
-                for layer in ('title','ticks'):
-                    pdf=root/'out'/f'{fixture}.{layer}.pdf'
-                    plot.publication_pdf(pdf)
-                    target=root/f'{fixture}.{layer}'
-                    subprocess.run(['pdftoppm','-gray','-singlefile','-scale-to-x',str(width),
-                                    '-scale-to-y','-1',str(pdf),str(target)],
-                                   check=True,capture_output=True)
-                    magic,w,h,maxval,pixels=target.with_suffix('.'+layer+'.pgm').read_bytes().split(maxsplit=4)
-                    w,h=int(w),int(h)
-                    self.assertEqual((magic,w,int(maxval),len(pixels)),(b'P5',width,255,w*h))
-                    occupied=[(i%w,i//w) for i,v in enumerate(pixels) if v<220]
-                    self.assertTrue(occupied)
-                    bounds.append((min(x for x,y in occupied),min(y for x,y in occupied),
-                                   max(x for x,y in occupied)+1,max(y for x,y in occupied)+1))
-                title,ticks=bounds
-                self.assertGreaterEqual(ticks[0]-title[2],.25*34,
-                                        f'fixture {fixture}: title {title}, ticks {ticks}')
-                self.assertGreaterEqual(min(title[0],title[1],width-title[2],h-title[3]),2)
+        root = self._run_root_probe(source, ("out",))
+        for fixture,width in enumerate((1900,1900,4300,2800)):
+            bounds=[]
+            for layer in ('title','ticks'):
+                pdf=root/'out'/f'{fixture}.{layer}.pdf'
+                plot.publication_pdf(pdf)
+                target=root/f'{fixture}.{layer}'
+                subprocess.run(['pdftoppm','-gray','-singlefile','-scale-to-x',str(width),
+                                '-scale-to-y','-1',str(pdf),str(target)],
+                               check=True,capture_output=True)
+                magic,w,h,maxval,pixels=target.with_suffix('.'+layer+'.pgm').read_bytes().split(maxsplit=4)
+                w,h=int(w),int(h)
+                self.assertEqual((magic,w,int(maxval),len(pixels)),(b'P5',width,255,w*h))
+                occupied=[(i%w,i//w) for i,v in enumerate(pixels) if v<220]
+                self.assertTrue(occupied)
+                bounds.append((min(x for x,y in occupied),min(y for x,y in occupied),
+                               max(x for x,y in occupied)+1,max(y for x,y in occupied)+1))
+            title,ticks=bounds
+            self.assertGreaterEqual(ticks[0]-title[2],.25*34,
+                                    f'fixture {fixture}: title {title}, ticks {ticks}')
+            self.assertGreaterEqual(min(title[0],title[1],width-title[2],h-title[3]),2)
 
     def test_production_spectrum_captions_keep_science_and_point_statuses(self):
         import copy
@@ -648,14 +644,7 @@ int main(int argc,char**argv) {
   return 0;
 }
 """
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);cpp=root/'notes.cpp';binary=root/'notes';cpp.write_text(source)
-            flags=shlex.split(subprocess.check_output(['root-config','--cflags','--libs'],text=True))
-            built=subprocess.run(['c++','-std=c++17','-I',str(ROOT),str(cpp),'-o',str(binary)]+flags,
-                                 capture_output=True,text=True)
-            self.assertEqual(built.returncode,0,built.stderr)
-            result=subprocess.run([str(binary),str(root/'out')],capture_output=True,text=True)
-            self.assertEqual(result.returncode,0,result.stderr)
+        self._run_root_probe(source, ("out",))
 
     @unittest.skipUnless(shutil.which('root-config'), 'ROOT development files required')
     def test_panel_letters_follow_visual_geometry_and_leave_titles_semantic(self):
@@ -792,18 +781,7 @@ int main() {
   return 10;
 }
 '''
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cpp, binary = root / 'panel_labels.cpp', root / 'panel_labels'
-            cpp.write_text(source)
-            flags = shlex.split(subprocess.check_output(
-                ['root-config', '--cflags', '--libs'], text=True))
-            built = subprocess.run(
-                ['c++', '-std=c++17', '-I', str(ROOT), str(cpp),
-                 '-o', str(binary)] + flags, capture_output=True, text=True)
-            self.assertEqual(built.returncode, 0, built.stderr)
-            run = subprocess.run([str(binary)], capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stderr)
+        self._run_root_probe(source)
 
     @unittest.skipUnless(shutil.which('root-config'), 'ROOT development files required')
     def test_native_panel_occupancy_does_not_connect_marker_only_points(self):
@@ -834,18 +812,7 @@ int main() {
   return 0;
 }
 '''
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cpp, binary = root / 'panel_occupancy.cpp', root / 'panel_occupancy'
-            cpp.write_text(source)
-            flags = shlex.split(subprocess.check_output(
-                ['root-config', '--cflags', '--libs'], text=True))
-            built = subprocess.run(
-                ['c++', '-std=c++17', '-I', str(ROOT), str(cpp),
-                 '-o', str(binary)] + flags, capture_output=True, text=True)
-            self.assertEqual(built.returncode, 0, built.stderr)
-            run = subprocess.run([str(binary)], capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stderr)
+        self._run_root_probe(source)
 
     @unittest.skipUnless(shutil.which('root-config'), 'ROOT development files required')
     def test_native_panel_label_uses_common_corner_anchor_without_changing_ranges(self):
@@ -927,18 +894,7 @@ int main() {
   return 0;
 }
 '''
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cpp, binary = root / 'panel_label_move.cpp', root / 'panel_label_move'
-            cpp.write_text(source)
-            flags = shlex.split(subprocess.check_output(
-                ['root-config', '--cflags', '--libs'], text=True))
-            built = subprocess.run(
-                ['c++', '-std=c++17', '-I', str(ROOT), str(cpp),
-                 '-o', str(binary)] + flags, capture_output=True, text=True)
-            self.assertEqual(built.returncode, 0, built.stderr)
-            run = subprocess.run([str(binary)], capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stderr)
+        self._run_root_probe(source)
 
     @unittest.skipUnless(shutil.which('root-config'), 'ROOT development files required')
     def test_native_panel_label_ignores_nondrawable_log_domain_points(self):
@@ -965,18 +921,7 @@ int main() {
   return 0;
 }
 '''
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cpp, binary = root / 'panel_label_domain.cpp', root / 'panel_label_domain'
-            cpp.write_text(source)
-            flags = shlex.split(subprocess.check_output(
-                ['root-config', '--cflags', '--libs'], text=True))
-            built = subprocess.run(
-                ['c++', '-std=c++17', '-I', str(ROOT), str(cpp),
-                 '-o', str(binary)] + flags, capture_output=True, text=True)
-            self.assertEqual(built.returncode, 0, built.stderr)
-            run = subprocess.run([str(binary)], capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stderr)
+        self._run_root_probe(source)
 
     @unittest.skipUnless(shutil.which('root-config'), 'ROOT development files required')
     def test_native_band_gaps_and_unavailable_errors(self):
@@ -1113,14 +1058,7 @@ int main() {
   return bands==ranges.size() && central ? 0 : 6;
 }
 '''
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp); cpp=root/'band.cpp'; binary=root/'band'
-            cpp.write_text(source)
-            flags=shlex.split(subprocess.check_output(['root-config','--cflags','--libs'],text=True))
-            built = subprocess.run(['c++','-std=c++17','-I',str(ROOT),str(cpp),'-o',str(binary)]+flags,
-                                   capture_output=True,text=True)
-            self.assertEqual(built.returncode, 0, built.stderr)
-            subprocess.run([str(binary)],check=True,capture_output=True,text=True)
+        self._run_root_probe(source)
 
     @unittest.skipUnless(shutil.which('root-config') and shutil.which('pdftoppm'),
                          'ROOT and Poppler required')
@@ -1150,42 +1088,32 @@ int main(int argc, char** argv) {
   return 0;
 }
 '''
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp); cpp=root/'title.cpp'; binary=root/'title'
-            cpp.write_text(source)
-            flags=shlex.split(subprocess.check_output(
-                ['root-config','--cflags','--libs'],text=True))
-            built=subprocess.run(
-                ['c++','-std=c++17','-I',str(ROOT),str(cpp),'-o',str(binary)]+flags,
-                capture_output=True,text=True)
-            self.assertEqual(built.returncode,0,built.stderr)
-            subprocess.run([str(binary),str(root/'out')],check=True,
-                           capture_output=True,text=True)
-            subprocess.run(['pdftoppm','-gray','-singlefile','-scale-to-x','1200',
-                            '-scale-to-y','-1',str(root/'out/title.pdf'),
-                            str(root/'title')],check=True,capture_output=True)
-            payload=(root/'title.pgm').read_bytes()
-            magic,width,height,maxval,pixels=payload.split(maxsplit=4)
-            self.assertEqual((magic,int(width),int(maxval)),(b'P5',1200,255))
-            height=int(height); width=int(width)
-            # ROOT places the square canvas at the bottom of its default PDF
-            # sheet.  Panel top is y=0.6 NDC within that canvas.  Ink in the
-            # preceding 3.5% band can only come from uncut title glyphs.
-            panel_top=height-round(.6*width)
-            y0=panel_top-round(.035*width); y1=panel_top-2
-            x0=round(.10*width); x1=round(.78*width)
-            dark=sum(pixels[y*width+x] < 245
-                     for y in range(y0,y1) for x in range(x0,x1))
-            occupied=[y for y in range(height)
-                      if any(pixels[y*width+x] < 245 for x in range(x0,x1))]
-            runs=[]
-            for y in occupied:
-                if not runs or y > runs[-1][-1]+1: runs.append([y])
-                else: runs[-1].append(y)
-            self.assertGreater(
-                dark,30,
-                f'title glyphs were clipped at panel top; image={width}x{height}; '
-                f'occupied row runs={[(r[0],r[-1]) for r in runs]}')
+        root = self._run_root_probe(source, ("out",))
+        subprocess.run(['pdftoppm','-gray','-singlefile','-scale-to-x','1200',
+                        '-scale-to-y','-1',str(root/'out/title.pdf'),
+                        str(root/'title')],check=True,capture_output=True)
+        payload=(root/'title.pgm').read_bytes()
+        magic,width,height,maxval,pixels=payload.split(maxsplit=4)
+        self.assertEqual((magic,int(width),int(maxval)),(b'P5',1200,255))
+        height=int(height); width=int(width)
+        # ROOT places the square canvas at the bottom of its default PDF
+        # sheet.  Panel top is y=0.6 NDC within that canvas.  Ink in the
+        # preceding 3.5% band can only come from uncut title glyphs.
+        panel_top=height-round(.6*width)
+        y0=panel_top-round(.035*width); y1=panel_top-2
+        x0=round(.10*width); x1=round(.78*width)
+        dark=sum(pixels[y*width+x] < 245
+                 for y in range(y0,y1) for x in range(x0,x1))
+        occupied=[y for y in range(height)
+                  if any(pixels[y*width+x] < 245 for x in range(x0,x1))]
+        runs=[]
+        for y in occupied:
+            if not runs or y > runs[-1][-1]+1: runs.append([y])
+            else: runs[-1].append(y)
+        self.assertGreater(
+            dark,30,
+            f'title glyphs were clipped at panel top; image={width}x{height}; '
+            f'occupied row runs={[(r[0],r[-1]) for r in runs]}')
 
     @unittest.skipUnless(shutil.which('root-config'), 'ROOT development files required')
     def test_each_canvas_restores_band_color_and_alpha_in_a_fresh_process(self):
@@ -1229,17 +1157,7 @@ int main(int argc, char** argv) {
   return 0;
 }
 '''
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp); cpp=root/'palette.cpp'; binary=root/'palette'
-            cpp.write_text(source)
-            flags=shlex.split(subprocess.check_output(['root-config','--cflags','--libs'],text=True))
-            built=subprocess.run(['c++','-std=c++17','-I',str(ROOT),str(cpp),'-o',str(binary)]+flags,
-                                 capture_output=True,text=True)
-            self.assertEqual(built.returncode,0,built.stderr)
-            for mode in ('write','read'):
-                result=subprocess.run([str(binary),mode,str(root/'canvases.root')],
-                                      capture_output=True,text=True)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self._run_root_probe(source, ("write", "canvases.root"), ("read", "canvases.root"))
 
     @unittest.skipUnless(shutil.which('gs') and shutil.which('pdffonts') and
                          shutil.which('root-config'), 'ROOT, Ghostscript and Poppler required')

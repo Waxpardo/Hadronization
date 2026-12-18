@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from .estimator import K, Series, ratio, variance
+from .observables import class_bounds
 from .projections import AXES, RATIOS, REFERENCES, SPECTRA, ZERO, complements, estimate
 from .selection import selection
 from pipeline.dataset import ROOT
@@ -179,11 +180,9 @@ def export(document, reference, path):
                                                  _screen(b) if operation is ratio else None)
                             row.update(zip((label, label+'_se', label+'_status', label+'_reasons'), values))
                         if 'class_id' in row:
-                            c = row['class_id']
                             for prefix, label in (('', name), ('reference_', reference)):
                                 edges = tunes[label]['thresholds'][0]
-                                row[prefix+'nch_min'] = edges[c-1]+1 if 1 <= c <= len(edges) else 0
-                                row[prefix+'nch_max'] = edges[c-2] if c >= 2 else None
+                                row[prefix+'nch_min'], row[prefix+'nch_max'] = class_bounds(edges, row['class_id'])
                         writer.writerow({**row, **extra})
         os.link(staged,path)
     return path

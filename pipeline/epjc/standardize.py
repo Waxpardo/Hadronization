@@ -82,9 +82,9 @@ def _counts(obs, partners, charges, sector, target):
         blocks = row['blocks_os_ss_trigger']
         if pdg == target:
             lam = pooled([os-ss for os, ss, _ in blocks])
-            check_saved(checked['lambda_share'], row['fraction'])
             if not any(os or ss for os, ss, _ in blocks):
                 raise ValueError('no Lambda partner support')
+            check_saved(checked['lambda_share'], row['fraction'])
         for i, (os, ss, _) in enumerate(blocks):
             net[i] += os-ss
             if abs(pdg)//1000 % 10:
