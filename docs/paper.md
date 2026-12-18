@@ -86,6 +86,29 @@ Bonferroni lower limits are Student-reference diagnostics over 144 groups.
 The trigger-ratio figure labels the meson-trigger associate. In the 80–90%
 class the displayed Bc ratios for SJ and Monash have unstable denominators.
 
+## Activity figures and the factorisation test
+
+The builds include integrated results and eleven disjoint percentile classes.
+Read the activity axis from low to high multiplicity. The deficit, displayed
+share and baryonic share panels cover all four triggers. Their lower panels
+use `tables/activity_ratios.csv`. Each tune and the Monash reference vary
+separately, then the two jackknife variances are added.
+
+For each associate, let L and M denote baryon and meson triggers.
+A common composition predicts a raw ratio equal to C = S_L/S_M, where
+each S sums the entire signed catalogue. It predicts a normalised double
+ratio of one wherever defined. The two triggers share the same deletions
+within each tune. Normalisation alone does not impose this prediction.
+In the `channels-*` panels the left column shows raw ratios and the right
+column shows normalised ratios. Dotted lines indicate unity in both columns.
+Find C in the trigger activity figure and `tables/corrections.csv`.
+
+Open markers flag unstable denominators or zero dispersion without numerator
+support. Undefined estimates have no marker. Retain the status and support
+fields when analysing sparse channels. Only the 45 displayed integrated
+ratios enter the exploratory two-sided 95% Bonferroni comparison, using
+a Student reference with nine degrees of freedom. Class plots are descriptive.
+
 ## Reproduce from retained merged data
 
 Run from a clean committed checkout with the data location registry, the

@@ -156,13 +156,38 @@ def table_rows(data):
                            identity='undefined' if direct['center'] is None else 'equal_within_roundoff'))
     if (len(closure), len(partners), len(corrections), len(ratios)) != (144, 8640, 72, 4320):
         raise ValueError('EPJC table domain differs')
-    return dict(closure=closure, partners=partners, corrections=corrections, ratios=ratios)
+    return dict(closure=closure, partners=partners, corrections=corrections, ratios=ratios,
+                activity_ratios=activity_ratios(groups))
+
+
+def activity_ratios(groups):
+    """Lower panels use the same independent-tune deletions as projection ratios."""
+    from .projection_compare import _comparison, _series
+    rows = []
+    for cls in range(1, 12):
+        for trigger in TRIGGERS:
+            ref = groups[cls, trigger, 'MONASH']
+            for tune in ('JUNCTIONS', 'CLOSEPACKING'):
+                obs = groups[cls, trigger, tune]
+                row = dict(**labels(tune, cls), reference='Monash', trigger_pdg=trigger)
+                for key, field in [('epsilon', 'epsilon'), ('coverage', 'displayed_fraction'),
+                                   ('baryon', 'baryon_fraction')]:
+                    a, b = _series(obs[field]), _series(ref[field])
+                    v, se, status, _ = _comparison(a, b, ratio)
+                    if not status.startswith('AVAILABLE'):
+                        raise ValueError(f'Unresolved activity contrast {row} {key}')
+                    row[key], row[key+'_se'] = v, se
+                rows.append(row)
+    return rows
 
 
 # Keep the publication exports independent of ROOT, with the tune identities,
 # physical width and categorical offsets of config/plot.json.
 PUBLICATION_STYLE = {
-    'font.size': 8.5, 'font.family': 'DejaVu Sans', 'mathtext.fontset': 'dejavusans',
+    'font.size': 8.8, 'font.family': 'sans-serif',
+    'font.sans-serif': ['Helvetica', 'Liberation Sans', 'Arial', 'DejaVu Sans'],
+    'mathtext.fontset': 'custom', 'mathtext.rm': 'sans', 'mathtext.it': 'sans:italic',
+    'mathtext.bf': 'sans:bold',
     'text.usetex': False, 'pdf.fonttype': 42, 'axes.linewidth': .65, 'axes.grid': False,
     'axes.spines.top': True, 'axes.spines.right': True, 'savefig.bbox': None,
 }
@@ -175,37 +200,47 @@ TRIGGER_LABELS = (r'$\mathrm{D}^0$', r'$\Lambda_{\mathrm{c}}^+$',
                   r'$\mathrm{B}^+$', r'$\Lambda_{\mathrm{b}}^0$')
 
 
-def publication_panels(titles, xlabel, *, height, bottom, sharey=True):
-    """Two panels with a shared sample caption, tune key and category title."""
+def publication_panels(titles, xlabel, *, height, bottom, sharey=True, stack=(1,)):
+    """Two columns with a shared sample caption, tune key and category title."""
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.ticker import AutoMinorLocator
 
-    fig, axes = plt.subplots(1, 2, figsize=(18 / 2.54, height), sharey=sharey)
+    fig, grid = plt.subplots(len(stack), 2, figsize=(18 / 2.54, height), squeeze=False,
+                             sharey='row' if sharey else False,
+                             gridspec_kw={'height_ratios': stack})
     fig.subplots_adjust(left=.097, right=.983, bottom=bottom, top=1 - .43 / height,
-                        wspace=0 if sharey else .25)
-    for ax, letter, title in zip(axes, ('a)', 'b)'), titles):
+                        wspace=0 if sharey else .25, hspace=0)
+    axes = grid[0]
+    for ax, title in zip(axes, titles):
         ax.set_title(title, loc='left', size=9, pad=8)
+    for i, ax in enumerate(grid.flat):
+        letter = chr(97+i) + ')'
+        ax.tick_params(labelbottom=i >= grid.size-2)
         ax.tick_params(which='both', top=True, right=True, direction='in', width=.65)
         ax.tick_params(which='major', length=4.5, pad=3)
         ax.tick_params(which='minor', length=2.5)
         ax.tick_params(axis='x', length=2.5)
         ax.yaxis.set_minor_locator(AutoMinorLocator(5))
-        ax.annotate(letter, (0, 1), xycoords='axes fraction', xytext=(7, -9),
+        ax.annotate(letter, (0, 1), xycoords='axes fraction', xytext=(7, -6),
                     textcoords='offset points', va='top')
     caption = (r'PYTHIA-8.317; pp, $\sqrt{s}=13.6$ TeV' '\n'
                r'Hard $\mathrm{c\bar{c}}$, $\mathrm{b\bar{b}}$; '
                r'$\hat{p}_{\mathrm{T}}\geq 2$ GeV/$c$; $|\eta|\leq 4$')
-    axes[0].annotate(caption, (0, 1), xycoords='axes fraction', xytext=(23, -9),
+    if xlabel == ACTIVITY:
+        caption += '\n' + r'$N_{\mathrm{ch}}$: $p_{\mathrm{T}}>0.15$ GeV/$c$; $|\eta|\leq 4$'
+    axes[0].annotate(caption, (0, 1), xycoords='axes fraction', xytext=(23, -6),
                      textcoords='offset points', va='top', fontsize=8, linespacing=1.35)
     handles = [Line2D([], [], color=color, marker=marker, markersize=3.2,
                       markeredgewidth=0, linewidth=.6, label=tune)
                for tune, (color, marker, _) in TUNE_STYLES.items()]
-    axes[1].legend(handles=handles, loc='upper right', bbox_to_anchor=(.94, .97),
+    legend_left = len(stack) == 4
+    axes[1].legend(handles=handles, loc='upper left' if legend_left else 'upper right',
+                   bbox_to_anchor=(.08 if legend_left else .94, .97),
                    handlelength=1, handletextpad=.25, borderpad=.4,
                    labelspacing=.6, frameon=False)
     fig.text(.54, .11 / height, xlabel, ha='center', va='bottom')
-    return fig, axes
+    return fig, axes if len(stack) == 1 else grid
 
 
 def plot_categories(ax, tune, rows, field, *, scale=1):
@@ -219,8 +254,13 @@ def plot_categories(ax, tune, rows, field, *, scale=1):
             continue
         center = scale * row[field]
         se = row[field + '_se']
+        if se is None or se == 0:
+            # Sparse Bc channels have finite estimates with no useful precision.
+            ax.plot(i + offset, center, marker=marker, ms=3.5, markerfacecolor='none',
+                    markeredgecolor=color, markeredgewidth=.8, linestyle='none', zorder=3)
+            continue
         ax.hlines(center, i - .5, i + .5, color=color, linewidth=.6)
-        ax.errorbar(i + offset, center, yerr=None if se is None else scale * se,
+        ax.errorbar(i + offset, center, yerr=scale * se,
                     color=color, marker=marker, ms=3.2, markeredgewidth=0,
                     linestyle='none', elinewidth=.85, capsize=0, zorder=3)
     ax.set_xlim(-.5, len(rows) - .5)
@@ -236,29 +276,142 @@ def save_plot(fig, output, name):
         plt.close(fig)
 
 
+CHARM = {421: r'\bar{\mathrm{D}}^0', 411: r'\mathrm{D}^-', 431: r'\mathrm{D}_{\mathrm{s}}^-',
+         4122: r'\bar{\Lambda}_{\mathrm{c}}^-', 4112: r'\bar{\Sigma}_{\mathrm{c}}^0',
+         4212: r'\bar{\Sigma}_{\mathrm{c}}^-', 4222: r'\bar{\Sigma}_{\mathrm{c}}^{--}'}
+BEAUTY = {521: r'\mathrm{B}^-', 511: r'\bar{\mathrm{B}}^0',
+          531: r'\bar{\mathrm{B}}_{\mathrm{s}}^0', 541: r'\mathrm{B}_{\mathrm{c}}^-',
+          5122: r'\Lambda_{\mathrm{b}}^0', 5112: r'\Sigma_{\mathrm{b}}^-',
+          5212: r'\Sigma_{\mathrm{b}}^0', 5222: r'\Sigma_{\mathrm{b}}^+'}
+
+# Common scales within each comparison. Activity increases to the right.
+CLASSES_ASC = tuple(range(11, 0, -1))
+ACTIVITY = 'Multiplicity Percentile Interval (%)'
+ACTIVITY_PANELS = (
+    ('epsilon', 'deficit-evolution', r'$\epsilon_t$ (%)', (8, 30, 4), (.84, 1.34, .15)),
+    ('coverage', 'coverage-evolution', r'$D_t/S_t$ (%)', (25, 80, 10), (.84, 1.78, .25)),
+    ('baryon', 'baryon-evolution', r'$F_t$ (%)', (0, 48, 10), (.3, 11.8, 3)),
+)
+
+
+def panel(ax, limits, *, unity=False, labels=None):
+    from matplotlib.ticker import FixedLocator, MultipleLocator
+    lo, hi, step = limits
+    # Check the actual data limits, including the vertical jackknife bars.
+    low, high = ax.dataLim.intervaly
+    if low < lo or high > hi:
+        raise ValueError(f'Paper scale clips data or uncertainty: {low}, {high}')
+    ax.set_ylim(lo, hi)
+    # Shared panel borders need a little space between adjacent y labels.
+    pad = (hi-lo)*6.5 / (ax.get_window_extent().height * 72 / ax.figure.dpi)
+    ticks = MultipleLocator(step).tick_values(lo, hi)
+    ax.yaxis.set_major_locator(FixedLocator([v for v in ticks if lo+pad < v < hi-pad]))
+    if unity:
+        ax.axhline(1., color='#777777', lw=.7, ls=(0, (1, 4)), zorder=0)
+    if labels is None:
+        ax.set_xticks(range(11))
+        ax.set_xticklabels([CLASSES[i] for i in CLASSES_ASC], rotation=90, fontsize=8.5)
+    else:
+        ax.set_xticks(range(len(labels)))
+        ax.set_xticklabels(['$'+s+'$' for s in labels.values()], fontsize=9)
+        ax.tick_params(axis='x', pad=9)
+
+
+def activity_plots(tables, output):
+    def keyed(name):
+        return {(r['class_id'], r['trigger_pdg'], r['tune']): r for r in tables[name]}
+
+    absolute, relative = keyed('closure'), keyed('activity_ratios')
+    d, lc, b, lb = TRIGGER_LABELS
+    for field, name, label, scale, comparison in ACTIVITY_PANELS:
+        fig, grid = publication_panels((d+' trigger', b+' trigger'), ACTIVITY,
+                                       height=6.9, bottom=.125, stack=(3, 1.4, 3, 1.4))
+        for i, (pair, titles) in enumerate([((421, 521), (d, b)), ((4122, 5122), (lc, lb))]):
+            for j, (trigger, title) in enumerate(zip(pair, titles)):
+                upper, lower = grid[2*i, j], grid[2*i+1, j]
+                if i:
+                    upper.annotate(title+' trigger', (0, 1), xycoords='axes fraction',
+                                   xytext=(23, -6), textcoords='offset points', va='top')
+                for tune in TUNE_STYLES:
+                    rows = [absolute[c, trigger, tune] for c in CLASSES_ASC]
+                    plot_categories(upper, tune, rows, field, scale=100)
+                    if tune != 'Monash':
+                        rows = [relative[c, trigger, tune] for c in CLASSES_ASC]
+                        plot_categories(lower, tune, rows, field)
+                panel(upper, scale)
+                panel(lower, comparison, unity=True)
+                if not j:
+                    upper.set_ylabel(label)
+                    lower.set_ylabel('TUNE/Monash')
+        fig.align_ylabels(grid[:, 0])
+        save_plot(fig, output, name)
+
+
+def trigger_plots(tables, output):
+    rows = {(abs(r['os_meson_pdg']), r['class_id'], r['tune']): r
+            for r in tables['ratios'] if r['displayed']}
+    if (len(rows) != sum(r['displayed'] for r in tables['ratios']) or
+            len(rows) != 12*len(TUNE_STYLES)*(len(CHARM)+len(BEAUTY))):
+        raise ValueError('Incomplete or duplicate displayed channel domain')
+    d, lc, b, lb = TRIGGER_LABELS
+    titles = (lc+' trigger / '+d+' trigger', lb+' trigger / '+b+' trigger')
+    fields = (('K_raw', r'$K_a^{\mathrm{raw}}$'), ('K_corrected', r'$K_a^{\mathrm{corr}}$'))
+    fig, grid = publication_panels(titles, 'Associate Species (meson trigger)',
+                                   height=5.85, bottom=.13, stack=(1.18, 1))
+    for i, (field, label) in enumerate(fields):
+        for ax, labels in zip(grid[i], (CHARM, BEAUTY)):
+            for tune in TUNE_STYLES:
+                plot_categories(ax, tune, [rows[p, 0, tune] for p in labels], field)
+            panel(ax, (.4, 1.65, .25), unity=True, labels=labels)
+        grid[i, 0].set_ylabel(label+' (integrated)')
+    save_plot(fig, output, 'trigger-ratio')
+
+    fig, grid = publication_panels(titles, ACTIVITY, height=4.85, bottom=.18, stack=(2, 1))
+    for j, pdg in enumerate((4122, 5122)):
+        for tune in TUNE_STYLES:
+            points = [rows[pdg, c, tune] for c in CLASSES_ASC]
+            plot_categories(grid[0, j], tune, points, 'K_corrected')
+            plot_categories(grid[1, j], tune, points, 'C')
+        panel(grid[0, j], (.8, 1.7, .2), unity=True)
+        panel(grid[1, j], (.966, 1.025, .01), unity=True)
+    grid[0, 0].set_ylabel(r'$K_{\Lambda}^{\mathrm{corr}}$')
+    grid[1, 0].set_ylabel(r'$C=S_L/S_M$')
+    fig.align_ylabels(grid[:, 0])
+    save_plot(fig, output, 'trigger-activity')
+
+    for sector, labels in [('charm', CHARM), ('beauty', BEAUTY)]:
+        for kind, baryons in [('mesons', False), ('baryons', True)]:
+            subset = [p for p in labels if (p >= 1000) == baryons]
+            titles = tuple(label + '   (' + sector + ')' for _, label in fields)
+            fig, grid = publication_panels(titles, ACTIVITY, height=1.6*len(subset)+1.65,
+                                           bottom=.11 if len(subset)==4 else .135,
+                                           stack=(1.35,)+(1,)*(len(subset)-1))
+            for i, pdg in enumerate(subset):
+                # The same range on the raw and normalised sides of each row.
+                if pdg == 541:
+                    limits = (-.6, 4.6, 1)
+                elif baryons:
+                    limits = (.1, 2.8, .5) if sector=='beauty' else (.34, 2.36, .5)
+                else:
+                    limits = (.73, 1.49, .2) if pdg==531 else (.755, 1.245, .1)
+                for ax, (field, _) in zip(grid[i], fields):
+                    for tune in TUNE_STYLES:
+                        plot_categories(ax, tune, [rows[pdg, c, tune] for c in CLASSES_ASC], field)
+                    panel(ax, limits, unity=True)
+                grid[i, 0].set_ylabel('$'+labels[pdg]+'$', rotation=0, labelpad=10,
+                                      fontsize=10, va='center')
+            fig.align_ylabels(grid[:, 0])
+            save_plot(fig, output, 'channels-'+sector+'-'+kind)
+
+
 def write_plots(tables, output):
     import matplotlib.pyplot as plt
     from matplotlib.ticker import MultipleLocator
 
     closure = {(r['class_id'], r['trigger_pdg'], r['tune']): r for r in tables['closure']}
-    ratios = {(abs(r['os_meson_pdg']), r['tune']): r for r in tables['ratios']
-              if r['displayed'] and r['class_id'] == 0}
-    d, lc, b, lb = TRIGGER_LABELS
     with plt.rc_context(PUBLICATION_STYLE):
-        fig, axes = publication_panels((d + ' trigger', b + ' trigger'),
-                                       'Multiplicity percentile (%)', height=3.2, bottom=.26)
-        for ax, trigger in zip(axes, (421, 521)):
-            for tune in TUNE_STYLES:
-                rows = [closure[i, trigger, tune] for i in range(1, 12)]
-                plot_categories(ax, tune, rows, 'baryon', scale=100)
-            ax.set_xticks(range(11))
-            ax.set_xticklabels([c.replace('-', '–') for c in CLASSES[1:]],
-                               rotation=60, fontsize=8)
-            ax.set_ylim(0, 45)
-            ax.yaxis.set_major_locator(MultipleLocator(10))
-        axes[0].set_ylabel('Baryonic share (%)')
-        save_plot(fig, output, 'baryon-evolution')
-
+        activity_plots(tables, output)
+        trigger_plots(tables, output)
         fig, axes = publication_panels(('Closure deficit', 'Displayed share'),
                                        'Trigger Species', height=2.95, bottom=.22, sharey=False)
         for ax, field, label, limits, step in (
@@ -273,31 +426,6 @@ def write_plots(tables, output):
             ax.set_ylim(*limits)
             ax.yaxis.set_major_locator(MultipleLocator(step))
         save_plot(fig, output, 'integrated')
-
-        titles = (lc + ' trigger / ' + d + ' trigger', lb + ' trigger / ' + b + ' trigger')
-        fig, axes = publication_panels(titles, 'Associate Species (meson trigger)',
-                                       height=3.8, bottom=.2)
-        # For beauty the two triggers have opposite beauty signs. Label the
-        # denominator associates consistently with the definition in the text.
-        charm = {421: r'\bar{\mathrm{D}}^0', 411: r'\mathrm{D}^-', 431: r'\mathrm{D}_{\mathrm{s}}^-',
-                 4122: r'\bar{\Lambda}_{\mathrm{c}}^-', 4112: r'\bar{\Sigma}_{\mathrm{c}}^0',
-                 4212: r'\bar{\Sigma}_{\mathrm{c}}^-', 4222: r'\bar{\Sigma}_{\mathrm{c}}^{--}'}
-        beauty = {521: r'\mathrm{B}^-', 511: r'\bar{\mathrm{B}}^0',
-                  531: r'\bar{\mathrm{B}}_{\mathrm{s}}^0', 541: r'\mathrm{B}_{\mathrm{c}}^-',
-                  5122: r'\Lambda_{\mathrm{b}}^0', 5112: r'\Sigma_{\mathrm{b}}^-',
-                  5212: r'\Sigma_{\mathrm{b}}^0', 5222: r'\Sigma_{\mathrm{b}}^+'}
-        for ax, labels in zip(axes, (charm, beauty)):
-            ax.axhline(1., color='#777777', lw=.7, ls=(0, (1, 4)), zorder=0)
-            for tune in TUNE_STYLES:
-                rows = [ratios[pdg, tune] for pdg in labels]
-                plot_categories(ax, tune, rows, 'K_corrected')
-            ax.set_xticks(range(len(labels)))
-            ax.set_xticklabels(['$' + label + '$' for label in labels.values()], fontsize=9)
-            ax.tick_params(axis='x', pad=10)
-            ax.yaxis.set_major_locator(MultipleLocator(.25))
-            ax.set_ylim(.4, 1.6)
-        axes[0].set_ylabel(r'$K_a^{\mathrm{corr}}$ (integrated)')
-        save_plot(fig, output, 'trigger-ratio')
 
 
 def export(source, output):

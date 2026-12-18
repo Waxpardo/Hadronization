@@ -1,5 +1,6 @@
 """Generate the standalone paper note from verified full-flavour tables."""
 import csv
+import math
 import subprocess
 from pathlib import Path
 
@@ -35,6 +36,25 @@ def ratio_cell(row, field, support):
     return value(row, field)
 
 
+def pooled_intervals(ratios):
+    """Count nominal two-sided Bonferroni exclusions for the complete pooled family."""
+    rows = [r for r in ratios if r['class_id'] == '0' and r['displayed'] == 'True']
+    keys = {(r['tune'], r['sector'], r['os_meson_pdg']) for r in rows}
+    if len(rows) != 45 or len(keys) != 45:
+        raise ValueError('Incomplete displayed integrated ratio family')
+    above = below = 0
+    for row in rows:
+        if row['K_corrected_status'] != 'valid':
+            raise ValueError('Unresolved integrated ratio')
+        center, se = float(row['K_corrected']), float(row['K_corrected_se'])
+        if not (math.isfinite(center) and math.isfinite(se) and se > 0):
+            raise ValueError('Unresolved integrated ratio')
+        half_width = 4.705767377790803 * se  # t_9(1-0.05/90)
+        above += center - half_width > 1
+        below += center + half_width < 1
+    return above, below
+
+
 def build(directory):
     root = Path(directory)
 
@@ -64,24 +84,17 @@ def build(directory):
     center, se = (float(beauty[0][field]) for field in ('K_corrected', 'K_corrected_se'))
     if not center - 4.705767377790803 * se <= 1 < center - 3.36420343243999 * se:
         raise ValueError('Reassess the family-size sensitivity')
-    text = r"""We summed the signed balancing yields over eligible open-heavy species,
-including excited states and mixed charm--beauty hadrons in each applicable
-flavour sector. We count each hadron once per sector. The deficit
-$\epsilon_t=1-\sum_a Y_{t,a}$ is positive in all 144 tune, trigger and
-multiplicity selections. The smallest simultaneous lower bound is
-""" + f'{minimum:.4f}' + r""" using a one-sided 95\% Bonferroni construction with
-a Student reference distribution with nine degrees of freedom.
-The deficit depends on selection and on counting multiply heavy hadrons
-once. Its interpretation as a pure acceptance loss requires additional controls.
-
-For $D^0$ and $B^+$ triggers the baryonic share is larger in the highest
-activity class than in the lowest for SJ and CP. After normalization by
-the full balancing yield, the six integrated $\Lambda$ partner ratios
-between baryon and meson triggers have central values above unity.
-These comparisons are exploratory. For Monash beauty the two-sided
-95\% Bonferroni interval includes unity when the family comprises
-all 45 displayed integrated ratios instead of the six $\Lambda$ ratios.
-The uncertainties describe finite Monte Carlo statistics only.
+    above, below = pooled_intervals(ratios)
+    text = r"""All 144 selections have positive closure deficits. The smallest
+one-sided 95\% Bonferroni lower bound is """ + f'{minimum:.4f}' + r""" with a
+$t_9$ reference. Counting each open-heavy hadron once per sector makes
+$\epsilon_t$ sensitive to multiply heavy species as well as acceptance.
+A common composition predicts a raw ratio $C=S_L/S_M$ and a normalised
+double ratio of unity wherever defined. Among 45 displayed integrated
+double ratios, exploratory two-sided 95\% Bonferroni intervals lie above
+unity for """ + str(above) + ' and below for ' + str(below) + r""".
+The Monash beauty $\Lambda$ interval includes unity in this family.
+Errors describe finite simulation statistics only.
 """
     (root/'suggested-results.tex').write_text(text)
     pages = [r"""\documentclass[10pt]{article}
@@ -117,39 +130,100 @@ The integrated shares below are dimensionless.""",
              table(['Tune','Trigger','Baryons','Mesons'],
                    [[r['tune'],LABEL[r['trigger_pdg']],value(r,'baryon'),value(r,'meson')]
                     for r in integrated]),
-             r"""\includegraphics[width=\linewidth]{plots/baryon-evolution.pdf}
-The highest multiplicity is on the left. Percentiles are determined
-separately for each tune using final charged non-heavy particles with
-$p_T>0.15$ GeV/$c$ and $|\eta|\le4$. Whole ties enter the lower-activity
-class. The integrated result pools counts before normalization.
+             r"""Percentiles are determined separately for each tune using final charged
+non-heavy particles with $p_{\rm T}>0.15$ GeV/$c$ and $|\eta|\le4$. Whole
+ties enter the lower-activity class. The integrated result pools counts
+before normalisation.
+\subsection*{Factorisation of the signed yields}
+Let $L$ and $M$ denote the $\Lambda$ and meson triggers. The opposite-flavour
+associate for $L$ is $a$, and for $M$ it is $a'=a$ in charm and $a'=\bar a$
+in beauty. At fixed tune, flavour and activity, consider
+\[
+H_0:\quad Y_{L,a}=(1-\epsilon_L)f_a,\qquad
+Y_{M,a'}=(1-\epsilon_M)f_a,\qquad \sum_a f_a=1 .
+\]
+The hypothesis allows the two triggers to have different overall yields.
+In the idealised case of independent fragmentation of a single open
+charm pair with species-independent acceptance, $f_a$ represents
+$f(\bar c\to a)$. Here it denotes a common signed composition.
+The deficit includes the counting convention for multiply heavy hadrons.
+\[
+ K_a^{\rm raw}=\frac{Y_{L,a}}{Y_{M,a'}},\qquad
+ C=\frac{1-\epsilon_L}{1-\epsilon_M}=\frac{S_L}{S_M},\qquad
+ K_a^{\rm corr}=\frac{Y_{L,a}/S_L}{Y_{M,a'}/S_M}=\frac{K_a^{\rm raw}}{C}.
+\]
+Wherever the ratios are defined, $H_0$ predicts $K_a^{\rm raw}=C$ and
+$K_a^{\rm corr}=1$. Normalisation alone fixes the sum of shares for each
+trigger. It does not enforce equality channel by channel.
+Species-dependent acceptance and differences in class weights can survive.
 \subsection*{Statistical prescription}
 For each tune we omit each of ten original blocks of ten million events
 in turn. We recompute boundaries, denominators and nonlinear functions
 jointly for both triggers. With deletion mean $\bar x$ the covariance is
 $\frac9{10}\sum_i(x_{-i}-\bar x)(x_{-i}-\bar x)^T$.
-The central values use the complete sample. Independent tunes use
-separate blocks. No model or detector uncertainty is included.
-\clearpage\section*{Dependence on trigger species}
-Let $L$ and $M$ denote Lambda and meson triggers.
-For charm $a'=a$. For beauty $a'=\bar a$ because the triggers have
-opposite beauty signs. The plot labels refer to $M$.
-\[
-K^{\rm raw}_a=Y_{L,a}/Y_{M,a'},\qquad C=S_L/S_M,\qquad
-K^{\rm corr}_a=b_{L,a}/b_{M,a'}=K^{\rm raw}_a/C.
-\]
+The central values use the complete sample. For tune-to-Monash ratios,
+we vary one tune at a time and add the two variance contributions.
+No model or detector uncertainty is included.
+\clearpage\section*{Raw and normalised trigger ratios}
 \includegraphics[width=\linewidth]{plots/trigger-ratio.pdf}
-\subsection*{Correction factors}"""]
+
+The upper panels show raw ratios, the lower panels normalised double
+ratios. Dotted lines mark unity. The raw prediction is the tune-dependent
+$C$. Labels denote associates of $M$. Horizontal lines span a category and
+vertical bars indicate one paired jackknife standard error.
+\subsection*{Relative normalisations}"""]
     lookup = {(r['class_id'],r['sector'],r['tune']):r for r in corrections}
-    pages.append(table(['Percentile','Sector','Monash','SJ','CP'],
-        [[lookup[j,s,'SJ']['percentile'].replace('-','--'),s] +
-         [value(lookup[j,s,u],'C') for u in ('Monash','SJ','CP')]
-         for j in ('0','1','6','10') for s in ('charm','beauty')]))
-    pages.append(r"""The machine-readable tables contain all classes and channels.
-Undefined ratios have no pooled denominator. Unstable ratios have a
-central estimate but no accepted uncertainty. A zero net yield can arise
-from cancellation or absence of observed pairs. See the support column
-in \texttt{partners.csv}.""")
-    for j in ('0','1','6','10'):
+
+    def factors(classes):
+        return table(['Percentile (\\%)','Sector','Monash','SJ','CP'],
+            [[lookup[j,s,'SJ']['percentile'].replace('-','--'),s] +
+             [value(lookup[j,s,u],'C') for u in ('Monash','SJ','CP')]
+             for j in classes for s in ('charm','beauty')])
+
+    pages.append(factors(['0']))
+    for name, title in [('deficit', r'Closure deficit $\epsilon_t$'),
+                        ('coverage', r'Displayed fraction $D_t/S_t$'),
+                        ('baryon', r'Baryonic share $F_t$')]:
+        pages.extend([r'\clearpage\section*{'+title+' by activity}',
+                      r'\includegraphics[width=\linewidth]{plots/'+name+'-evolution.pdf}',
+                      r"""Activity increases to the right. Upper pairs of panels show meson
+triggers and lower pairs show baryon triggers. Each pair gives percentages
+above the ratio of each alternative tune to Monash. Horizontal lines
+span the categories. Vertical bars show one jackknife standard error,
+sometimes smaller than a marker. Dotted lines mark unity.
+The lower-panel estimates are in \texttt{tables/activity\_ratios.csv}."""])
+    pages.extend([r"""\clearpage\section*{Trigger dependence by activity}
+\includegraphics[width=\linewidth]{plots/trigger-activity.pdf}
+
+The upper panels compare normalised $\Lambda$-partner shares in charm
+and beauty. The lower panels show the relative normalisation $C$ for
+all channels. Dotted lines indicate unity and vertical bars show one
+jackknife standard error.""", factors(['1','6','10'])])
+    for sector in ('charm','beauty'):
+        for kind in ('mesons','baryons'):
+            pages.extend([r'\clearpage\section*{'+sector.capitalize()+' '+kind+' by activity}',
+                          r'\includegraphics[width=\linewidth]{plots/channels-'+sector+'-'+kind+'.pdf}',
+                          r"""Each row corresponds to the indicated associate of the meson trigger.
+Raw ratios (left) have a factorisation prediction of $C$. Normalised
+double ratios (right) have a prediction of unity. Dotted lines mark unity.
+Vertical bars show one paired jackknife standard error."""])
+            if (sector,kind)==('beauty','mesons'):
+                pages.append(r"""Open markers flag $B_c$ values with an unstable denominator
+or zero numerator support. No precision is assigned to those points.
+The $B_c$ panel has its own scale.""")
+    classes = [str(i) for i in range(1,12)]
+    pages.extend([r'\clearpage\section*{Relative normalisations in all classes}',
+                  r'The raw prediction under factorisation is $C=S_L/S_M$ for each tune and class.',
+                  factors(classes)])
+    for pdg, label in LABEL.items():
+        rows = [r for r in closure if r['class_id'] != '0' and r['trigger_pdg'] == pdg]
+        pages.extend([r'\clearpage\section*{'+label+' triggers by activity}',
+                      r"""All entries are dimensionless. Errors are one jackknife standard error.
+The mesonic share is $1-F_t$ with the same error as $F_t$.""",
+                      table([r'Class (\%)','Tune',r'$S_t$',r'$\epsilon_t$',r'$D_t/S_t$',r'$F_t$'],
+                            [[r['percentile'].replace('-','--'),r['tune']] +
+                             [value(r,k) for k in ('S','epsilon','coverage','baryon')] for r in rows])])
+    for j in ['0', *classes]:
         rows = [r for r in ratios if r['class_id']==j and r['displayed']=='True']
         if len(rows) != 45:
             raise ValueError('Incomplete displayed comparison')

@@ -50,3 +50,49 @@ class PresentationTest(unittest.TestCase):
         row.update(K='1', K_status='valid')
         with self.assertRaises(ValueError):
             ratio_cell(row, 'K', {key:'no_pairs'})
+
+    def test_activity_panels_vary_one_tune_at_a_time(self):
+        from pipeline.epjc.presentation import ALIASES, TRIGGERS, activity_ratios
+        # Identical deletions in two independent samples cannot cancel.
+        sample = dict(center=.5, delete_one=[.49, .51]*5, center_status='AVAILABLE',
+                      uncertainty_status='AVAILABLE', reasons=[])
+        item = dict(epsilon=sample, displayed_fraction=sample, baryon_fraction=sample)
+        groups = {(c, p, t): item for c in range(1, 12) for p in TRIGGERS for t in ALIASES}
+        rows = activity_ratios(groups)
+        self.assertEqual(len(rows), 88)
+        expected = 3 * (.02**2 + ((.5/.49 - .5/.51)/2)**2)**.5
+        for row in rows:
+            for field in ('epsilon', 'coverage', 'baryon'):
+                self.assertEqual(row[field], 1)
+                self.assertAlmostEqual(row[field+'_se'], expected)
+        sample['delete_one'][0] = 0
+        with self.assertRaisesRegex(ValueError, 'Unresolved'):
+            activity_ratios(groups)
+
+    def test_pooled_intervals_exclude_other_classes_and_unreported_species(self):
+        from pipeline.epjc.paper import pooled_intervals
+        rows = [dict(tune='SJ', sector='charm', os_meson_pdg=str(p), class_id='0',
+                     displayed='True', K_corrected_status='valid',
+                     K_corrected_se='0.01', K_corrected=str(1 + .01*(p-22)))
+                for p in range(45)]
+        self.assertEqual(pooled_intervals(rows + [dict(rows[0], class_id='1'),
+                                                  dict(rows[0], displayed='False')]), (18, 18))
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            pooled_intervals(rows[:-1] + [rows[0]])
+        rows[0]['K_corrected_se'] = '0'
+        with self.assertRaisesRegex(ValueError, 'Unresolved'):
+            pooled_intervals(rows)
+
+    def test_no_precision_markers_and_plot_bounds(self):
+        try:
+            from matplotlib.figure import Figure
+        except ImportError:
+            self.skipTest('Matplotlib unavailable')
+        from pipeline.epjc.presentation import plot_categories, panel
+        ax = Figure().subplots()
+        rows = [dict(x=1., x_se=None), dict(x=0., x_se=0.), dict(x=None, x_se=None)]
+        plot_categories(ax, 'SJ', rows, 'x')
+        self.assertEqual([line.get_markerfacecolor() for line in ax.lines], ['none', 'none'])
+        plot_categories(ax, 'CP', [dict(x=1., x_se=.3)], 'x')
+        with self.assertRaisesRegex(ValueError, 'clips'):
+            panel(ax, (-1, 1.2, .2))
