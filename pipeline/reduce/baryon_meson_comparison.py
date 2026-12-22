@@ -129,8 +129,8 @@ def read_parent_binding(path, expected_root_sha, expected_value_sha):
                 str(bindings.schema) != metadata.get("payload_schema")):
             raise ValueError("baryon/meson parent typed binding differs")
         campaign = ("FULL_ACCEPTED_CAMPAIGN" if
-                    str(bindings.admission_qualification) ==
-                    "FULL_ACCEPTED_DOMAIN_CLOSED" else "PARTIAL_SAMPLE")
+                    str(bindings.admission_qualification) in
+                    p.FULL_QUALIFICATIONS else "PARTIAL_SAMPLE")
         return dict(schema=metadata["payload_schema"],
             science_content_sha256=metadata["science_content_sha256"],
             campaign_state=campaign, artifact_binding=binding)

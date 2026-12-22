@@ -4,9 +4,9 @@
 
 ## Choose an entry point
 
-Use [reference reproduce](reproducibility.md#reproduce-from-retained-merged-data) to run
-the retained paper reduction, full-flavour A–D calculation, rendering and
-package verification together. The [saved figure commands](reproducibility.md#open-or-render-saved-results)
+To recalculate the paper, [start with raw events](reproducibility.md#rebuild-from-accepted-raw-files)
+or [use the retained production](reproducibility.md#reproduce-from-retained-merged-data).
+Both paths use the same reduction, balance estimators, renderer and package checks. The [saved figure commands](reproducibility.md#open-or-render-saved-results)
 also work without access to the raw event files.
 
 Use the [researcher handover guide](quickstart.md) to verify or browse the
@@ -81,11 +81,11 @@ Create an immutable analysis plan with a byte target:
 ```sh
 ./hadronization analyze plan \
   --raw-root "${RAW_ROOT:?}" --work-root "$RUN_ROOT/analyze-work" \
-  --output-root "$RUN_ROOT/analyzed" --plan "$RUN_ROOT/analysis-plan.json" \
+  --output-root "$RUN_ROOT/analyzed" --plan "$RUN_ROOT/analyze-work/analysis-plan.json" \
   --target-bytes 500000000
-./hadronization analyze explain --plan "$RUN_ROOT/analysis-plan.json"
-./hadronization analyze run --plan "$RUN_ROOT/analysis-plan.json" --jobs 1
-./hadronization analyze verify --plan "$RUN_ROOT/analysis-plan.json"
+./hadronization analyze explain --plan "$RUN_ROOT/analyze-work/analysis-plan.json"
+./hadronization analyze run --plan "$RUN_ROOT/analyze-work/analysis-plan.json" --jobs 1
+./hadronization analyze verify --plan "$RUN_ROOT/analyze-work/analysis-plan.json"
 ```
 
 The byte target controls deterministic whole-source packing. It is an estimate, not a hard limit on resulting ROOT file size. Optional measured rates refine the estimate. Every output shard has a ROOT file and a matching PASS receipt.

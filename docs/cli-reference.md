@@ -21,6 +21,7 @@ Use `run` for a new comparison, `results` for archived numbers and `plot` for fi
 | Command | Guide |
 |---|---|
 | `./hadronization run` with optional `--figures DIR` and repeated `--page STEM` | [Raw or analyzed input, independent η windows and tune selection](studies.md) |
+| `./hadronization run --replay --raw RAW --output DIR` | [Rebuild the reference campaign](reproducibility.md#rebuild-from-accepted-raw-files). Use `--check` in place of `--output DIR` for an inventory. |
 | `./hadronization run --replay --output DIR` | [Full replay from the attested reduction or merge](reproducibility.md) |
 | `./hadronization plot list`, `render`, `verify` | [Saved results and verified studies](#hadronization-plot-list) |
 | `./hadronization study run`, `verify`, `inspect`, `contrasts`, `plot` | [Study configuration and examples](studies.md) |

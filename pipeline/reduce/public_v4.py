@@ -189,13 +189,8 @@ def _full_preflight(source, closure, snapshot):
                 {'activity', 'closure', 'kinematics', 'pairs', 'triggers'}
                 for part in source.index['partitions'])):
         raise ValueError('full v4 release requires complete physical MERGED collection')
-    if (closure['qualification'] != 'FULL_ACCEPTED_DOMAIN_CLOSED'
-            or not closure['domain_complete']
-            or any(closure[key] is None for key in (
-                'work_sha256', 'collector_closure_sha256',
-                'external_pins_sha256', 'acquisition_manifest_sha256',
-                'campaign_sha256'))):
-        raise ValueError('full v4 release lacks independently pinned site/source closure')
+    if not p.complete_admission(closure):
+        raise ValueError('full v4 release lacks verified campaign closure')
     if snapshot['status'] != 'COMMITTED_SOURCE':
         raise ValueError('full v4 release lacks a committed source ledger')
     return True

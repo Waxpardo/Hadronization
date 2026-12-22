@@ -70,11 +70,15 @@ def binding(folder, source, pages=None):
                 source_sha256=source_pins())
 
 
-def verify_members(folder, record, root_sha, numerical_sha=None, *, archived=False):
+def verify_members(folder, record, root_sha, numerical_sha=None, *, collection_sha=None, archived=False):
     """Recreate numerical tables from the bound counts, including ratio deletions."""
     _, source, tables = read(folder/INPUT, record['sha256'], root_sha)
     if numerical_sha is not None and source['numerical_package_manifest_sha256'] != numerical_sha:
         raise ValueError('Balance and reduction package pins differ')
+    if collection_sha is not None:
+        from pipeline.reduce.balance.published import PUBLISHED_MERGE
+        if source.get('merged_index_sha256', PUBLISHED_MERGE) != collection_sha:
+            raise ValueError('Balance and reduction collection pins differ')
     pages = record['pages']
     if archived:
         # The caller authenticated this exact archived receipt, including its renderer.

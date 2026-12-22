@@ -30,6 +30,8 @@ class BalanceFigures(unittest.TestCase):
             with patch.object(workflow, 'table_rows', return_value=tables), \
                     patch.object(workflow, 'standardized', return_value=tables['standardized']):
                 workflow.verify_members(root, record, 'physical', 'numerical')
+                with self.assertRaisesRegex(ValueError, 'collection pins differ'):
+                    workflow.verify_members(root, record, 'physical', collection_sha='new-merge')
                 with patch.object(workflow, 'source_pins', return_value={'presentation': 'changed'}):
                     with self.assertRaisesRegex(ValueError, 'binding differs'):
                         workflow.verify_members(root, record, 'physical', 'numerical')

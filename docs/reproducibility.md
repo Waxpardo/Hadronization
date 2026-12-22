@@ -32,11 +32,39 @@ For all A–D figures, replace the two page selectors with `--role balancing.ful
 
 The original manifest pair under `data/accepted` preserves the 71-page selection for `plot verify-historical` without duplicating the payload.
 
+## Rebuild from accepted raw files
+
+Use this route to recalculate all paper observables from the fixed 300M-event sample. For a different tune, event limit or η selection use a [tune study](studies.md). To change a figure without rescanning events, [render saved results](#open-or-render-saved-results).
+
+Start from a clean committed checkout with the [reference runtime](installation.md). Set `RAW` to the directory containing the three tune directories and `NEW_RUN` to a new path outside the checkout and input data. The published package in the checkout supplies comparison targets. The original production directory is unnecessary on this route.
+
+```sh
+source ./setup.sh
+./hadronization doctor --task reference
+./hadronization run --replay --raw "$RAW" --check
+```
+
+The check reads the campaign metadata and checks all file sizes. Analysis verifies each raw file against its accepted SHA-256. The complete run requires substantial compute time and storage. The historical analysis, query and merge ROOT files together occupy about 240 GB before temporary files, verification and output. Use a compute allocation. Set `JOBS` to the number of workers available to this process, from 1 to 32.
+
+```sh
+./hadronization run --replay --raw "$RAW" --jobs "$JOBS" --output "$NEW_RUN"
+```
+
+The rebuild uses the analysis-time campaign descriptor in `data/accepted/campaign.json`. It reconstructs the pinned 323-shard plan and verifies its digest before binding local paths. The serialized historical paths contribute to the scientific request identity. No file is opened through those paths. Rebuilt inputs have their own physical hashes and the qualification `RAW_REBUILD_VERIFIED`. Only the original site records can establish historical site admission.
+
+Keep the intermediate directory in place and preserve the printed execution digest independently. To repeat the reduction and plotting from a completed rebuild, set `PIN` to that digest and choose a fresh `NEXT_RUN`.
+
+```sh
+./hadronization run --replay --rebuilt "$NEW_RUN/rebuild/execution-attestation.json" \
+  --rebuilt-sha "$PIN" --output "$NEXT_RUN"
+```
+
 ## Reproduce from retained merged data
 
 Run on a compute node with the attested merge, support shards and original
 execution inputs. Set up the [site runtime](usage.md) and use a fresh path.
 
+    ./hadronization run --replay --check
     ./hadronization run --replay --output "$NEW_RUN"
 
 This verifies the reduction, nine exports and physical parents, extracts

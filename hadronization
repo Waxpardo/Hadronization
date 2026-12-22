@@ -14,28 +14,40 @@ import time
 ROOT = Path(__file__).resolve().parent
 
 
+def repository_head():
+    if not (ROOT / ".git").exists():
+        raise ValueError("use a Git checkout with a committed HEAD")
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "--verify", "--short=12", "HEAD^{commit}"],
+            stderr=subprocess.DEVNULL, text=True).strip()
+    except subprocess.CalledProcessError as error:
+        raise ValueError("Git checkout has no readable HEAD commit") from error
+
+
 def doctor(task=None):
+    modules, tools = requirements(task)
     try:
         study = json.loads((ROOT / "config/study.json").read_text(encoding="utf-8"))
         campaign = json.loads((ROOT / "data/campaign.json").read_text(encoding="utf-8"))
-        sys.path.insert(0, str(ROOT / "pipeline/generate"))
-        import runtime as runtime_contract
         if task:
-            # Replotting and analysis of existing samples do not require PYTHIA.
-            runtime = dict(diagnostics=["ROOT=" + (shutil.which("root-config") or "unavailable")],
+            root_config = shutil.which("root-config") if "root-config" in tools else None
+            runtime = dict(diagnostics=["ROOT=" + root_config] if root_config else [],
                            site_configured=(ROOT / "config/site.conf").is_file())
         else:
+            from pipeline.generate import runtime as runtime_contract
             runtime = runtime_contract.resolve()
-    except (OSError, ValueError, json.JSONDecodeError) as error:
+    except (OSError, ValueError) as error:
         print("REQUIRED configuration: FAIL ({})".format(error))
         return 1
-    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
-                          capture_output=True, text=True).stdout.strip()
+    repository_ok = True
+    if task in (None, "reference"):
+        try:
+            print("REQUIRED repository: OK ({})".format(repository_head()))
+        except (OSError, ValueError) as error:
+            print("REQUIRED repository: FAIL ({})".format(error))
+            repository_ok = False
     python_ok = sys.version_info >= (3, 9)
-    # A linked worktree has a .git file, while a primary checkout has a
-    # directory.  Both are valid repository roots for the public commands.
-    repository_ok = (ROOT / ".git").exists()
-    print("REQUIRED repository: {} ({})".format("OK" if repository_ok else "FAIL", head))
     print("REQUIRED configuration: {} / {}".format(
         study.get("schema"), campaign.get("schema")))
     print("REQUIRED Python: {} ({})".format("OK" if python_ok else "FAIL", sys.version.split()[0]))
@@ -44,7 +56,6 @@ def doctor(task=None):
     print("RUNTIME site: {}".format(
         ROOT / "config/site.conf" if runtime["site_configured"] else "portable defaults"))
     if task:
-        modules, tools = requirements(task)
         missing = [tool for tool in tools if not shutil.which(tool)]
         for name in modules:
             probe = subprocess.run([sys.executable, "-B", "-c", "import " + name], capture_output=True)
@@ -176,7 +187,7 @@ def generate(submit, purpose):
 STAGES = {
     "analyze": ("analyze/run.py", "prepare and verify analysis shards"),
     "query": ("query/run.py", "build and verify ROOT query shards"),
-    "collection": ("query/collection.py", "create or verify a collection locator"),
+    "collection": ("query.collection", "create or verify a collection locator"),
     "fine": ("query.fine", "verify and export signed-species content"),
     "merge": ("query/merge.py", "build or verify the merged collection"),
     "condor": ("query/condor.py", "operate an admitted query DAG"),
@@ -199,12 +210,14 @@ SCIENCE = {
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        prog="hadronization", description="Compare heavy-flavour hadronisation tunes. Production stages run in order "
-                    "from generate through analyze, query, merge and reduce to plot.",
-        epilog="Start with results list or plot list. Use run --help for new samples.")
+        prog="hadronization", description="Compare heavy-flavour hadronisation tunes.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Saved results and figures        results list or plot list\n"
+               "Raw or analyzed tune samples     run --help\n"
+               "Paper replay from retained data  run --replay --help")
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     for command, description in [
-            ("run", "analyse a sample or use --replay for the reference campaign"),
+            ("run", "compare raw or analyzed samples, or replay with --replay"),
             ("plot", "list, render and verify specific figures"),
             ("results", "list, inspect, export and verify saved results"),
             ("data", "inspect and verify retained data"),
@@ -213,7 +226,7 @@ def build_parser():
     health = sub.add_parser("doctor", help="check runtime capabilities")
     health.add_argument("--task", type=lambda value: "reference" if value == "paper" else value,
                         choices=("study", "inspect", "figures", "render", "reference"),
-                        help="fail when dependencies for this task are absent")
+                        help="check task dependencies, including a Git checkout for reference replay")
     producer = sub.add_parser("generate", help="describe nominal generation work")
     producer.add_argument("--submit", action="store_true", help="contact the configured scheduler")
     producer.add_argument("--purpose", choices=("inventory", "continuation", "recovery", "new"))

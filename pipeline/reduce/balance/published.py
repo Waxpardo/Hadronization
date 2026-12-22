@@ -1,5 +1,6 @@
-"""Read exact signed fine-yield parents from the pinned published ROOT file."""
+"""Read exact signed fine-yield parents from a verified paper reduction."""
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -11,13 +12,12 @@ from pipeline.dataset import ROOT, sha
 from pipeline.results import open_results
 from pipeline.reduce.archive_v4 import _decode_nodes
 from .analysis import build
-from .extract_mixed import extract
+from .extract_mixed import PUBLISHED_MERGE, RAW_REBUILD, extract
 from .catalog import PIN
 
 PUBLISHED_ROOT_SHA256 = 'f70cb537abce0ba0646320d266ae946b95e33fa4e4dd59e49f7f33b0c78af4f4'
 PUBLISHED_SCIENCE_SHA256 = '6d60b120ee9d650ce1e4bf0ddfab973a81e460eef122ba215a5533226167b007'
 SCIENTIFIC_REQUEST = '30825f5e41e33a4cd2b027f5e5ba1bdb2c2942162c979ebbe2ef9bdfc25eb83d'
-PUBLISHED_MERGE = '2ed126cfeb209207f3b5001b74f958023ee5874dd00600d9dd453ecc785c0844'
 TRIGGERS = {421, 4122, 521, 5122}
 ROLES = {'balancing.integrated.charm', 'balancing.activity.charm',
          'balancing.integrated.beauty', 'balancing.activity.beauty'}
@@ -61,12 +61,29 @@ def read_fresh(directory, numerical_sha, merged_sha):
         raise ValueError('fresh reduction science identity differs from published')
     if report['collection_index_sha256'] != merged_sha:
         raise ValueError('merged index digest differs from the verified reduction parent')
-    if (merged_sha != PUBLISHED_MERGE or
-            value['scientific_request_sha256'] != SCIENTIFIC_REQUEST or
+    if (value['scientific_request_sha256'] != SCIENTIFIC_REQUEST or
             report['scientific_request_sha256'] != SCIENTIFIC_REQUEST or
             value['request_sha256'] != report['request_sha256']):
         raise ValueError('fresh scientific request or collection identity differs')
-    return _select(value, report['root']['root_sha256']), value
+    closure = value.get('admission_closure', {})
+    rebuilt = closure.get('qualification') == RAW_REBUILD
+    if rebuilt:
+        if (merged_sha == PUBLISHED_MERGE or
+                closure.get('collection_index_sha256') != merged_sha or
+                value['artifact_binding']['collection_index_sha256'] != merged_sha or
+                value['campaign_state'] != 'FULL_ACCEPTED_CAMPAIGN'):
+            raise ValueError('raw rebuild parent binding differs')
+    elif merged_sha != PUBLISHED_MERGE:
+        raise ValueError('merged index lacks a matching verified raw rebuild')
+    selected = _select(value, report['root']['root_sha256'])
+    if rebuilt:
+        # Carry the short parent records so a portable balance can prove the
+        # new merge binding against the same numerical manifest at packaging.
+        manifest = (directory / 'package-manifest.json').read_bytes()
+        if hashlib.sha256(manifest).hexdigest() != numerical_sha:
+            raise ValueError('raw rebuild numerical manifest changed')
+        selected['raw_rebuild'] = dict(manifest=json.loads(manifest), report=report, admission=closure)
+    return selected, value
 
 
 def _select(value, root_sha):
@@ -135,11 +152,15 @@ def main(argv=None):
                     raise ValueError('output is inside a protected fresh parent directory')
             data, value = read_fresh(args.numerical_dir, args.numerical_sha, args.merged_sha)
             with TemporaryDirectory(prefix='balance-root-') as scratch:
-                mixed = extract(Path(scratch), args.merged_index, args.merged_sha, value)
-                output = build(data, catalog, recipe, mixed, PIN)
+                mixed, counts = extract(Path(scratch), args.merged_index, args.merged_sha, value)
+                output = build(data, catalog, recipe, mixed, PIN, signed_counts=counts)
             output['source'].update(numerical_package_manifest_sha256=args.numerical_sha,
                                     merged_index_sha256=args.merged_sha,
                                     scientific_request_sha256=value['scientific_request_sha256'])
+            if 'raw_rebuild' in data:
+                from .tables import validate_source
+                output['source']['raw_rebuild'] = data['raw_rebuild']
+                validate_source(output)
         else:
             saved = open_results(args.results if args.results is not None else 'published',
                                  args.result_manifest_sha256)

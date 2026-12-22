@@ -1,0 +1,126 @@
+{
+  "accepted_source": {
+    "origin_algorithm": "signed_heavy_constituent_complete_mothers_unique_v4",
+    "producer_executable_sha256": "e54b27bb9e3fcfd42d70193e08e2eacf965cc5081eabb5c42a9971203f130659",
+    "producer_repository_commit": "e6429b779d62dba4ec0fb65628470a041ee6a5e9",
+    "raw_manifest_schema": "hf_canonical_raw_manifest_v2",
+    "raw_manifest_sha256": "fcd96eaebd4dc11f071a2c8db8849f6a4cc19b764622a796664e524b27d0fc80",
+    "raw_schema": "hf_primary_ground_raw_v7",
+    "selector": "hard_trigger_primary_ground__primary_ground_associate_v1",
+    "tune_cards": {
+      "CLOSEPACKING": {
+        "accepted_effective_sha256": "0a3bca5525e8a06dd9e5d9b34fed2e0d460e9b9945f3bd4df51f927dd89a6378",
+        "current_definition_sha256": "99a7ff824cdae94b44d5d3a547770f5b7cb02e7cd8dd2842a95bdb1ebafdfe2d"
+      },
+      "JUNCTIONS": {
+        "accepted_effective_sha256": "db1c64736ae984f4e6496bbedeba9816f65ed8f3c668d67adfcfc87a58a70878",
+        "current_definition_sha256": "dfadfd8ffd2c9a386f159e239d3b582bdb038848b9bf55eb3ade571edce79128"
+      },
+      "MONASH": {
+        "accepted_effective_sha256": "8dfa3ea896e8358cece4e3270133efe310b114724bd8cf06fa477fe7cd46b1f9",
+        "current_definition_sha256": "1945c5d1e2392915a5d35fe090649857150cfc34a13403cfdafdfa85a8f893d7"
+      }
+    },
+    "tune_difference_allowlist": {
+      "schema": "pythia_tune_difference_allowlist_v2",
+      "sha256": "2b35e52a589ddb488ed4230592203578228425ecac42733f685f90bdd20283c9"
+    }
+  },
+  "attempt_evidence_inventory": {
+    "file_count": 3127,
+    "sha256": "a8921ab6b6013a0cba8e82ba93a60662cb0a3af0f44fb33e7ead7108dc22c5a5"
+  },
+  "blocks": {
+    "count": 10,
+    "logical_id_domain": [
+      0,
+      999
+    ],
+    "logical_id_rule": "block=(logical_id%10)+1"
+  },
+  "campaign": "HF_RUN3_V1",
+  "current_interpretation_definitions": {
+    "files": [
+      {
+        "bytes": 2222,
+        "path": "config/tunes/monash.cmnd",
+        "sha256": "1945c5d1e2392915a5d35fe090649857150cfc34a13403cfdafdfa85a8f893d7"
+      },
+      {
+        "bytes": 2802,
+        "path": "config/tunes/junctions.cmnd",
+        "sha256": "dfadfd8ffd2c9a386f159e239d3b582bdb038848b9bf55eb3ade571edce79128"
+      },
+      {
+        "bytes": 3225,
+        "path": "config/tunes/close_packing.cmnd",
+        "sha256": "99a7ff824cdae94b44d5d3a547770f5b7cb02e7cd8dd2842a95bdb1ebafdfe2d"
+      },
+      {
+        "bytes": 39389,
+        "path": "config/study.json",
+        "sha256": "d3eac08d732dd5d9642b650ac69cb3512bf3245ae450387e57ace7690a8ef4f5"
+      },
+      {
+        "bytes": 73246,
+        "path": "pipeline/generate/producer.cpp",
+        "sha256": "47299dade2413da2f110b39af7a67da7d693ea9a07b0cb04ae401a52b29c269e"
+      },
+      {
+        "bytes": 24237,
+        "path": "pipeline/generate/physics.hpp",
+        "sha256": "b1c240affb5e0c71fc96437349bc90cff0f0e8f93ca243046fd295280cb235e4"
+      },
+      {
+        "bytes": 14130,
+        "path": "pipeline/generate/study_contract.hpp",
+        "sha256": "c66b627e270809ba0e1332fd17844bfc59d46660eef3e0da3f9f097dcfccf384"
+      },
+      {
+        "bytes": 6894,
+        "path": "pipeline/generate/sha256.hpp",
+        "sha256": "ad56d979cab26c9212e6e351ad2fe024aed9f378fda7483dce8752d4e2d7bc3b"
+      }
+    ],
+    "role": "interpretation_only_not_claimed_as_accepted_producer"
+  },
+  "held_attempt_policy": "record_and_disclose_no_correction",
+  "logical_jobs_per_tune": 1000,
+  "physics": {
+    "beam": "pp",
+    "hard_processes": [
+      "ccbar",
+      "bbbar"
+    ],
+    "heavy_hadron_decays": "disabled",
+    "pthat_min_gev": 2.0,
+    "sqrt_s_gev": 13600
+  },
+  "runtime": {
+    "pythia_version": "8.317"
+  },
+  "schema": "hadronization_campaign_record_v1",
+  "seed": {
+    "attempt_domain": [
+      0,
+      9
+    ],
+    "campaign_ordinal": 3,
+    "formula": "100000001+campaign_ordinal*10000000+tune_ordinal*1000000+attempt*100000+logical_id",
+    "schema": "seed_derivation_v2",
+    "tune_ordinals": {
+      "CLOSEPACKING": 2,
+      "JUNCTIONS": 1,
+      "MONASH": 0
+    }
+  },
+  "successful_events_per_logical_job": 100000,
+  "successful_events_per_tune": 100000000,
+  "systematic_uncertainties": "disabled",
+  "tune_order": [
+    "MONASH",
+    "JUNCTIONS",
+    "CLOSEPACKING"
+  ],
+  "version": 1
+}

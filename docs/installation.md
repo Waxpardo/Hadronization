@@ -7,9 +7,9 @@
 | Published-sample task | Prerequisites |
 | --- | --- |
 | Open the shipped PDF or PNG files | Any PDF or image viewer |
-| Check the published package bytes or list published figure and numerical roles | Git checkout and Python 3.9 or later |
+| Check the published package bytes or list published figures and numerical roles | Configured results package and Python 3.9 or later |
 | Read and export saved ROOT values or run the uncertainty example | Python with PyROOT from a matching ROOT installation |
-| Render or verify selected figures | ROOT with `root-config` and PyROOT, a C++17 compiler, Ghostscript (`gs`) and Poppler (`pdffonts` and `pdfinfo`) |
+| Render or verify selected figures | ROOT with `root-config` and PyROOT, a C++17 compiler, Matplotlib, Ghostscript (`gs`) and Poppler (`pdffonts` and `pdfinfo`) |
 | Download public merged sparse files | Python, GitHub access and disk space |
 | Project merged sparse files | Downloaded ROOT files and Python with PyROOT |
 
@@ -22,7 +22,7 @@ describes their use for generation.
 
 | Component | Requirement and consumer |
 | --- | --- |
-| Git | Required for repository identity, build provenance and source-based tests. Use a clone with commit history. |
+| Git | Required for checkout identity, source-attested production, paper replay and source-based tests. Use a clone with commit history. |
 | Python | Version 3.9 or later according to `doctor`. Numerical ROOT access additionally needs PyROOT. |
 | C++ compiler | C++17 support. Builds record their compiler and flags. When ROOT brings a GCC runtime, ROOT-only commands give the selected compiler’s `libstdc++.so.6` precedence. Check `CXX` in the site configuration if a worker reports missing `GLIBCXX` versions. Query and native statistical builds disable floating-point contraction. |
 | ROOT | Required for analysis, query, merge, numerical archives and rendering. Provide `root-config` and matching PyROOT. |
@@ -38,7 +38,7 @@ The historical cluster query route checks ROOT 6.30.01, GCC 14.2.0, PYTHIA 8.317
 
 Local code has Darwin and Linux publication paths. This does not establish support for every ROOT, compiler or filesystem version. The site resolver checks an exact ROOT version only when `ROOT_VERSION` is set. Always run the commands below on the intended machine.
 
-Use `./hadronization doctor --task study` before a raw or analyzed scan, `--task inspect` for PyROOT, `--task figures` for Matplotlib views, and `--task render` or `--task reference` for the combined environment. These check availability. The actual run verifies its inputs. General `doctor` permits optional dependencies to be absent. An unrelated PYTHIA on PATH is ignored for analysis. Generation still checks its requested version.
+Run `./hadronization doctor --task inspect` for PyROOT, `--task figures` for Matplotlib figure pairs, `--task render` for the full saved-result renderer, or `--task study` for a raw or analyzed scan. These workflows and checks work from a source export. Bare `doctor` and `--task reference` check Git identity. Paper replay also requires the [retained campaign inputs](reproducibility.md#reproduce-from-retained-merged-data).
 
 ROOT and PyROOT must belong to the same installation. A working `root-config` does not prove that Python can import ROOT. The generator additionally checks PYTHIA headers, library, XML data and configuration flags.
 
@@ -57,7 +57,6 @@ For dependencies already on `PATH`, the site file is optional. `setup.sh` resolv
 ```sh
 source ./setup.sh
 python3 pipeline/generate/runtime.py json
-./hadronization doctor
 ```
 
 For numerical exports or rendering, confirm that the Python interpreter can import ROOT. For rendering, also check the build runtime.

@@ -5,6 +5,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -28,6 +29,45 @@ class CliContract(unittest.TestCase):
         for command in ("doctor", "generate", "analyze", "query", "collection",
                         "merge", "reduce", "plot", "verify", "clean"):
             self.assertIn(command, help_result.stdout)
+        for entry in ("results list or plot list", "Raw or analyzed tune samples", "run --replay --help"):
+            self.assertIn(entry, help_result.stdout)
+
+    def test_task_doctor_in_source_export_without_git(self):
+        with tempfile.TemporaryDirectory() as directory:
+            export = Path(directory)
+            for name in ("hadronization", "config/study.json", "data/campaign.json"):
+                path = export / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, path)
+            tools = export / "bin"
+            tools.mkdir()
+            for program in ("root-config", "c++", "gs", "pdfinfo", "pdffonts"):
+                (tools / program).symlink_to(sys.executable)
+            for module in ("ROOT", "matplotlib"):
+                (export / (module + ".py")).touch()
+            env = dict(os.environ, PATH=str(tools), CXX="c++", PYTHONPATH=str(export))
+
+            def check(task):
+                return subprocess.run([sys.executable, str(export / "hadronization"),
+                                       "doctor", "--task", task], cwd=directory, env=env,
+                                      capture_output=True, text=True)
+
+            for task in ("inspect", "figures", "render", "study"):
+                with self.subTest(task=task):
+                    result = check(task)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(f"{task} dependencies available", result.stdout)
+                    self.assertNotIn("REQUIRED repository", result.stdout)
+
+            replay = check("reference")
+            self.assertEqual(replay.returncode, 1, replay.stdout + replay.stderr)
+            self.assertIn("REQUIRED repository: FAIL (use a Git checkout", replay.stdout)
+            self.assertEqual(check("paper").stdout, replay.stdout)
+
+            (tools / "gs").unlink()
+            render = check("render")
+            self.assertEqual(render.returncode, 1, render.stdout + render.stderr)
+            self.assertIn("render missing gs", render.stdout)
 
     def test_reference_commands_keep_batch_aliases(self):
         for current, previous in [

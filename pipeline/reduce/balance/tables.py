@@ -5,7 +5,7 @@ import math
 import re
 from .observables import GROUPS, PARTNERS, SECTORS, TRIGGER_METRICS
 from pipeline.analyze.selection import CLASSES
-from .published import SCIENTIFIC_REQUEST, PUBLISHED_MERGE
+from .published import SCIENTIFIC_REQUEST, PUBLISHED_MERGE, RAW_REBUILD
 from pathlib import Path
 
 from .analysis import TRIGGERS, _count_series
@@ -24,19 +24,61 @@ ALIASES = dict(zip(('MONASH', 'JUNCTIONS', 'CLOSEPACKING'), ('Monash', 'SJ', 'CP
 TRIGGER_NAMES = dict(zip(TRIGGERS, ('D0', 'Lambda_c+', 'B+', 'Lambda_b0')))
 COMPARISON_CLASSES = (0, 1, 6, 10, 2, 3, 4, 5, 7, 8, 9, 11)
 BONFERRONI_T9 = 5.045639667266529
+
+
+def _record_digest(record):
+    # public_v4._write serializes the three numerical records this way.
+    blob = (json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + '\n').encode('ascii')
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _rebuild_merge(source):
+    """Bind a nonhistorical merge to the numerical package checked at release."""
+    try:
+        records = source['raw_rebuild']
+        manifest, report, closure = (records[k] for k in ('manifest', 'report', 'admission'))
+        files = manifest['files']
+        merged = report['collection_index_sha256']
+        attestations = [r['sha256'] for r in manifest['execution_attestation']
+                        if r['role'] == 'collection_index']
+        if (_record_digest(manifest) != source['numerical_package_manifest_sha256'] or
+                _record_digest(report) != files['report.json']['sha256'] or
+                _record_digest(closure) != files['admission-closure.json']['sha256'] or
+                report['admission_closure_sha256'] != files['admission-closure.json']['sha256'] or
+                closure['qualification'] != RAW_REBUILD or
+                report['campaign_state'] != 'FULL_ACCEPTED_CAMPAIGN' or
+                not re.fullmatch('[0-9a-f]{64}', merged) or merged == PUBLISHED_MERGE or
+                closure['collection_index_sha256'] != merged or attestations != [merged] or
+                manifest['root_sha256'] != source['root_sha256'] or
+                files['numerics.root']['sha256'] != source['root_sha256'] or
+                report['root']['root_sha256'] != source['root_sha256'] or
+                manifest['science_content_sha256'] != source['science_content_sha256'] or
+                any(report[k] != source[k] for k in
+                    ('request_sha256', 'scientific_request_sha256', 'science_content_sha256'))):
+            raise ValueError('raw rebuild numerical provenance differs')
+        return merged
+    except (KeyError, TypeError) as exc:
+        raise ValueError('incomplete raw rebuild numerical provenance') from exc
+
+
 def validate_source(data):
     if (data['schema'], data['mode']) != ('hadronization_epjc_balance_v1', 'full_flavour'):
         raise ValueError('expected a full-flavour balance')
     expected_source = SCIENCE.copy()
     source = data['source']
+    if 'merged_index_sha256' in source:
+        expected_source['merged_index_sha256'] = PUBLISHED_MERGE
     if 'scientific_request_sha256' in source:
         # Execution and presentation bindings can change on a verified replay.
         del expected_source['request_sha256']
         expected_source.update(scientific_request_sha256=SCIENTIFIC_REQUEST,
-                               merged_index_sha256=PUBLISHED_MERGE)
+                               merged_index_sha256=(_rebuild_merge(source) if 'raw_rebuild' in source
+                                                    else PUBLISHED_MERGE))
         for key in ('request_sha256','root_sha256','numerical_package_manifest_sha256'):
             if not re.fullmatch('[0-9a-f]{64}', source.get(key,'')):
                 raise ValueError('Missing fresh provenance for '+key)
+    elif 'raw_rebuild' in source:
+        raise ValueError('raw rebuild lacks a scientific request identity')
     for key, expected in expected_source.items():
         if data['source'].get(key) != expected:
             raise ValueError(f'Balance provenance differs for {key}')

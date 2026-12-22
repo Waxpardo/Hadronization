@@ -392,6 +392,19 @@ class NativeV4Metadata(unittest.TestCase):
                               written['value_sha256'])
             self.assertEqual(p.digest(cold),p.digest(nonzero))
 
+    def test_raw_and_site_evidence_cannot_substitute_for_one_another(self):
+        proof = json.loads((Path(__file__).resolve().parents[1] /
+                            'data/results/numerical/admission-closure.json').read_bytes())
+        self.assertTrue(p.complete_admission(proof))
+        self.assertFalse(p.complete_admission(dict(proof, external_pins_sha256=None)))
+        proof['qualification'] = 'RAW_REBUILD_VERIFIED'
+        self.assertFalse(p.complete_admission(proof))
+        proof['external_pins_sha256'] = None
+        self.assertTrue(p.complete_admission(proof))
+        for key in ('campaign_sha256', 'accepted_manifest_sha256', 'collector_closure_sha256'):
+            with self.subTest(key=key):
+                self.assertFalse(p.complete_admission(dict(proof, **{key: None})))
+
     def test_v4_full_state_requires_exact_site_closure_and_ledger_domain(self):
         request,value,routes=self._fixture_v4()
         # A valid-looking closure still cannot promote a one-tune sharded

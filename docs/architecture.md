@@ -13,7 +13,7 @@ The [launcher](../hadronization) dispatches commands to the modules below. Follo
 The production reducer reads both the merged histograms and the query support rows. Merging raw events first would discard the provenance needed to reconstruct the original jackknife blocks unless those identities were carried through explicitly.
 
 * [study.py](../pipeline/study.py) runs a tune comparison from raw or analyzed samples. It scans block counts directly and passes them to [balance](../pipeline/reduce/balance) for estimation and comparison.
-* [replay.py](../pipeline/replay.py) reproduces the reference campaign from retained inputs and checks numerical exports, balance estimates and drawing commands. See [reproduction](reproducibility.md).
+* [rebuild.py](../pipeline/rebuild.py) orchestrates the existing analysis, query census, collection and physical merge for the frozen raw campaign. [replay.py](../pipeline/replay.py) takes execution records from a rebuild or the original production and checks the same numerical exports, balance estimates and drawing commands. See [reproduction](reproducibility.md).
 * [plot/cli.py](../pipeline/plot/cli.py) selects figures for a verified study or the [saved results](../data/results). Redrawing saved values needs no event scan.
 
 ## Trace a run from events to one page
@@ -90,6 +90,12 @@ python3 -B -m unittest discover -s tests -p 'test_balance_estimator.py'
 python3 -B -m unittest discover -s tests -p 'test_tune_study.py'
 python3 -B -m unittest discover -s tests -p 'test_study_plot.py'
 ```
+
+### When a new observable needs new information
+
+For a trigger and two distinct associates, a product of two pair histograms loses their event-by-event dependence. Start from events retaining all three identities. Specify trigger and associate acceptance, ordering, self-pair vetoes, charge conjugation and the normalization per trigger. Include triggers with no qualifying triplet in the denominator. Accumulate the joint numerator and denominator by original event block before pooling events or forming deletion estimates. Test against a hand-counted event with two eligible associates, one with none and one repeated identifier.
+
+The current analysis measures pairs. A triplet study would add a new count producer and a versioned observable. Reuse the tune manifest, event selection, block assignment, ratio estimator and figure selection where their contracts apply. Keep the paper catalogue and the archived two-particle definitions unchanged.
 
 ## Storage and replay
 

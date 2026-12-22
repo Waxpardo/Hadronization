@@ -439,6 +439,50 @@ def read(path, expected_sha256, verify_roots=True, *, fact_cache=None):
     return index
 
 
+def _verify_site(work, closure, index, expected_sources_sha256, expected_work_sha256,
+                 parent_index_sha, source_count, event_count):
+    if (work.get("schema") != "hadronization_condor_query_work_v1" or
+            work.get("state") != "SITE_BOUND" or
+            work.get("storage_semantics") != "POSIX_NOOVERWRITE_VERIFIED" or
+            work.get("expected_sources_sha256") != expected_sources_sha256 or
+            work.get("campaign_id") != index["campaign"] or
+            work.get("source_manifest_sha256") != index["manifest_sha256"] or
+            work.get("analysis_sha256") != index["analysis_sha256"] or
+            work.get("layout_sha256") != index["layout_sha256"] or
+            work.get("tune_ordinals") != index["tune_ordinals"] or
+            work.get("block_count") != index["block_count"] or
+            work.get("expected_source_count") != source_count or
+            work.get("expected_event_count") != event_count or
+            not isinstance(work.get("work"), list) or
+            any(not isinstance(item, dict) or not isinstance(item.get("root"), dict) or
+                type(item["root"].get("bytes")) is not int for item in work["work"]) or
+            work.get("input_file_count") != 2 * len(work["work"]) or
+            work.get("input_root_bytes") != sum(
+                item.get("root", {}).get("bytes", 0) for item in work["work"]) or
+            [item.get("ordinal") for item in work["work"]] !=
+            [shard["ordinal"] for shard in index["shards"]]):
+        raise ValueError("site-bound work does not bind exact query campaign domain")
+    for shard, item in zip(index["shards"], work["work"]):
+        metadata = r.json_file(Path(shard["metadata"]["path"]))
+        root, receipt = item.get("root"), item.get("receipt")
+        if (not isinstance(root, dict) or not isinstance(receipt, dict) or
+                root.get("sha256") != metadata["input_root_sha256"] or
+                root.get("bytes") != metadata["admission_build"]["root_bytes"] or
+                receipt.get("sha256") != metadata["input_receipt_sha256"]):
+            raise ValueError("site work analyzed shard facts differ from query parents")
+    for key in ("campaign_sha256", "acquisition_manifest_sha256", "site_admission_sha256"):
+        r.lower_sha(work.get(key), "site work " + key)
+    if (closure.get("schema") != "hadronization_query_collection_closure_v1" or
+            closure.get("state") != "EXTERNALLY_PINNED" or
+            closure.get("work_sha256") != expected_work_sha256 or
+            closure.get("index_sha256") != parent_index_sha or
+            closure.get("scientific_identity_sha256") != index["scientific_identity_sha256"] or
+            closure.get("source_count") != source_count or
+            closure.get("event_count") != event_count):
+        raise ValueError("collector closure does not bind exact query collection")
+    r.lower_sha(closure.get("external_pins_sha256"), "collector external pins")
+
+
 def admission_closure(index_path, expected_index_sha256, expected_sources_path,
                       expected_sources_sha256, *, work_path=None, expected_work_sha256=None,
                       closure_path=None, expected_closure_sha256=None,
@@ -448,9 +492,8 @@ def admission_closure(index_path, expected_index_sha256, expected_sources_path,
                       fact_cache=None):
     """Prove exact query-source closure without promoting TEST_ONLY to accepted.
 
-    An externally pinned site-bound work record and collector closure are both
-    required for the accepted-campaign qualification. A ledger or aggregate
-    count alone cannot provide it.
+    Historical production requires site and collector attestations. A fresh
+    reconstruction binds the analyzed inputs and exact campaign independently.
     """
     if ((merge_verification_path is None) !=
             (expected_merge_verification_sha256 is None)):
@@ -525,50 +568,20 @@ def admission_closure(index_path, expected_index_sha256, expected_sources_path,
             if r.sha_file(path) != pin:
                 raise ValueError(label + " differs from independent pin")
         work, closure = r.json_file(work_path), r.json_file(closure_path)
-        if (work.get("schema") != "hadronization_condor_query_work_v1" or
-                work.get("state") != "SITE_BOUND" or
-                work.get("storage_semantics") != "POSIX_NOOVERWRITE_VERIFIED" or
-                work.get("expected_sources_sha256") != expected_sources_sha256 or
-                work.get("campaign_id") != index["campaign"] or
-                work.get("source_manifest_sha256") != index["manifest_sha256"] or
-                work.get("analysis_sha256") != index["analysis_sha256"] or
-                work.get("layout_sha256") != index["layout_sha256"] or
-                work.get("tune_ordinals") != index["tune_ordinals"] or
-                work.get("block_count") != index["block_count"] or
-                work.get("expected_source_count") != source_count or
-                work.get("expected_event_count") != event_count or
-                not isinstance(work.get("work"), list) or
-                any(not isinstance(item, dict) or not isinstance(item.get("root"), dict) or
-                    type(item["root"].get("bytes")) is not int for item in work["work"]) or
-                work.get("input_file_count") != 2 * len(work["work"]) or
-                work.get("input_root_bytes") != sum(
-                    item.get("root", {}).get("bytes", 0) for item in work["work"]) or
-                [item.get("ordinal") for item in work["work"]] !=
-                [shard["ordinal"] for shard in index["shards"]]):
-            raise ValueError("site-bound work does not bind exact query campaign domain")
-        for shard, item in zip(index["shards"], work["work"]):
-            metadata = r.json_file(Path(shard["metadata"]["path"]))
-            root, receipt = item.get("root"), item.get("receipt")
-            if (not isinstance(root, dict) or not isinstance(receipt, dict) or
-                    root.get("sha256") != metadata["input_root_sha256"] or
-                    root.get("bytes") != metadata["admission_build"]["root_bytes"] or
-                    receipt.get("sha256") != metadata["input_receipt_sha256"]):
-                raise ValueError("site work analyzed shard facts differ from query parents")
-        for key in ("campaign_sha256", "acquisition_manifest_sha256", "site_admission_sha256"):
-            r.lower_sha(work.get(key), "site work " + key)
-        if (closure.get("schema") != "hadronization_query_collection_closure_v1" or
-                closure.get("state") != "EXTERNALLY_PINNED" or
-                closure.get("work_sha256") != expected_work_sha256 or
-                closure.get("index_sha256") != parent_index_sha or
-                closure.get("scientific_identity_sha256") != index["scientific_identity_sha256"] or
-                closure.get("source_count") != source_count or
-                closure.get("event_count") != event_count):
-            raise ValueError("collector closure does not bind exact query collection")
-        r.lower_sha(closure.get("external_pins_sha256"), "collector external pins")
-        qualification = "FULL_ACCEPTED_DOMAIN_CLOSED"
+        if work.get("schema") == "hadronization_raw_rebuild_v1":
+            from pipeline.rebuild import verify_rebuild
+            if (merge_verification_path is None or closure.get("work_sha256") != expected_work_sha256
+                    or campaign_descriptor_sha != work.get("campaign_sha256")):
+                raise ValueError("raw rebuild requires a verified merge and matching work record")
+            verify_rebuild(work, closure, index, parent_index_sha, expected_sources_sha256)
+            qualification = "RAW_REBUILD_VERIFIED"
+        else:
+            _verify_site(work, closure, index, expected_sources_sha256, expected_work_sha256,
+                         parent_index_sha, source_count, event_count)
+            qualification = "FULL_ACCEPTED_DOMAIN_CLOSED"
+            external_pins_sha = closure["external_pins_sha256"]
         work_sha, closure_sha = expected_work_sha256, expected_closure_sha256
         campaign_sha, acquisition_sha = work["campaign_sha256"], work["acquisition_manifest_sha256"]
-        external_pins_sha = closure["external_pins_sha256"]
     natural_members = [[member["source_id"], member["tune"], member["logical_id"],
                         member["block"], member["events"]] for member in expected]
     by_tune = [{"tune": tune, "sources": sum(member["tune"] == tune for member in expected),

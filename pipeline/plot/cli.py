@@ -53,31 +53,28 @@ def study_views(args, directory, record, *, legacy=False):
                      all_pages=args.all_pages, **filters)
 
 
-
 def parser():
     top = argparse.ArgumentParser(prog='hadronization plot',
         description='List, render or verify reference and tune-study figures.',
         epilog='Low-level commands: render-cold, verify-render-cold, verify-historical, verify-review-packet.')
     sub = top.add_subparsers(dest='action', required=True)
-    for action in ('list', 'render', 'verify'):
-        cmd = sub.add_parser(action)
+    listing, drawing, verify = (sub.add_parser(action) for action in ('list', 'render', 'verify'))
+    for cmd in (listing, drawing, verify):
         cmd.add_argument('--results', default='published', help='published or a study or package directory')
         cmd.add_argument('--sha256', '--result-manifest-sha256', help='trusted input manifest digest')
         cmd.add_argument('--plot-config', type=Path, help='ROOT presentation settings')
-        if action == 'verify':
-            cmd.add_argument('directory', type=Path, help='directory emitted by plot render')
-            cmd.add_argument('--figure-sha', required=True, help='rendered manifest SHA-256')
-        else:
-            study_filters(cmd)
-            cmd.set_defaults(list=action == 'list', all_pages=True)
-        if action == 'list':
-            cmd.add_argument('--legacy-roles', action='store_true', help='group the signed reference pages together')
-        if action == 'render':
-            cmd.add_argument('--output', required=True, type=Path)
-            page_option(cmd)
-            cmd.add_argument('--role', action='append', help='figure role from plot list, repeatable')
-        if action != 'list':
-            cmd.add_argument('--work-dir', type=Path, help='optional reusable ROOT build directory')
+    for cmd in (listing, drawing):
+        study_filters(cmd)
+        cmd.set_defaults(list=cmd is listing, all_pages=True)
+    listing.add_argument('--legacy-roles', action='store_true', help='group the signed reference pages together')
+    drawing.add_argument('--output', required=True, type=Path)
+    selection = drawing.add_mutually_exclusive_group()
+    page_option(selection)
+    selection.add_argument('--role', action='append', help='figure role from plot list, repeatable')
+    verify.add_argument('directory', type=Path, help='directory emitted by plot render')
+    verify.add_argument('--figure-sha', required=True, help='rendered manifest SHA-256')
+    for cmd in (drawing, verify):
+        cmd.add_argument('--work-dir', type=Path, help='optional reusable ROOT build directory')
     return top
 
 
@@ -94,10 +91,11 @@ def study_plot(args, record):
         study_views(args, Path(args.results), record)
 
 
-def saved_plot(args, saved):
+def saved_plot(args):
     if any(getattr(args, field, None) for field in ('tune', 'profile', 'reference')):
         raise ValueError('tune, profile and reference selection require a tune study')
     if args.action == 'list':
+        saved = open_results(args.results, args.sha256)
         if hasattr(saved, 'role_listing'):
             roles = saved.role_listing(style=args.plot_config)
         else:
@@ -116,12 +114,9 @@ def saved_plot(args, saved):
     if verifying:
         cmd.extend(['--expected-manifest-sha256', args.figure_sha])
     else:
-        if args.page and args.role:
-            raise ValueError('use --page or --role, not both')
-        for role in args.role or []:
-            cmd.extend(['--role', role])
-        for page in args.page or []:
-            cmd.extend(['--page', page])
+        option, selection = ('--role', args.role) if args.role else ('--page', args.page)
+        for value in selection or ():
+            cmd.extend([option, value])
     with TemporaryDirectory(prefix='hadronization-') as tmp:
         status = subprocess.run(cmd + ['--work-dir', str(args.work_dir or tmp)]).returncode
     if not status and not verifying:
@@ -141,6 +136,6 @@ def main(argv):
             metadata = study.read(directory/'manifest.json', args.sha256)
             if metadata['schema'] in (study.SCHEMA, 'hadronization_study_v1'):
                 return study_plot(args, study.verify(directory, args.sha256))
-        return saved_plot(args, open_results(args.results, args.sha256))
+        return saved_plot(args)
     except (ValueError, ImportError, OSError, KeyError, TypeError, RuntimeError) as exc:
         top.error(str(exc))

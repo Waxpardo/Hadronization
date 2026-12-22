@@ -77,7 +77,8 @@ def file_map(numerical, figures, numerical_manifest, figures_manifest,
     if "balance" in figures_manifest:
         from pipeline.plot.balance import verify_members, PAGES
         verify_members(figures, figures_manifest["balance"], numerical_manifest["root_sha256"],
-                       sha(numerical/"package-manifest.json"), archived=archived)
+                       sha(numerical/"package-manifest.json"), archived=archived,
+                       collection_sha=report["collection_index_sha256"])
         required = figures_manifest["balance"]["pages"] if archived else PAGES
         if (not required or set(required) != set(figures_manifest["balance"]["pages"])
                 or not set(required).issubset({Path(r["pdf"]).name for r in figures_manifest["image_pairs"]})):

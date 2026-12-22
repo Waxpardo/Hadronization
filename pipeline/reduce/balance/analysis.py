@@ -100,7 +100,7 @@ def _yield_series(raw, template):
     return Series(per_trigger(pairs, triggers), leaves, template.center_status, status, template.reasons)
 
 
-def _published_groups(points):
+def _published_groups(points, signed_counts=None):
     groups, blocks, ids = defaultdict(dict), defaultdict(dict), defaultdict(dict)
     triggers = {}
     for point in points:
@@ -110,11 +110,20 @@ def _published_groups(points):
         if pdg in groups[key]:
             raise ValueError('duplicate published fine species')
         raw = _published_blocks(point, key, triggers)
+        if signed_counts is not None:
+            # Compare OS and SS separately. Equal offsets cancel in their difference.
+            tune, cls, trigger = key
+            u = TUNES.index(tune)
+            counts = [[signed_counts[u, b, cls, trigger, p] for p in (pdg, -pdg, 0)]
+                      for b in BLOCKS]
+            if raw != counts:
+                raise ValueError(f'signed OS, SS or trigger blocks differ for {key}, {pdg}')
         saved = _series(point)
         actual = _yield_series(raw, saved)
         if saved.center != actual.center:
             raise ValueError('published pooled primitive differs from saved center')
-        if any(v is not None and v != w for v, w in zip(saved.leaves, actual.leaves)):
+        if any(v != w and (signed_counts is not None or v is not None)
+               for v, w in zip(saved.leaves, actual.leaves)):
             raise ValueError('published delete-one primitive differs from saved leaf')
         groups[key][pdg] = saved
         blocks[key][pdg] = raw
@@ -125,14 +134,14 @@ def _published_groups(points):
     return groups, blocks, ids, triggers
 
 
-def build(data, catalog_path, recipe_path, mixed_path=None, mixed_sha256=None):
+def build(data, catalog_path, recipe_path, mixed_path=None, mixed_sha256=None, *, signed_counts=None):
     _stable_boundaries(data)
     states, partners = catalog(catalog_path)
     recipe = Path(recipe_path).read_bytes()
     if hashlib.sha256(recipe).hexdigest() != DISPLAY_PIN:
         raise ValueError('display recipe pin differs')
     display = {t: set(ids) for t, ids in displayed_channels(json.loads(recipe)).items()}
-    groups, blocks, ids, triggers = _published_groups(data['points'])
+    groups, blocks, ids, triggers = _published_groups(data['points'], signed_counts)
     if mixed_path is None and mixed_sha256 is not None:
         raise ValueError('mixed digest requires mixed input')
     mixed = None if mixed_path is None else read_mixed(mixed_path, mixed_sha256, catalog_path, triggers)

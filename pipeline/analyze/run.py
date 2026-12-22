@@ -753,9 +753,42 @@ INDEPENDENT_PLAN_SCHEMA = "hadronization_independent_analysis_plan_v1"
 PLAN_PATHS = ("campaign_descriptor", "manifest", "attempts", "raw_root", "work_root", "output_root")
 
 
+REFERENCE_PLAN = "0bb45853da70e33a47a83bda5966decef4e8b18957ecd59c9521cb349168aa39"
+
+
+def reference_plan(path):
+    """Bind a new execution to the original 323-shard plan, including its path strings."""
+    plan = checked_plan(path)
+    # Historical paths contribute to every published point ID. Reconstruct the
+    # serialized plan for an exact digest check, never open its old locations.
+    inventory = json_file(ROOT / "data/bulk-storage.json")
+    data = Path(inventory["planes"]["raw"]["base_path"]).parent
+    paths = {key: plan[key] for key in PLAN_PATHS}
+    plan.update(campaign_descriptor=str(data / "campaign.json"),
+                manifest=str(data / "raw_manifest.jsonl"), attempts=str(data / "attempts.csv"),
+                raw_root=str(data / "raw"), work_root=str(data / "work/analyze"),
+                output_root=str(data / "analyzed"))
+    del plan["plan_digest"]
+    if sha_bytes(canonical(plan).encode("utf-8")) != REFERENCE_PLAN:
+        raise ValueError("reconstructed plan differs from the published campaign")
+    plan["plan_digest"] = REFERENCE_PLAN
+    atomic_json(path, {"reference_plan": plan, "execution_paths": paths})
+    return checked_plan(path)
+
+
 def checked_plan(path):
     regular_file(path, "analysis plan")
     plan = json_file(path)
+    if "reference_plan" in plan:
+        exact_keys(plan, {"reference_plan", "execution_paths"}, "reference run")
+        paths = plan["execution_paths"]
+        exact_keys(paths, set(PLAN_PATHS), "reference execution paths")
+        plan = plan["reference_plan"]
+        if plan["plan_digest"] != REFERENCE_PLAN or not all(
+                isinstance(loc, str) and Path(loc).is_absolute() for loc in paths.values()):
+            raise ValueError("invalid reference plan or execution locations")
+    else:
+        paths = None
     expected = {
         "schema", "campaign", "campaign_descriptor_sha256", "manifest_sha256",
         "campaign_lossless_identity_sha256", "attempt_ledger_sha256",
@@ -774,6 +807,8 @@ def checked_plan(path):
     plan["plan_digest"] = digest
     if digest != calculated:
         raise ValueError("analysis plan digest mismatch")
+    if paths is not None:
+        plan.update(paths)
     if (plan["schema_digest"] != SCHEMA_DIGEST or
             plan["registries_digest"] != REGISTRIES_DIGEST or
             plan["raw_mapping_digest"] != RAW_MAPPING_DIGEST):
@@ -1111,9 +1146,14 @@ def producer_identity(runtime, analyzer_build, validator_build, pre_hashes):
 def contract_template(plan, shard, campaign, source_entries, runtime,
                       producer, dependency):
     study_path = Path(plan["campaign_descriptor"]).parent.parent / "config/study.json"
-    if ordinal_assignment(campaign["blocks"]):
+    reference = plan["plan_digest"] == REFERENCE_PLAN
+    if reference or ordinal_assignment(campaign["blocks"]):
         study_path = ROOT / "config/study.json"
     study_digest = sha_file(study_path) if study_path.is_file() else "UNAVAILABLE"
+    if reference:
+        files = campaign["current_interpretation_definitions"]["files"]
+        if [f["sha256"] for f in files if f["path"] == "config/study.json"] != [study_digest]:
+            raise ValueError("reference study configuration differs")
     interpretation = {
         "schema_digest": SCHEMA_DIGEST,
         "raw_schema": campaign["accepted_source"]["raw_schema"],

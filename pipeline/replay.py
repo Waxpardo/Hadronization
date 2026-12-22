@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from pipeline.locations import _verify_execution_attestations
+from pipeline.locations import verify_records
 from pipeline.results import SavedResults
 from pipeline.study import stage
 from pipeline.plot.balance import ROOT, INPUT, PAGES, TABLES, build, digest, verify
@@ -130,20 +130,88 @@ def render_verified(numerical, report, published_figures, plot_config, work, fig
           '--plot-config', plot_config, '--work-dir', work/'plot', '--output', figures)
 
 
+def check_population(published, fresh):
+    """Compare pre-estimator populations, including events with no partner."""
+    before, after = (load(folder/'native-run-receipt.json') for folder in (published, fresh))
+    for field in ('analyzed_source_scientific_content_digests', 'lineage_selected_members_sha256',
+                  'event_block_moments', 'raw_origin_closure_diagnostics'):
+        if before[field] != after[field]:
+            raise ValueError('raw replay population differs in ' + field)
+    for key in ('blocks', 'species_counts', 'scanned_profile_ids'):
+        if before['all_selected_pair_population_proof'][key] != after['all_selected_pair_population_proof'][key]:
+            raise ValueError('selected pair population differs in ' + key)
+
+
+def check_support(index):
+    """Cheap storage check. Full member digests are checked by the producer."""
+    from pipeline.query.support import reject_symlink_components
+    def check(record):
+        path = Path(record['path'])
+        reject_symlink_components(path, 'replay input')
+        if not path.is_absolute() or not path.is_file() or path.stat().st_size != record['bytes']:
+            raise ValueError(f'missing or wrong-size replay input: {path}')
+    for shard in index['shards']:
+        for name in ('workspace_manifest', 'metadata', 'query_root'):
+            check(shard[name])
+        config = Path(shard['workspace_manifest']['path']).parent / 'analysis.json'
+        if config.is_symlink() or digest(config) != index['analysis_sha256']:
+            raise ValueError(f'query analysis differs: {config}')
+    for part in index['partitions']:
+        check(part['root'])
+    return dict(shards=len(index['shards']), partitions=len(index['partitions']),
+                bulk_root_hashes_verified=False)
+
+
 def reproduce(args):
     saved = SavedResults('published')
     saved.verify_bytes()
-    _verify_execution_attestations(saved)
-    expected = load(saved.file('numerical/report.json'))
-    pins = load(saved.file('numerical/package-manifest.json'))['execution_attestation']
-    merge = next(r for r in pins if r['role'] == 'collection_index')
+    rebuilt = args.raw is not None or args.rebuilt is not None
+    if rebuilt and not args.check:
+        from pipeline.reduce.public_v4 import _git
+        if not (ROOT/'.git').exists() or _git('status', '--porcelain'):
+            raise ValueError('a raw rebuild requires a clean committed checkout')
+    if args.raw:
+        from pipeline.rebuild import check_raw, rebuild
+        if args.check:
+            print(json.dumps(check_raw(args.raw), indent=2))
+            return
+        pins = []
+    else:
+        if args.rebuilt:
+            if args.rebuilt.is_symlink() or digest(args.rebuilt) != args.rebuilt_sha:
+                raise ValueError('rebuilt execution record differs from its trusted digest')
+            pins = load(args.rebuilt)
+        else:
+            pins = load(saved.file('numerical/package-manifest.json'))['execution_attestation']
+        summary = verify_records(pins)
+        if rebuilt:
+            work_record = next(r for r in pins if r['role'] == 'site_work')
+            from pipeline.rebuild import checked_work
+            checked_work(Path(work_record['locator']).parent, work_record['sha256'])
+        if args.check:
+            index = next(r for r in pins if r['role'] == 'collection_index')
+            summary.update(check_support(load(Path(index['locator']))))
+            print(json.dumps(dict(summary, inputs=pins), indent=2))
+            return
     out = args.output.absolute()
-    if (out.exists() or out.is_symlink() or ROOT in out.resolve().parents or
-            any(Path(r['locator']).parent.resolve() in out.resolve().parents for r in pins)):
+    protected = [ROOT, *(Path(r['locator']).parent for r in pins)]
+    if args.raw:
+        protected.append(args.raw)
+    if args.numerical_dir:
+        protected.append(args.numerical_dir)
+    if (out.exists() or out.is_symlink() or
+            any(out.resolve().is_relative_to(path.resolve()) for path in protected)):
         raise ValueError('choose a new external destination outside the data')
-    if bool(args.numerical_dir) != bool(args.numerical_sha):
-        raise ValueError('provide both the numerical directory and its trusted pin')
     out.mkdir()
+    if args.raw:
+        pins = rebuild(args.raw, out/'rebuild', jobs=args.jobs or 1)
+        verify_records(pins)
+        print('Rebuilt execution SHA256', digest(out/'rebuild/execution-attestation.json'), flush=True)
+    merge = next(r for r in pins if r['role'] == 'collection_index')
+    expected = load(saved.file('numerical/report.json'))
+    if rebuilt:
+        # Only the physical index is new. All published scientific pins stay fixed.
+        expected['collection_index_sha256'] = merge['sha256']
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         work = Path(tmp)
         for name in ('reduce', 'plot', 'verify'):
@@ -157,10 +225,17 @@ def reproduce(args):
             stage('reduce', 'run', *options, '--analysis', ROOT/'config/analysis-individual-species.json',
                   '--analysis-sha', expected['analysis_sha256'], '--profile-id', 'inclusive',
                   '--work-root', work/'reduce', '--output-dir', numerical)
+            if rebuilt:
+                stage('reduce', 'verify', '--mode', 'producer', '--root', numerical/'numerics.root',
+                      '--report', numerical/'report.json', '--report-sha', digest(numerical/'report.json'))
         nsha = args.numerical_sha or digest(numerical/'package-manifest.json')
         stage('reduce', 'verify', '--mode', 'portable', '--package-dir', numerical,
               '--package-manifest-sha', nsha)
         report = check_numerical(expected, numerical)
+        if rebuilt:
+            if load(numerical/'admission-closure.json')['qualification'] != 'RAW_REBUILD_VERIFIED':
+                raise ValueError('expected independently verified raw rebuild')
+            check_population(saved.directory/'numerical', numerical)
         for p in (saved.directory/'numerical/exports').iterdir():
             if p.name != 'receipt.json' and digest(p) != digest(numerical/'exports'/p.name):
                 raise ValueError('published export differs for ' + p.name)
@@ -191,6 +266,8 @@ def reproduce(args):
                        identical_drawing_plans=71, byte_identical_images=images,
                        balance_image_pairs=0 if args.compute_only else len(PAGES),
                        balance_matches_archive=None if args.compute_only else True)
+        if rebuilt:
+            receipt.update(input_mode='raw_rebuild', collection_index_sha256=merge['sha256'])
         (out/'replay.json').write_text(json.dumps(receipt, indent=2))
         print(json.dumps(receipt))
 
@@ -198,8 +275,17 @@ def reproduce(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='hadronization reference')
     sub = parser.add_subparsers(dest='action', required=True)
-    replay = sub.add_parser('reproduce', help='reduce, render and verify the reference campaign')
-    replay.add_argument('--numerical-dir', type=lambda s: Path(s).absolute())
+    replay = sub.add_parser('reproduce', prog='hadronization run --replay',
+                            description='Reproduce the paper from the retained campaign or --raw files. '
+                                        'Use --check to inspect input availability first.')
+    inputs = replay.add_mutually_exclusive_group()
+    inputs.add_argument('--raw', type=Path, help='rebuild the paper from all accepted raw files')
+    inputs.add_argument('--rebuilt', type=Path, help='reuse a fresh execution-attestation.json')
+    replay.add_argument('--rebuilt-sha', help='trusted SHA-256 of --rebuilt')
+    replay.add_argument('--jobs', type=int, help='parallel workers for --raw (default 1)')
+    replay.add_argument('--check', action='store_true', help='check required inputs without running analysis')
+    replay.add_argument('--numerical-dir', type=lambda s: Path(s).absolute(),
+                        help='reuse a verified historical reduction with its retained merge')
     replay.add_argument('--numerical-sha')
     replay.add_argument('--compute-only', action='store_true', help='stop after computing the balance and historic plots')
     run = sub.add_parser('run', help='derive A–D from an authenticated reduction and merge')
@@ -212,7 +298,7 @@ def main(argv=None):
     draw.add_argument('--sha256')
     draw.add_argument('--page', action='append', help='exact PDF page name or stem, repeatable')
     for command in (replay, run, draw):
-        command.add_argument('--output', type=Path, required=True)
+        command.add_argument('--output', type=Path, required=command is not replay)
     check = sub.add_parser('verify')
     check.add_argument('directory', type=Path)
     check.add_argument('--manifest-sha', required=True)
@@ -221,6 +307,16 @@ def main(argv=None):
         pages = [Path(p).stem+'.pdf' if p.endswith(('.pdf', '.png')) else p+'.pdf'
                  for p in args.page] if args.page else None
     if args.action == 'reproduce':
+        if not args.output and not args.check:
+            replay.error('--output is required unless using --check')
+        if bool(args.rebuilt) != bool(args.rebuilt_sha):
+            replay.error('pair --rebuilt with --rebuilt-sha')
+        if args.jobs is not None and (not args.raw or not 1 <= args.jobs <= 32):
+            replay.error('--jobs requires --raw and a value from 1 to 32')
+        if bool(args.numerical_dir) != bool(args.numerical_sha):
+            replay.error('pair --numerical-dir with --numerical-sha')
+        if args.numerical_dir and (args.raw or args.rebuilt or args.check):
+            replay.error('--numerical-dir reuses only the original retained reduction')
         reproduce(args)
     elif args.action == 'verify':
         verify(args.directory, args.manifest_sha)

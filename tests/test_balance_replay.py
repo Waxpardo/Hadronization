@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from pipeline.replay import (KEYS, check_balance, check_comparisons, check_figures, check_numerical,
+from pipeline.replay import (KEYS, check_population, check_support, check_balance, check_comparisons, check_figures, check_numerical,
                                   digest, render_verified)
 from pipeline.plot.balance import INPUT, TABLES
 
@@ -18,6 +18,52 @@ class PaperParity(unittest.TestCase):
             with patch('pipeline.reduce.trigger_comparison.read', side_effect=results):
                 with self.assertRaisesRegex(ValueError, 'trigger comparison differs in covariance'):
                     check_comparisons(folder, folder)
+
+    def test_population_guard_checks_hidden_counts_and_source_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = Path(tmp)/'before', Path(tmp)/'after'
+            before.mkdir()
+            after.mkdir()
+            record = dict(analyzed_source_scientific_content_digests=['source'],
+                          lineage_selected_members_sha256='domain',
+                          raw_origin_closure_diagnostics=[11], event_block_moments=[1],
+                          all_selected_pair_population_proof=dict(
+                              blocks=[dict(zero_partner_triggers=7)], species_counts=[2],
+                              scanned_profile_ids=['inclusive'], collection_index_sha256='old'))
+            (before/'native-run-receipt.json').write_text(json.dumps(record))
+            target = after/'native-run-receipt.json'
+            proof = record['all_selected_pair_population_proof']
+            proof['collection_index_sha256'] = 'new'
+            target.write_text(json.dumps(record))
+            check_population(before, after)
+            proof['blocks'][0]['zero_partner_triggers'] += 1
+            target.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, 'blocks'):
+                check_population(before, after)
+            record['analyzed_source_scientific_content_digests'] = ['changed']
+            target.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, 'analyzed_source'):
+                check_population(before, after)
+
+    def test_replay_check_detects_missing_support_and_edited_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            config = directory/'analysis.json'
+            config.write_text('{}')
+            def member(name):
+                file = directory/name
+                file.write_bytes(b'fixture')
+                return dict(path=str(file), bytes=7)
+            shard = {k: member(k) for k in ('metadata', 'query_root', 'workspace_manifest')}
+            index = dict(analysis_sha256=digest(config), shards=[shard],
+                         partitions=[dict(root=member('merged'))])
+            self.assertFalse(check_support(index)['bulk_root_hashes_verified'])
+            config.write_text('changed')
+            with self.assertRaisesRegex(ValueError, 'analysis differs'):
+                check_support(index)
+            (directory/'query_root').unlink()
+            with self.assertRaisesRegex(ValueError, 'query_root'):
+                check_support(index)
 
     def test_numerical_guard(self):
         with tempfile.TemporaryDirectory() as tmp:

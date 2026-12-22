@@ -599,7 +599,8 @@ def verify_cold_files(args, payload, config_sha, build, plan, output,
                 binding['science_content_sha256'] != payload['science_content_sha256'] or
                 (getattr(args, 'role', None) and api.ROLE not in args.role)):
             raise ValueError("inconsistent full-flavour page scope")
-        api.verify_members(output, binding, args.expected_root_sha256)
+        api.verify_members(output, binding, args.expected_root_sha256,
+                           collection_sha=payload.get("artifact_binding", {}).get("collection_index_sha256"))
         _verify_saved_balance(args, output, api)
         args._balance = binding
         expected_pages.update(binding["pages"])

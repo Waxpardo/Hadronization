@@ -1,11 +1,12 @@
 """Location registry for retained current data; paths never define identity."""
 import argparse
-import hashlib
 import json
 import os
 import re
 from pathlib import Path
 import sys
+
+from pipeline.dataset import sha as _sha
 
 ROOT=Path(__file__).resolve().parents[1]
 SCHEMA='hadronization_locations_v1'
@@ -47,13 +48,6 @@ def location(name,root=ROOT):
     return path if path.is_absolute() else root/path
 
 
-def _sha(path):
-    h=hashlib.sha256()
-    with path.open('rb') as f:
-        for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
-    return h.hexdigest()
-
-
 def _safe_relative(name):
     p=Path(name)
     if p.is_absolute() or '..' in p.parts or p.as_posix()!=name or name in ('','.'):raise ValueError('unsafe retained member path')
@@ -73,7 +67,11 @@ def _metadata(root):
 def _verify_execution_attestations(saved):
     """Check the exact external reducer inputs recorded by the pinned package."""
     package=json.loads(saved.file('numerical/package-manifest.json').read_text())
-    records=package['execution_attestation']
+    return verify_records(package['execution_attestation'])
+
+
+def verify_records(records):
+    """Bind every input and the sharded parent before invoking the reducer."""
     required={'collection_index','expected_sources','site_work','collector_closure','merge_receipt','merge_verification'}
     if not isinstance(records,list) or len(records)!=len(required):raise ValueError('execution attestation domain differs')
     by_role={}

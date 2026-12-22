@@ -339,7 +339,7 @@ SCHEMAS["CollectionBindingV4"] = dict(kind="=QUERY_COLLECTION",
     merged_partitions_sha256="Digest")
 SCHEMAS["AdmissionClosureV4"] = dict(
     schema="=hadronization_query_collection_admission_closure_v1",
-    qualification="TEST_ONLY_DOMAIN_CLOSED|NO_ACCEPTED_CLOSURE|FULL_ACCEPTED_DOMAIN_CLOSED",
+    qualification="TEST_ONLY_DOMAIN_CLOSED|NO_ACCEPTED_CLOSURE|FULL_ACCEPTED_DOMAIN_CLOSED|RAW_REBUILD_VERIFIED",
     index_state="TEST_ONLY|EXTERNAL_ACCEPTANCE_REQUIRED",
     collection_index_sha256="Digest",
     collection_scientific_identity_sha256="Digest",
@@ -419,6 +419,26 @@ SCHEMAS["ProjectionResultIndependent"] = dict(SCHEMAS["ProjectionResultV4"],
     artifact_binding="IndependentCollectionBinding", admission_closure="IndependentAdmission",
     covariance=["IndependentCovariance"], comparison_exclusions=[
         dict(role_id="Id", quantity="Quantity", reason="=REFERENCE_TUNE_UNAVAILABLE")])
+
+
+FULL_QUALIFICATIONS = ('FULL_ACCEPTED_DOMAIN_CLOSED', 'RAW_REBUILD_VERIFIED')
+
+
+def complete_admission(closure):
+    """Both proofs cover the full domain. Only the original site has external pins."""
+    if (closure['index_state'] != 'EXTERNAL_ACCEPTANCE_REQUIRED' or
+            not closure['domain_complete'] or
+            any(closure[key] is None for key in (
+                'work_sha256', 'collector_closure_sha256',
+                'acquisition_manifest_sha256', 'campaign_sha256'))):
+        return False
+    if closure['qualification'] == 'RAW_REBUILD_VERIFIED':
+        return (closure['external_pins_sha256'] is None and
+                closure['campaign_sha256'] == closure['campaign_descriptor_sha256'] and
+                closure['accepted_manifest_sha256'] ==
+                '5f354cbc9e0bdfb7ead07adb341d74e4c98f14709d873f8f247585912e2df247')
+    return (closure['qualification'] == 'FULL_ACCEPTED_DOMAIN_CLOSED' and
+            closure['external_pins_sha256'] is not None)
 
 
 def g9_science_legacy(request):
@@ -1533,14 +1553,7 @@ def validate_native_v4_receipts(result,request):
                 'external_pins_sha256','acquisition_manifest_sha256',
                 'campaign_sha256'))):
         raise ValueError('TEST_ONLY admission closure cannot claim site acceptance')
-    if result['campaign_state']=='FULL_ACCEPTED_CAMPAIGN' and (
-            closure['qualification']!='FULL_ACCEPTED_DOMAIN_CLOSED' or
-            closure['index_state']!='EXTERNAL_ACCEPTANCE_REQUIRED' or
-            not closure['domain_complete'] or
-            any(closure[name] is None for name in (
-                'work_sha256','collector_closure_sha256',
-                'external_pins_sha256','acquisition_manifest_sha256',
-                'campaign_sha256'))):
+    if result['campaign_state']=='FULL_ACCEPTED_CAMPAIGN' and not complete_admission(closure):
         raise ValueError('full campaign lacks authenticated admission closure')
     if result['campaign_state']=='FULL_ACCEPTED_CAMPAIGN' and (
             binding['layout']!='MERGED' or

@@ -1,26 +1,51 @@
-"""Rebuild the pinned mixed-flavour supplement from the retained merged sample.
+"""Rebuild the pinned mixed-flavour supplement from a verified merged sample.
 
 This is a heavy read-only analysis of the three merged ROOT inputs. Run only on
 an admitted host with sufficient external scratch; no event generation occurs.
 """
 import argparse
 import gzip
+import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-ROOT=Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[3]
+PUBLISHED_MERGE = '2ed126cfeb209207f3b5001b74f958023ee5874dd00600d9dd453ecc785c0844'
+DICTIONARY_BODY = '1854b4cb79080efb436ee5ac82d773f928589e7656da00c8db6e390423ef361d'
+RAW_REBUILD = 'RAW_REBUILD_VERIFIED'
+
+
+def _dictionary(index, *, rebuilt):
+    """Recover the axis order from the pinned catalog and verify the census body."""
+    from pipeline.query.run import payload_sha
+    from pipeline.reduce.balance.catalog import catalog
+
+    states, _ = catalog(ROOT / 'config/heavy-catalog.json')
+    pdgs = sorted(states)
+    body = dict(schema='hadronization_campaign_pdg_dictionary_body_v1', pdgs=pdgs)
+    if (len(pdgs) != 219 or payload_sha(body) != DICTIONARY_BODY or
+            index['dictionary_body_sha256'] != DICTIONARY_BODY):
+        raise ValueError('PDG dictionary identity differs')
+    if not rebuilt:
+        # The archived census wrapper also binds the historical physical shards.
+        blob = (ROOT / 'data/merged/dictionary.json').read_bytes()
+        if hashlib.sha256(blob).hexdigest() != '9a7bafe8051191dac250073fc31ff4516b1b4b99447c11274a8df5d8474038dc':
+            raise ValueError('published dictionary digest differs')
+        dictionary = json.loads(blob)
+        if dictionary['body_sha256'] != DICTIONARY_BODY or dictionary['body'] != body:
+            raise ValueError('published dictionary body differs')
+    valence = {p: (s['nc'] - s['ncbar'], s['nb'] - s['nbbar']) for p, s in states.items()}
+    return pdgs, valence
+
 
 def _marginals(index_path=None, index_sha=None):
     """Independent finite-acceptance reduction of the three HF_RUN3_V1 sparse partitions.
     Run from the canonical repository, writing the compact Nch marginals to stdout.
     """
-    import hashlib
-    import json
-    from pathlib import Path
-    import sys
     import ROOT
     from pipeline.locations import location
 
@@ -35,26 +60,25 @@ def _marginals(index_path=None, index_sha=None):
                 h.update(buf)
         require(h.hexdigest() == expected, str(p))
 
-    def read(p, pin):
-        verify(p, pin)
-        return json.loads(Path(p).read_text())
-
     if index_path is not None:
         from pipeline.plot.run import reject_symlink_components
         reject_symlink_components(index_path, 'merged index')
         require(index_path.is_file(), 'merged index must be a regular file')
-    idx = read(index_path, index_sha) if index_path is not None else read('data/merged/index.json', '2ed126cfeb209207f3b5001b74f958023ee5874dd00600d9dd453ecc785c0844')
+    blob = (index_path or Path('data/merged/index.json')).read_bytes()
+    expected = index_sha if index_path is not None else PUBLISHED_MERGE
+    require(hashlib.sha256(blob).hexdigest() == expected, 'merged index digest differs')
+    idx = json.loads(blob)
+    rebuilt = expected != PUBLISHED_MERGE
     from pipeline.reduce.balance.catalog import TUNES
-    require(idx['layout'] == 'MERGED' and idx['block_count'] == 10
+    require(idx['schema'] == 'hadronization_query_collection_v1'
+            and idx['campaign'] == 'HF_RUN3_V1' and idx['state'] == 'EXTERNAL_ACCEPTANCE_REQUIRED'
+            and idx['analysis_sha256'] == '810703840cabc768f37eac244ef87d15091ca695321049237b59623daebceb3b'
+            and idx['layout_sha256'] == '085572dc03b89b50d51d2b27bcc11e6a78a9045f53f30fefb66527f284e536f9'
+            and idx['layout'] == 'MERGED' and idx['block_count'] == 10
             and idx['tune_ordinals'] == dict(zip(TUNES, range(3)))
             and sorted(p['tune'] for p in idx['partitions']) == sorted(TUNES),
             'merged extraction domain differs')
-    dictionary = read('data/merged/dictionary.json','9a7bafe8051191dac250073fc31ff4516b1b4b99447c11274a8df5d8474038dc')
-    require(dictionary['body_sha256'] == idx['dictionary_body_sha256'], 'dictionary identity differs')
-    pdgs = dictionary['body']['pdgs']
-    cat = read('config/heavy-catalog.json','2d358f9e0a724602cf467c7d67df5e33d083f3d18196d60202fc450e5aba9433')['states']
-    valence = {p['pdg']: (p['nc']-p['ncbar'], p['nb']-p['nbbar']) for p in cat}
-    require(sorted(valence) == pdgs and len(pdgs)==219, 'PDG dictionary')
+    pdgs, valence = _dictionary(idx, rebuilt=rebuilt)
     src = r"""
     #include <TFile.h>
     #include <THnSparse.h>
@@ -85,9 +109,17 @@ def _marginals(index_path=None, index_sha=None):
             };
             axis(0,"tune",-.5,2.5); axis(1,"block",.5,10.5);
             axis(2,"a15_eta4",-.5,4095.5);
-            if(order>0)axis(4,"trigger_pdg",-.5,218.5);
+            auto dictionary=[&](int i,string name){
+                axis(i,name,-.5,218.5);
+                for(int b=1;b<=219;++b)
+                    check(h->GetAxis(i)->GetBinLabel(b)==to_string(pdg.at(b-1)),"PDG label");
+            };
+            if(order>0){
+                dictionary(4,"trigger_pdg");
+                axis(5,"trigger_selection",-.5,1.5);
+            }
             if(order==2){
-                axis(8,"associate_pdg",-.5,218.5);
+                dictionary(8,"associate_pdg");
                 axis(9,"associate_status",-200.5,200.5);
                 axis(10,"sign",-1.5,1.5);
             }
@@ -101,6 +133,7 @@ def _marginals(index_path=None, index_sha=None):
                 check(x[0]==tune+1 && x[1]==block && x[2]>=1 && x[2]<=4096,"source axes");
                 int nch=x[2]-1;
                 if(order==0){cell(4,0,nch)+=w;continue;}
+                check(x[5]==1 || x[5]==2,"trigger selection bin");
                 int t=pdg.at(x[4]-1), k=0;
                 while(k<4 && triggers[k]!=t) ++k;
                 if(k==4)continue;
@@ -134,6 +167,9 @@ def _marginals(index_path=None, index_sha=None):
         rec=part['root']
         base = index_path.parent if index_path is not None else location('merged')
         path = base / Path(rec['path']).name
+        if rebuilt:
+            reject_symlink_components(path, 'rebuilt merged partition')
+            require(path.is_file() and path == Path(rec['path']), 'rebuilt merged partition path')
         require(Path(path).stat().st_size==rec['bytes'],'size')
         verify(path,rec['sha256'])
         u=idx['tune_ordinals'][part['tune']]
@@ -180,7 +216,7 @@ def _prepare(work, value=None):
         with pyroot.TFile.Open(str(root)) as source:
             boundaries = [{key: getattr(row, key) for key in
                            ('tune', 'omitted_block', 'class_id', 'status', 'low_present',
-                            'high_present', 'empty', 'low', 'high')}
+                            'high_present', 'empty', 'low', 'high', 'weight_present', 'weighted_measure')}
                           | {'tune': str(row.tune), 'status': str(row.status)}
                           for row in source.Get('class_boundary_deletions')]
             activity = {(tunes.index(str(row.tune)), row.block, row.activity_bin): row.events
@@ -191,15 +227,18 @@ def _prepare(work, value=None):
         boundaries = _rows(value, 'class_boundary_deletions')
         activity = {(tunes.index(row['tune']), row['block'], row['activity_bin']): row['events']
                     for row in _rows(value, 'diagnostic_activity')}
-    ranges={}
+    ranges, measures = {}, {}
     for row in boundaries:
         require(row['status'] == 'RESOLVED' and row['low_present'] and
-                row['high_present'] and not row['empty'], 'class status')
-        ranges[tunes.index(row['tune']), row['omitted_block'], row['class_id']] = (
-            row['low'], row['high'])
+                row['high_present'] and row['weight_present'] and not row['empty'], 'class status')
+        key = tunes.index(row['tune']), row['omitted_block'], row['class_id']
+        require(key not in ranges, 'duplicate class boundary')
+        ranges[key] = row['low'], row['high']
+        measures[key] = row['weighted_measure']
     require(len(ranges)==396,"class domain")
     hist=Counter()
     pairs=Counter()
+    trigger_bins = set()
     last={}
     with gzip.open(work/'marginals.csv.gz','rt') as g:
         for row in csv.reader(g):
@@ -209,7 +248,12 @@ def _prepare(work, value=None):
                 require(p==0 and (u,k,n) not in hist,'event marginal')
                 hist[u,k,n]=w
                 continue
-            require(p==0 or p in partners[t] or -p in partners[t],"associate")
+            require(t in partners and (p==0 or p in partners[t] or -p in partners[t]),"associate")
+            if p == 0:
+                trigger_bins.add((u, k, n, t))
+            else:
+                # emit() writes each trigger bin before its nonzero pair bins.
+                require((u, k, n, t) in trigger_bins, 'pair without trigger support')
             if (u,n) not in last:
                 ids=[j for j in range(1,12) if ranges[u,0,j][0]<=n<=ranges[u,0,j][1]]
                 require(len(ids)==1,'partition overlap')
@@ -217,19 +261,25 @@ def _prepare(work, value=None):
             pairs[u,k,last[u,n],t,p]+=w
             pairs[u,k,0,t,p]+=w
     require(activity == dict(hist), 'all event bins')
+    require(all((u, k, n) in hist for u, k, n, _ in trigger_bins), 'trigger without event support')
     for u in range(3):
         for drop in range(11):
             N=90000000 if drop else 100000000
             cum=0
+            prefix = [0]
             edges={0:4095,100:-1}
             for n in range(4096):
                 cum+=sum(hist[u,k,n] for k in range(1,11) if k!=drop)
+                prefix.append(cum)
                 for p in (1,10,20,30,40,50,60,70,80,90):
                     if p not in edges and 100*cum>=(100-p)*N: edges[p]=n
             require(cum==N,'exposure')
             e=[edges[j] for j in sorted(edges)]
             for j,bounds in enumerate([(0,4095)]+[(lo+1,hi) for hi,lo in zip(e,e[1:])]):
                 require(bounds==ranges[u,drop,j]==ranges[u,0,j],("recompute moving boundaries",u,drop,j))
+                low, high = bounds
+                require(prefix[high+1] - prefix[low] == measures[u, drop, j],
+                        ('class exposure differs', u, drop, j))
     file = work / 'mixed.csv'
     with file.open('x', encoding='utf-8', newline='') as out:
         writer = csv.writer(out, lineterminator='\n')
@@ -245,7 +295,7 @@ def _prepare(work, value=None):
     require(digest == PIN, 'reconstructed supplement digest differs')
     print('mixed', file.stat().st_size, digest)
     print("Checked all event/multiplicity bins and 396 class boundaries incl. deletions")
-
+    return file, pairs
 
 
 def main():
@@ -285,6 +335,11 @@ def main():
 
 
 def extract(work, index_path=None, index_sha=None, value=None):
+    if index_path is not None and index_sha != PUBLISHED_MERGE:
+        closure = (value or {}).get('admission_closure', {})
+        if (closure.get('qualification') != RAW_REBUILD or
+                closure.get('collection_index_sha256') != index_sha or not index_sha):
+            raise ValueError('mixed extraction requires a verified raw rebuild')
     env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1')
     env['PYTHONPATH']=str(ROOT)+os.pathsep+env.get('PYTHONPATH','')
     cmd=[sys.executable,'-B',str(Path(__file__).resolve()),'--internal-marginals']
@@ -295,8 +350,7 @@ def extract(work, index_path=None, index_sha=None, value=None):
         try:shutil.copyfileobj(proc.stdout,compressed,1024*1024)
         finally:proc.stdout.close()
         if proc.wait()!=0:raise ValueError('merged marginal extraction failed')
-    _prepare(work, value)
-    return work / 'mixed.csv'
+    return _prepare(work, value)
 
 if __name__=='__main__':
     sys.exit(main())

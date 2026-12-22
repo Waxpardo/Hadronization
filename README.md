@@ -11,7 +11,8 @@ Open the [PDFs](data/results/figures/pdfs/), [PNGs](data/results/figures/pngs/),
 | Starting point | Command | Guide |
 | --- | --- | --- |
 | Saved figures or numbers | `./hadronization results list` | [Inspect and render](docs/quickstart.md) |
-| Retained campaign inputs | `./hadronization run --replay --help` | [Reproduce all 91 figures](docs/reproducibility.md) |
+| Accepted raw files, complete paper | `./hadronization run --replay --raw "$RAW" --check` | [Rebuild the reference campaign](docs/reproducibility.md#rebuild-from-accepted-raw-files) |
+| Original query and merged files | `./hadronization run --replay --help` | [Reproduce all 91 figures](docs/reproducibility.md) |
 | Other raw or analyzed samples | `./hadronization run --help` | [Compare tunes and η selections](docs/studies.md) |
 | Campaign stages | `./hadronization analyze --help` | [Analysis, query, merge, reduction and plotting](docs/workflow.md) |
 | New PYTHIA sample | `./hadronization sample run --help` | [Experimental generation and downstream stages](docs/independent-samples.md) |
@@ -20,7 +21,7 @@ For a configured site, run `source ./setup.sh` before analysis. Use [installatio
 
 ## Start with the saved results
 
-From a Git checkout with Python 3.9 or newer, verify the archive and list available numbers and pages.
+With Python 3.9 or newer and the shipped results, verify the archive and list available numbers and pages.
 
 ```sh
 ./hadronization results verify
