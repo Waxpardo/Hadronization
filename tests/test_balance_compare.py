@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from pipeline.reduce.balance.compare import comparison_rows, main, write_csv
 from pipeline.reduce.balance.observables import class_bounds
@@ -42,6 +43,31 @@ class CompareTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.balance = balance()
+
+    def test_study_metrics_are_explicit_and_complete(self):
+        from pipeline.reduce.balance import observables
+        from pipeline.plot import study_views
+        extra = observables.GroupMetric('A', 'balancing.future', 'all', 'future')
+        tune = NAMES[0]
+        source = self.balance['tunes'][tune]
+        def views(document):
+            return {slug: panels for slug, title, panels in study_views.balance_views(document, tune)}
+        recipe = ('future', 'Future', 'future', 'Future metric', None)
+        with patch.dict(observables.GROUPS, future=extra), \
+                patch.object(study_views, 'METRICS', (*study_views.METRICS, recipe)):
+            self.assertNotIn('future', views(self.balance))
+            rows = [dict(row, future=row['total']) for row in source['observables']]
+            study = dict(self.balance, tunes={tune: dict(source, observables=rows)})
+            self.assertNotIn('future', views(study))
+            extended = dict(study, additional_group_metrics=['future'])
+            selected = views(extended)
+            self.assertEqual(selected['future'][0].points, selected['a-full-balance'][0].points)
+            for names in (['future', 'future'], ['unknown'], ['total']):
+                with self.assertRaisesRegex(ValueError, 'additional group metric'):
+                    views(dict(study, additional_group_metrics=names))
+            del rows[-1]['future']
+            with self.assertRaisesRegex(ValueError, 'missing group metric future'):
+                views(extended)
 
     def test_independent_errors_and_stable_order(self):
         rows = list(comparison_rows(self.balance, reference='new-default'))

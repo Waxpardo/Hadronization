@@ -6,7 +6,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from pipeline.dataset import ROOT, sha
+from pipeline.files import ROOT, sha
 from pipeline.results import open_results
 from pipeline.reduce.balance.controls import PROFILES
 from .files import page_stem

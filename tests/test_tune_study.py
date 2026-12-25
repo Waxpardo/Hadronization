@@ -166,3 +166,148 @@ class StudyPreflightTest(unittest.TestCase):
             self.assertEqual(public.read_bytes().count(b'/Type /Page '), 2)
             self.assertEqual(full.read_bytes().count(b'/Type /Page '), 2)
             self.assertEqual(summary.read_bytes().count(b'/Type /Page '), 1)
+
+
+class StudyConsistencyTest(unittest.TestCase):
+    def test_signed_blocks_trigger_exposure_and_deletions(self):
+        from pipeline import study
+        from pipeline.reduce.balance import projections, sample
+
+        # Ten triggers include those without partners. The mixed Bc counts for
+        # full charm balance only. The Lambda_b OS meson has positive PDG.
+        counts = ['\t'.join(sample.HEADER)]
+        sidecar = ['\t'.join(projections.HEADER)]
+        for b in range(1, 11):
+            for t, a, n in [(0, 0, 10), (421, 0, 10), (421, -421, 4), (421, 421, 1),
+                            (421, -541, 1), (521, 0, 7), (5122, 0, 1), (5122, 521, 1)]:
+                counts.append(f'A\t{b}\t0\t2\t{t}\t{a}\t{n}')
+            for kind in ('eta1', 'eta4'):
+                sidecar.append(f'A\t{b}\t{kind}\t0\t0\t2\t10')
+            for t, n in [(421, 10), (521, 7), (5122, 1)]:
+                sidecar.append(f'A\t{b}\ttrigger\t{t}\t0\t0\t{n}')
+            for t, a, sign, n in [(421, -421, 'os', 4), (421, 421, 'ss', 1), (5122, 521, 'os', 1)]:
+                sidecar.extend([f'A\t{b}\tfine_pair\t{t}\t{a}\t0\t{n}',
+                                f'A\t{b}\tratio_pair\t{t}\t{a}\t2\t{n}',
+                                f'A\t{b}\t{sign}\t{t}\t0\t0\t{n}',
+                                f'A\t{b}\t{sign}\t{t}\t{-421 if t == 421 else 521}\t0\t{n}'])
+        with tempfile.TemporaryDirectory() as tmp:
+            raw, extra = Path(tmp)/'counts', Path(tmp)/'sidecar'
+            raw.write_text('\n'.join(counts))
+            extra.write_text('\n'.join(sidecar))
+            scan = study.check_scan(raw, extra, Selection())
+            # Moving a lone trigger preserves both the pooled exposure and all yields.
+            extra.write_text(extra.read_text().replace('A\t1\ttrigger\t521\t0\t0\t7', 'A\t1\ttrigger\t521\t0\t0\t8')
+                             .replace('A\t2\ttrigger\t521\t0\t0\t7', 'A\t2\ttrigger\t521\t0\t0\t6'))
+            with self.assertRaisesRegex(ValueError, 'trigger blocks'):
+                study.check_scan(raw, extra, Selection())
+
+        balance = sample.analyse(io.StringIO('\n'.join(counts)), ['A'], 100)
+        output = io.StringIO()
+        projections.write_document(io.StringIO('\n'.join(sidecar)), output, 'fixture')
+        document = json.loads(output.getvalue())
+        study.cross_check(balance, document, scan)
+        partners = balance['tunes']['A']['partners']
+        partner = next(p for p in partners if p['class_id'] == 0 and
+                       (p['trigger_pdg'], p['associate_pdg']) == (421, -421))
+        blocks = partner['blocks_os_ss_trigger']
+        for change in ([[7, 1, 10], [1, 1, 10]], [[5, 2, 10], [4, 1, 10]],
+                       [[4, 1, 11], [4, 1, 9]]):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'blocks differ'):
+                blocks[:2] = change
+                study.cross_check(balance, document, scan)
+        study.cross_check(dict(balance, acceptance='associate_unlimited'), document, scan)
+        blocks[:2] = [[4, 1, 10], [4, 1, 10]]
+        rows = document['tunes']['A']['correlations']
+        for component in ('OS', 'SS', 'OS_MINUS_SS'):
+            row = next(r for r in rows if (r['trigger'], r['os_associate'], r['component']) ==
+                       (421, -421, component))
+            row['numerator_delete_one'][-1] += 1
+            with self.assertRaisesRegex(ValueError, 'angular ' + component):
+                study.cross_check(balance, document, scan)
+            row['numerator_delete_one'][-1] -= 1
+        partners.remove(partner)
+        with self.assertRaisesRegex(ValueError, 'missing signed balance'):
+            study.cross_check(balance, document, scan)
+        partners.append(partner)
+        rows[:] = [r for r in rows if (r['trigger'], r['os_associate']) != (421, -421)]
+        with self.assertRaisesRegex(ValueError, 'correlations domain'):
+            study.cross_check(balance, document, scan)
+
+    def test_scan_preserves_signed_pairs_and_events_by_activity(self):
+        from pipeline import study
+        from pipeline.reduce.balance import projections, sample
+
+        windows = Selection(activity=1)
+        header = '#windows\t-4\t4\t-4\t4\t1'
+        counts = [header, '\t'.join(sample.HEADER)]
+        for nch, events, os, ss in [(2, 4, 1, 2), (3, 5, 2, 1)]:
+            for t, a, n in [(0, 0, events), (421, 0, 4), (421, -421, os), (421, 421, ss)]:
+                counts.append(f'A\t1\t0\t{nch}\t{t}\t{a}\t{n}')
+        channels = {('eta1', 0, 0): (4, 5), ('ratio_pair', 421, -421): (1, 2),
+                    ('ratio_pair', 421, 421): (2, 1)}
+        with tempfile.TemporaryDirectory() as tmp:
+            raw, extra = Path(tmp)/'counts', Path(tmp)/'sidecar'
+            raw.write_text('\n'.join(counts))
+            for moved in (None, *channels):
+                sidecar = [header, '\t'.join(projections.HEADER), 'A\t1\teta4\t0\t0\t3\t9',
+                           'A\t1\ttrigger\t421\t0\t0\t8', 'A\t1\tfine_pair\t421\t-421\t0\t3',
+                           'A\t1\tfine_pair\t421\t421\t0\t3']
+                # Exchange populated bins while preserving each signed block total.
+                for key, values in channels.items():
+                    kind, t, a = key
+                    for nch, n in enumerate(values[::-1] if key == moved else values, 2):
+                        sidecar.append(f'A\t1\t{kind}\t{t}\t{a}\t{nch}\t{n}')
+                extra.write_text('\n'.join(sidecar))
+                if moved is None:
+                    study.check_scan(raw, extra, windows)
+                else:
+                    with self.subTest(moved=moved), self.assertRaisesRegex(ValueError, 'activity'):
+                        study.check_scan(raw, extra, windows)
+
+    def test_numerical_identity_and_publication_guard(self):
+        from unittest.mock import patch
+        from pipeline import study
+        from test_balance_sample import sample
+
+        with tempfile.TemporaryDirectory() as tmp, patch('subprocess.check_output', return_value='ROOT'):
+            base = Path(tmp)
+            root = base/'checkout'
+            for name in ('pipeline', 'config'):
+                shutil.copytree(study.ROOT/name, root/name)
+            source = base/'source'
+            source.mkdir()
+            manifest = source/'manifest.json'
+            manifest.write_text(json.dumps(dict(tunes=['alpha'], expected_events_per_tune=10)))
+            cmd = ['run', '--analyzed', str(source), '--manifest', str(manifest),
+                   '--sha256', digest(manifest), '--balance-only', '--output']
+            model = root/'pipeline/query/model.py'
+
+            def stage(command, *args):
+                self.assertEqual(command, 'balance-scan')
+                args[1].write_text(sample([1]*10).read())
+                if change:
+                    model.write_text(model.read_text() + '\n')
+
+            with patch.object(study, 'ROOT', root), patch.object(study, 'stage', stage):
+                original = study.provenance()
+                for name in ('pipeline/query/model.py', 'config/study.json', 'pipeline/plot/study_views.py'):
+                    path = root/name
+                    before = path.read_bytes()
+                    path.write_bytes(before + b'\n')
+                    current = study.provenance()
+                    if 'plot' in name:
+                        self.assertEqual(current, original)
+                    else:
+                        self.assertEqual(current['sources'][name], digest(path))
+                        self.assertNotEqual(current, original)
+                    path.write_bytes(before)
+                change = False
+                previous = base/'previous'
+                main([*cmd, str(previous)])
+                pin = digest(previous/'manifest.json')
+                change = True
+                with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+                    main([*cmd, str(base/'next')])
+                self.assertIn('dependencies changed', error.getvalue())
+                self.assertFalse((base/'next').exists())
+                self.assertEqual(verify(previous, pin)['software'], original)

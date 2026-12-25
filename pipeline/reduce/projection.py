@@ -6,11 +6,12 @@ observable formulas, normalize counts, or reconstruct jackknife covariance.
 from dataclasses import dataclass
 from functools import cached_property
 import hashlib
-import importlib.util
 import json
 import math
 from pathlib import Path
 import re
+
+from pipeline.query import model as query_model, support as query_support
 
 ROOT = Path(__file__).resolve().parents[2]
 REQUEST_SCHEMA = "hadronization_projection_request_v2"
@@ -53,7 +54,7 @@ def paper_p8_pair(trigger, associate, reference):
 
 def paper_baryon_meson_channels(analysis, charm):
     """Select Lambda, Sigma and Xi ratios with one common meson per sector."""
-    states, pairs = _query_model().observable_pairs(analysis, 'projection_formulas_v4')
+    states, pairs = query_model.observable_pairs(analysis, 'projection_formulas_v4')
     by_pdg = {state['pdg']: state for state in states}
     associates = {charm: PAPER_CHARM_ASSOCIATES,
                   4122: PAPER_CHARM_ASSOCIATES, **PAPER_BEAUTY_ASSOCIATES}
@@ -605,7 +606,7 @@ class ProjectionRequest:
 
     @property
     def expected_point_keys(self):
-        return sorted([point for observable in self.to_dict()["observables"] for point in observable["joint_point_domain"]], key=canonical)
+        return _expected_point_keys(self.to_dict())
 
     def validate(self, *, cold=False):
         p = self.to_dict()
@@ -613,173 +614,193 @@ class ProjectionRequest:
             raise ValueError("projection request serialization is not canonical")
         validate(p, "ProjectionRequestAny")
         mode = p["science_contract"].get("trigger_selection")
-        independent = p["schema"] == REQUEST_SCHEMA_INDEPENDENT
         if (p["schema"] in (REQUEST_SCHEMA_ALL_ORIGIN, REQUEST_SCHEMA_INDEPENDENT)) != (mode is not None):
             raise ValueError("trigger-selection request version differs")
-        scope, statistics = p["scope"], p["statistics"]
-        for key in ("ordered_tunes", "ordered_triggers", "ordered_associate_pairs", "roles"):
-            unique(scope[key], "request " + key)
-        tunes = set(scope["ordered_tunes"])
-        if scope["reference_tune"] is not None and scope["reference_tune"] not in tunes:
-            raise ValueError("request reference tune is absent")
-        if scope["mode"] == "PAPER" and not set(scope["ordered_triggers"]).issubset({411, 421, 521, 4122, 5122}):
-            raise ValueError("paper triggers differ from the accepted signed scope")
-        if statistics["expected_K"] != 10 or statistics["block_ids"] != list(range(1, 11)):
-            raise ValueError("projection requires exact K10 source-block domain")
-        source = p["sources"]
-        unique(source["members"], "source membership", key=lambda x: x["source_id"], nonempty=False)
-        if source["members"] != sorted(source["members"], key=lambda x: x["source_id"]) or digest(source["members"]) != source["selected_members_sha256"]:
-            raise ValueError("source membership identity/order differs")
-        source_tunes = {m["tune_id"] for m in source["members"]}
-        expected_events = {t: sum(m["successful_events"] for m in source["members"] if m["tune_id"] == t) for t in source_tunes}
-        if (not source_tunes.issubset(tunes) or source["expected_events_by_tune"] != [dict(tune_id=t, count=expected_events[t]) for t in sorted(source_tunes)] or
-                any(m["block_id"] not in ([0] if independent else statistics["block_ids"])
-                    for m in source["members"])):
-            raise ValueError("source tune/block/event accounting differs")
-        if independent:
-            if source_tunes != tunes or [member["source_id"] for member in source["members"]] != list(range(len(source["members"]))):
-                raise ValueError("independent request requires its complete source domain")
-            starts, jobs = dict.fromkeys(tunes, 0), dict.fromkeys(tunes, 0)
-            for member in source["members"]:
-                tune, count = member["tune_id"], member["successful_events"]
-                start = starts[tune]
-                populations = [(start + count + 9 - offset) // 10 - (start + 9 - offset) // 10
-                               for offset in range(10)]
-                if (count <= 0 or member["logical_id"] != jobs[tune] or member["ordinal_start"] != start
-                        or member["block_counts"] != populations):
-                    raise ValueError("independent request exposure intervals differ")
-                starts[tune] += count
-                jobs[tune] += 1
-            if statistics["block_assignment_sha256"] != digest(block_assignment_rows(source["members"])):
-                raise ValueError("independent request block assignment digest differs")
-        unique(scope["roles"], "requested role IDs", lambda r: r["role_id"])
-        for field in ("profiles", "classes", "axes"):
-            unique(p[field], "requested " + field + " IDs", lambda item: item["id"])
-        for klass in p["classes"]:
-            interval = klass["integer_interval"] if klass["kind"] == "ABSOLUTE_INTEGER" else klass["percentile_interval"]
-            other = klass["percentile_interval"] if klass["kind"] == "ABSOLUTE_INTEGER" else klass["integer_interval"]
-            if interval is None or len(interval) != 2 or other is not None:
-                raise ValueError("requested class interval contract differs")
-            ends = interval if klass["kind"] == "ABSOLUTE_INTEGER" else list(map(number, interval))
-            if ends[0] >= ends[1] or (klass["kind"] != "ABSOLUTE_INTEGER" and not 0 <= ends[0] < ends[1] <= 100):
-                raise ValueError("requested class interval is unordered")
-        for axis in p["axes"]:
-            edges = list(map(number, axis["edges"]))
-            if len(edges) < 2 or any(a >= b for a, b in zip(edges, edges[1:])):
-                raise ValueError("projection axis edges are not strictly ordered")
-        for profile in p["profiles"]:
-            for role in ("trigger_pt", "associate_pt", "trigger_eta", "associate_eta"):
-                r = profile[role]
-                if (r["low"] is None) != (r["low_operator"] is None) or (r["high"] is None) != (r["high_operator"] is None):
-                    raise ValueError("range endpoint operator is unbound")
-                if role.endswith("_pt") and r["low"] is not None and number(r["low"]) < 0:
-                    raise ValueError("pT thresholds require a finite nonnegative value")
-                if r["low"] is not None and r["high"] is not None and number(r["low"]) >= number(r["high"]):
-                    raise ValueError("projection range is unordered")
-            hierarchy=profile["minimum_hierarchy"]
-            if hierarchy != "NONE":
-                trigger_low=profile["trigger_pt"]["low"]
-                associate_low=profile["associate_pt"]["low"]
-                if (trigger_low is None or associate_low is None or
-                        (number(trigger_low) <= number(associate_low)
-                         if hierarchy == "TRIGGER_MIN_GT_ASSOCIATE_MIN" else
-                         number(trigger_low) < number(associate_low))):
-                    raise ValueError("projection minimum hierarchy differs")
-            if profile["id"] == "relative_pt" and (profile["relative_pt"] != "TRIGGER_GT_ASSOCIATE" or profile["trigger_pt"]["low"] is not None or profile["associate_pt"]["low"] is not None):
-                raise ValueError("relative_pt must preserve its floor-free strict predicate")
-        if scope["mode"] == "PAPER" and not cold:
-            pt_axis = next((axis for axis in p["axes"] if axis["id"] == "query_pt"), None)
-            if pt_axis is None:
-                raise ValueError("Scientific request lacks its pT axis")
-            validate_typed_phase_a_profiles(p["profiles"],
-                                            list(map(number, pt_axis["edges"])))
-        axes = {a["id"]: a for a in p["axes"]}
-        formula = p['science_contract']['formula_contract_version']
-        if formula in ('projection_formulas_v3', 'projection_formulas_v4'):
-            for observable in p['observables']:
-                if (observable['formula_version'] != formula or
-                        observable['output_units'] != expected_point_units(observable['quantity']) or
-                        any(k['curve']['quantity'] != observable['quantity'] or
-                            k['curve']['component'] != observable['component']
-                            for k in observable['joint_point_domain'])):
-                    raise ValueError('observable formula/quantity/units binding differs')
-        signed_pairs = scope["ordered_associate_pairs"]
-        for point in self.expected_point_keys:
-            curve = point["curve"]
-            if curve['role_id'].startswith('correlations.'):
-                absolute = ('dphi_density_per_trigger' if formula in ('projection_formulas_v3', 'projection_formulas_v4')
-                            else 'dphi_per_trigger')
-                if (curve['quantity'] != ('ratio_to_reference_tune' if curve['reference_tune_id'] else absolute) or
-                        curve['axis_id'] != 'dphi' or axes['dphi']['units'] != 'rad' or
-                        len(point['bins']) != 1 or point['bins'][0]['flow'] != 'REGULAR'):
-                    raise ValueError('correlation formula/quantity/axis binding differs')
-            elif curve['quantity'] == 'dphi_density_per_trigger':
-                raise ValueError('density quantity requires a correlation role')
-            if curve["role_id"].startswith("correlations.") and curve["associate_pdg"] is None:
-                sector = curve["role_id"].rsplit(".", 1)[1].upper()
-                trigger = curve["trigger_pdg"]
-                components = (("OS", "SS") if
-                              curve["component"] == "OS_MINUS_SS" else
-                              (curve["component"],))
-                def complete_sign(component):
-                    contributors = [pair for pair in signed_pairs
-                                    if pair["trigger_pdg"] == trigger and
-                                    pair["sector"] == sector and
-                                    pair["sign"] == component]
-                    conjugates = {-pair["associate_pdg"]
-                                  for pair in signed_pairs
-                                  if pair["trigger_pdg"] == trigger and
-                                  pair["sector"] == sector and
-                                  pair["sign"] != component}
-                    return (bool(contributors) and
-                            {pair["associate_pdg"] for pair in contributors} ==
-                            conjugates)
-                complete = all(complete_sign(component)
-                               for component in components)
-                if (curve["quantity"] not in ("dphi_per_trigger", "dphi_density_per_trigger") or
-                        curve["reference_tune_id"] is not None or
-                        curve["component"] not in
-                            ("OS", "SS", "OS_MINUS_SS") or
-                        curve["reference_pdg"] is not None or
-                        curve["class_id"] != 0 or curve["axis_id"] != "dphi" or
-                        not complete):
-                    raise ValueError("registry-bound correlation sign sum differs")
-            if curve["tune_id"] not in tunes or (curve["reference_tune_id"] is not None and curve["reference_tune_id"] not in tunes):
-                raise ValueError("point names an unrequested tune")
-            if curve["class_id"] is not None and curve["class_id"] not in {c["id"] for c in p["classes"]}:
-                raise ValueError("point names an unrequested class")
-            if curve["profile_id"] is not None and curve["profile_id"] not in {c["id"] for c in p["profiles"]}:
-                raise ValueError("point names an unrequested profile")
-            if curve["axis_id"] is None:
-                if point["bins"]:
-                    raise ValueError("scalar point carries axis bins")
-            else:
-                if curve["axis_id"] not in axes or len(point["bins"]) != 1:
-                    raise ValueError("point axis domain differs")
-                axis, cell = axes[curve["axis_id"]], point["bins"][0]
-                n_bins = len(axis["edges"]) - 1
-                expected = {
-                    "UNDERFLOW": (-1, None, axis["edges"][0]),
-                    "OVERFLOW": (n_bins, axis["edges"][-1], None),
-                }
-                if cell["flow"] == "REGULAR" and 0 <= cell["index"] < n_bins:
-                    expected_cell = (cell["index"], axis["edges"][cell["index"]],
-                                     axis["edges"][cell["index"] + 1])
-                else:
-                    expected_cell = expected.get(cell["flow"])
-                if (cell["axis_id"] != axis["id"] or expected_cell is None or
-                        (cell["index"], cell["low"], cell["high"]) != expected_cell or
-                        (cell["flow"] == "UNDERFLOW" and axis["underflow"] != "RETAIN") or
-                        (cell["flow"] == "OVERFLOW" and axis["overflow"] != "RETAIN")):
-                    raise ValueError("point bin differs from requested exact axis")
-        domain = unique(self.expected_point_keys, "expected natural point domain")
-        curves = [curve for role in scope["roles"] for curve in role["required_curve_keys"]]
-        if unique(curves, "requested natural curve domain") != {canonical(x["curve"]) for x in self.expected_point_keys}:
-            raise ValueError("requested point/curve domain differs")
-        for group in statistics["covariance_groups"]:
-            if not unique(group["ordered_point_keys"], "covariance point domain").issubset(domain):
-                raise ValueError("covariance request names a foreign point")
-        unique(statistics["covariance_groups"], "covariance groups", key=lambda x: x["id"])
+        _validate_request_sources(p)
+        _validate_request_selection(p, cold)
+        _validate_request_points(p, _expected_point_keys(p))
+
+
+def _expected_point_keys(request):
+    return sorted((key for observable in request["observables"]
+                   for key in observable["joint_point_domain"]), key=canonical)
+
+
+def _validate_request_sources(p):
+    independent = p["schema"] == REQUEST_SCHEMA_INDEPENDENT
+    scope, statistics = p["scope"], p["statistics"]
+    for key in ("ordered_tunes", "ordered_triggers", "ordered_associate_pairs", "roles"):
+        unique(scope[key], "request " + key)
+    tunes = set(scope["ordered_tunes"])
+    if scope["reference_tune"] is not None and scope["reference_tune"] not in tunes:
+        raise ValueError("request reference tune is absent")
+    if scope["mode"] == "PAPER" and not set(scope["ordered_triggers"]).issubset({411, 421, 521, 4122, 5122}):
+        raise ValueError("paper triggers differ from the accepted signed scope")
+    if statistics["expected_K"] != 10 or statistics["block_ids"] != list(range(1, 11)):
+        raise ValueError("projection requires exact K10 source-block domain")
+    source = p["sources"]
+    unique(source["members"], "source membership", key=lambda x: x["source_id"], nonempty=False)
+    if source["members"] != sorted(source["members"], key=lambda x: x["source_id"]) or digest(source["members"]) != source["selected_members_sha256"]:
+        raise ValueError("source membership identity/order differs")
+    source_tunes = {m["tune_id"] for m in source["members"]}
+    expected_events = {t: sum(m["successful_events"] for m in source["members"] if m["tune_id"] == t) for t in source_tunes}
+    if (not source_tunes.issubset(tunes) or source["expected_events_by_tune"] != [dict(tune_id=t, count=expected_events[t]) for t in sorted(source_tunes)] or
+            any(m["block_id"] not in ([0] if independent else statistics["block_ids"])
+                for m in source["members"])):
+        raise ValueError("source tune/block/event accounting differs")
+    if independent:
+        if source_tunes != tunes or [member["source_id"] for member in source["members"]] != list(range(len(source["members"]))):
+            raise ValueError("independent request requires its complete source domain")
+        starts, jobs = dict.fromkeys(tunes, 0), dict.fromkeys(tunes, 0)
+        for member in source["members"]:
+            tune, count = member["tune_id"], member["successful_events"]
+            start = starts[tune]
+            populations = [(start + count + 9 - offset) // 10 - (start + 9 - offset) // 10
+                           for offset in range(10)]
+            if (count <= 0 or member["logical_id"] != jobs[tune] or member["ordinal_start"] != start
+                    or member["block_counts"] != populations):
+                raise ValueError("independent request exposure intervals differ")
+            starts[tune] += count
+            jobs[tune] += 1
+        if statistics["block_assignment_sha256"] != digest(block_assignment_rows(source["members"])):
+            raise ValueError("independent request block assignment digest differs")
+
+
+def _validate_request_selection(p, cold):
+    scope = p["scope"]
+    unique(scope["roles"], "requested role IDs", lambda r: r["role_id"])
+    for field in ("profiles", "classes", "axes"):
+        unique(p[field], "requested " + field + " IDs", lambda item: item["id"])
+    for klass in p["classes"]:
+        interval = klass["integer_interval"] if klass["kind"] == "ABSOLUTE_INTEGER" else klass["percentile_interval"]
+        other = klass["percentile_interval"] if klass["kind"] == "ABSOLUTE_INTEGER" else klass["integer_interval"]
+        if interval is None or len(interval) != 2 or other is not None:
+            raise ValueError("requested class interval contract differs")
+        ends = interval if klass["kind"] == "ABSOLUTE_INTEGER" else list(map(number, interval))
+        if ends[0] >= ends[1] or (klass["kind"] != "ABSOLUTE_INTEGER" and not 0 <= ends[0] < ends[1] <= 100):
+            raise ValueError("requested class interval is unordered")
+    for axis in p["axes"]:
+        edges = list(map(number, axis["edges"]))
+        if len(edges) < 2 or any(a >= b for a, b in zip(edges, edges[1:])):
+            raise ValueError("projection axis edges are not strictly ordered")
+    for profile in p["profiles"]:
+        for role in ("trigger_pt", "associate_pt", "trigger_eta", "associate_eta"):
+            r = profile[role]
+            if (r["low"] is None) != (r["low_operator"] is None) or (r["high"] is None) != (r["high_operator"] is None):
+                raise ValueError("range endpoint operator is unbound")
+            if role.endswith("_pt") and r["low"] is not None and number(r["low"]) < 0:
+                raise ValueError("pT thresholds require a finite nonnegative value")
+            if r["low"] is not None and r["high"] is not None and number(r["low"]) >= number(r["high"]):
+                raise ValueError("projection range is unordered")
+        hierarchy = profile["minimum_hierarchy"]
+        if hierarchy != "NONE":
+            trigger_low = profile["trigger_pt"]["low"]
+            associate_low = profile["associate_pt"]["low"]
+            if (trigger_low is None or associate_low is None or
+                    (number(trigger_low) <= number(associate_low)
+                     if hierarchy == "TRIGGER_MIN_GT_ASSOCIATE_MIN" else
+                     number(trigger_low) < number(associate_low))):
+                raise ValueError("projection minimum hierarchy differs")
+        if profile["id"] == "relative_pt" and (profile["relative_pt"] != "TRIGGER_GT_ASSOCIATE" or profile["trigger_pt"]["low"] is not None or profile["associate_pt"]["low"] is not None):
+            raise ValueError("relative_pt must preserve its floor-free strict predicate")
+    if scope["mode"] == "PAPER" and not cold:
+        pt_axis = next((axis for axis in p["axes"] if axis["id"] == "query_pt"), None)
+        if pt_axis is None:
+            raise ValueError("Scientific request lacks its pT axis")
+        validate_typed_phase_a_profiles(p["profiles"],
+                                        list(map(number, pt_axis["edges"])))
+
+
+def _validate_correlation(point, formula, axes, signed_pairs):
+    curve = point["curve"]
+    if curve['role_id'].startswith('correlations.'):
+        absolute = ('dphi_density_per_trigger' if formula in ('projection_formulas_v3', 'projection_formulas_v4')
+                    else 'dphi_per_trigger')
+        if (curve['quantity'] != ('ratio_to_reference_tune' if curve['reference_tune_id'] else absolute) or
+                curve['axis_id'] != 'dphi' or axes['dphi']['units'] != 'rad' or
+                len(point['bins']) != 1 or point['bins'][0]['flow'] != 'REGULAR'):
+            raise ValueError('correlation formula/quantity/axis binding differs')
+    elif curve['quantity'] == 'dphi_density_per_trigger':
+        raise ValueError('density quantity requires a correlation role')
+    if curve["role_id"].startswith("correlations.") and curve["associate_pdg"] is None:
+        sector = curve["role_id"].rsplit(".", 1)[1].upper()
+        trigger = curve["trigger_pdg"]
+        # The schema admits exactly two signs. Either sum requires
+        # the same nonempty domain of conjugate OS and SS associates.
+        pairs = [p for p in signed_pairs
+                 if p["trigger_pdg"] == trigger and p["sector"] == sector]
+        os = {p["associate_pdg"] for p in pairs if p["sign"] == "OS"}
+        ss = {-p["associate_pdg"] for p in pairs if p["sign"] == "SS"}
+        if (curve["quantity"] not in ("dphi_per_trigger", "dphi_density_per_trigger") or
+                curve["reference_tune_id"] is not None or
+                curve["component"] not in
+                    ("OS", "SS", "OS_MINUS_SS") or
+                curve["reference_pdg"] is not None or
+                curve["class_id"] != 0 or curve["axis_id"] != "dphi" or
+                not os or os != ss):
+            raise ValueError("registry-bound correlation sign sum differs")
+
+
+def _validate_point_bin(point, axes):
+    curve = point["curve"]
+    if curve["axis_id"] is None:
+        if point["bins"]:
+            raise ValueError("scalar point carries axis bins")
+    else:
+        if curve["axis_id"] not in axes or len(point["bins"]) != 1:
+            raise ValueError("point axis domain differs")
+        axis, cell = axes[curve["axis_id"]], point["bins"][0]
+        n_bins = len(axis["edges"]) - 1
+        expected = {
+            "UNDERFLOW": (-1, None, axis["edges"][0]),
+            "OVERFLOW": (n_bins, axis["edges"][-1], None),
+        }
+        if cell["flow"] == "REGULAR" and 0 <= cell["index"] < n_bins:
+            expected_cell = (cell["index"], axis["edges"][cell["index"]],
+                             axis["edges"][cell["index"] + 1])
+        else:
+            expected_cell = expected.get(cell["flow"])
+        if (cell["axis_id"] != axis["id"] or expected_cell is None or
+                (cell["index"], cell["low"], cell["high"]) != expected_cell or
+                (cell["flow"] == "UNDERFLOW" and axis["underflow"] != "RETAIN") or
+                (cell["flow"] == "OVERFLOW" and axis["overflow"] != "RETAIN")):
+            raise ValueError("point bin differs from requested exact axis")
+
+
+def _validate_request_points(p, points):
+    scope, statistics = p["scope"], p["statistics"]
+    tunes = set(scope["ordered_tunes"])
+    classes = {c["id"] for c in p["classes"]}
+    profiles = {c["id"] for c in p["profiles"]}
+    axes = {a["id"]: a for a in p["axes"]}
+    formula = p['science_contract']['formula_contract_version']
+    if formula in ('projection_formulas_v3', 'projection_formulas_v4'):
+        for observable in p['observables']:
+            if (observable['formula_version'] != formula or
+                    observable['output_units'] != expected_point_units(observable['quantity']) or
+                    any(k['curve']['quantity'] != observable['quantity'] or
+                        k['curve']['component'] != observable['component']
+                        for k in observable['joint_point_domain'])):
+                raise ValueError('observable formula/quantity/units binding differs')
+    signed_pairs = scope["ordered_associate_pairs"]
+    for point in points:
+        curve = point["curve"]
+        _validate_correlation(point, formula, axes, signed_pairs)
+        if curve["tune_id"] not in tunes or (curve["reference_tune_id"] is not None and curve["reference_tune_id"] not in tunes):
+            raise ValueError("point names an unrequested tune")
+        if curve["class_id"] is not None and curve["class_id"] not in classes:
+            raise ValueError("point names an unrequested class")
+        if curve["profile_id"] is not None and curve["profile_id"] not in profiles:
+            raise ValueError("point names an unrequested profile")
+        _validate_point_bin(point, axes)
+    domain = unique(points, "expected natural point domain")
+    curves = [curve for role in scope["roles"] for curve in role["required_curve_keys"]]
+    if unique(curves, "requested natural curve domain") != {canonical(x["curve"]) for x in points}:
+        raise ValueError("requested point/curve domain differs")
+    for group in statistics["covariance_groups"]:
+        if not unique(group["ordered_point_keys"], "covariance point domain").issubset(domain):
+            raise ValueError("covariance request names a foreign point")
+    unique(statistics["covariance_groups"], "covariance groups", key=lambda x: x["id"])
 
 
 def semantic_id(request, key):
@@ -837,13 +858,13 @@ def validate_typed_phase_a_profiles(profiles, pt_edges):
     # the typed projection seam must also admit any one member of that already
     # authenticated list on its own.
     if len(source_profiles) == 1:
-        _query_model().phase_a_profile_kind(source_profiles[0])
+        query_model.phase_a_profile_kind(source_profiles[0])
         for role in ("trigger_pt", "associate_pt"):
             threshold = source_profiles[0][role]
             if threshold is not None and threshold["value"] not in pt_edges[:-1]:
                 raise ValueError("Pair-selection rectangle minimum is not an aligned pT edge")
     else:
-        _query_model().validate_phase_a_profiles(source_profiles, pt_edges=pt_edges)
+        query_model.validate_phase_a_profiles(source_profiles, pt_edges=pt_edges)
 
 
 def source_selection_definitions(receipt, pair_acceptance):
@@ -862,7 +883,7 @@ def validate_profile_routes(profiles, structural, definitions, routes):
     Bundle admission separately binds these definitions and routes to ROOT.
     """
     validate(definitions, "SourceSelectionDefinitions")
-    _query_model().validate_profiles(definitions["profiles"])
+    query_model.validate_profiles(definitions["profiles"])
     if structural != definitions["structural_registry_sha256"]:
         raise ValueError("source selection structural provenance differs")
     selected = [r for r in routes if r["primitive_family"] in ("pairs", "triggers")]
@@ -979,52 +1000,21 @@ def root_uniform_edges(axis):
     return [hex64(low+i*(high-low)/bins) for i in range(bins)] + [hex64(high)]
 
 
-def make_request(receipt, presentation, config, config_sha, roles, selection,
-                 expected_source_content_sha256, requested_tunes, requested_analysis,
-                 requested_analysis_path, requested_analysis_sha256, covariance_groups=None):
-    """Enumerate the natural domain from admitted configuration BEFORE rows."""
-    native=receipt.get('_native_collection_context')
-    independent = native is not None and native.get('independent', False)
-    if native is None:
-        scientific = receipt["scientific_identity"]
-        if expected_source_content_sha256 != digest(scientific):
-            raise ValueError("projection source differs from the trusted invocation binding")
-        domains, lineage = scientific["compact_domains"], scientific["input_lineage"]
-        requested_sources=source_selection(receipt,requested_tunes)
-        block_assignment_sha=digest(lineage['block_assignment'])
-        campaign_complete=receipt['state']=='PUBLICATION_ELIGIBLE'
-    else:
-        if expected_source_content_sha256!=native['scientific_identity_sha256'] or \
-                native['selected_tunes']!=list(requested_tunes):
-            raise ValueError('native collection/request source binding differs')
-        domains=dict(dynamic_species=dict(t1_all_final_pdgs=native['t1_species']))
-        lineage=dict(lossless_contract=dict(registries_sha256=native[
-            'structural_registry_sha256']))
-        requested_sources=native['source_selection']
-        block_assignment_sha=native['block_assignment_sha256']
-        campaign_complete=independent or native['collection_state']=='EXTERNAL_ACCEPTANCE_REQUIRED'
-    # The renderer's plot preset has no authority over numerical selection.
-    # This explicit scope is supplied by the scientific invocation and checked
-    # against A's normalized analysis model before the point domain is built.
-    required_scope = {"profile_id", "activity_id", "reference_tune",
-                      "trigger_pdgs", "baryon_meson_trigger_pdgs", "signed_pdgs"}
-    if (not isinstance(selection, dict) or
-            set(selection) not in (required_scope,
-                                  required_scope | {'baryon_meson_channels'})):
-        raise ValueError("explicit numerical scope fields differ")
-    paper = selection
-    tunes = list(requested_tunes)
-    profile_id, activity_id = paper["profile_id"], paper["activity_id"]
-    analysis_path = Path(requested_analysis_path)
-    if (file_digest(analysis_path) != requested_analysis_sha256 or
-            json.loads(analysis_path.read_text(encoding="utf-8")) != requested_analysis):
+def _checked_analysis_binding(requested_analysis, requested_analysis_path, requested_analysis_sha256):
+    raw = Path(requested_analysis_path).read_bytes()
+    if (hashlib.sha256(raw).hexdigest() != requested_analysis_sha256 or
+            json.loads(raw.decode("utf-8")) != requested_analysis):
         raise ValueError("current requested analysis differs from trusted input identity")
     study_path = ROOT / "config/study.json"
     particle_registry = file_digest(study_path)
     if requested_analysis["base_study"]["sha256"] != particle_registry:
         raise ValueError("current particle registry differs from requested analysis binding")
-    definitions = requested_analysis
-    _query_model().validate_phase_a_profiles(
+    return particle_registry
+
+
+def _checked_scope(paper, definitions, tunes, independent):
+    profile_id, activity_id = paper["profile_id"], paper["activity_id"]
+    query_model.validate_phase_a_profiles(
         definitions["profiles"], pt_edges=definitions["axes"]["pt"]["edges"])
     profiles_by_id = {p["id"]: p for p in definitions["profiles"]}
     activities_by_id = {a["id"]: a for a in definitions["activities"]}
@@ -1047,18 +1037,28 @@ def make_request(receipt, presentation, config, config_sha, roles, selection,
             raise ValueError("numerical signed-PDG scope differs: " + field)
     if set(paper["baryon_meson_trigger_pdgs"]) - set(paper["trigger_pdgs"]):
         raise ValueError("numerical baryon/meson trigger scope differs")
-    profile = profiles_by_id[profile_id]
-    activity = activities_by_id[activity_id]
-    structural = lineage["lossless_contract"]["registries_sha256"]
-    if structural != _reducer().analyzer_module().REGISTRIES_DIGEST:
-        raise ValueError("source structural registry differs from current analyzer contract")
-    eta = definitions.get("pair_acceptance", presentation["selection_definitions"]["pair_acceptance"])["eta"]["value"]
-    selected_states, requested_pairs = _query_model().observable_pairs(
+    return profiles_by_id[profile_id], activities_by_id[activity_id]
+
+
+@dataclass(frozen=True)
+class _PaperDomain:
+    """Species and pair support for every curve, fixed before reading results."""
+
+    selection: dict
+    pairs: list
+    ratio_channels: set
+    individual_species: bool
+    g9_species: list
+    t1_species: list
+
+
+def _paper_domain(requested_analysis, paper, dynamic, native):
+    selected_states, requested_pairs = query_model.observable_pairs(
         requested_analysis, 'projection_formulas_v4')
     individual_species = False
     if requested_analysis.get('version') == '2.5.0':
         binding = requested_analysis['associate_family_map']
-        family_map = _query_model().family.checked_family_map(
+        family_map = query_model.family.checked_family_map(
             ROOT / binding['path'], binding['sha256'])
         individual_species = all(members == (destination,) for destination, members
                                  in family_map.members_by_destination.items())
@@ -1067,10 +1067,9 @@ def make_request(receipt, presentation, config, config_sha, roles, selection,
             pair["associate_pdg"] not in paper["signed_pdgs"]
             for pair in requested_pairs):
         raise ValueError("inclusive heavy-flavour sign sum requires every eligible associate")
-    g9_species = definitions["g9_species_pdgs"]
-    dynamic = domains.get("dynamic_species")
-    registered_g9={state['pdg'] for state in selected_states
-                   if state['sector'] in ('charm','beauty')}
+    g9_species = requested_analysis["g9_species_pdgs"]
+    registered_g9 = {state['pdg'] for state in selected_states
+                   if state['sector'] in ('charm', 'beauty')}
     if (not isinstance(g9_species, list) or not g9_species or
             len(g9_species) != len(set(g9_species)) or
             any(type(pdg) is not int or pdg not in registered_g9
@@ -1099,15 +1098,14 @@ def make_request(receipt, presentation, config, config_sha, roles, selection,
         return pair['trigger_pdg'], rank, canonical(pair)
     pairs.sort(key=pair_order)
     ratio_channels = checked_baryon_meson_channels(paper, pairs, selected_states)
-    classes = [dict(id=i, kind="INTEGRATED" if i == 0 else "TUNE_LOCAL_PERCENTILE",
-                    percentile_interval=list(map(hex64, interval)), integer_interval=None,
-                    boundary_policy_id="pooled_tune_local_integer_percentile_v1")
-               for i, interval in enumerate([requested_analysis["integrated_interval"]] + requested_analysis["percentile_intervals"])]
-    requested_axes = requested_analysis["axes"]
-    axes = [dict(id="dphi", variable="trigger_phi_minus_associate_phi", units="rad",
+    return _PaperDomain(paper, pairs, ratio_channels, individual_species, g9_species, t1_species)
+
+
+def _request_axes(requested_axes, activity):
+    return [dict(id="dphi", variable="trigger_phi_minus_associate_phi", units="rad",
                  edges=uniform_edges(requested_axes["dphi"]), low_endpoint="INCLUSIVE", high_endpoint="EXCLUSIVE",
                  underflow="REJECT", overflow="REJECT", angular_wrap=dict(low=hex64(requested_axes["dphi"]["low"]), high=hex64(requested_axes["dphi"]["high"]))),
-            dict(id="nch", variable=activity["physical_field"], units="count", edges=[hex64(i) for i in range(requested_axes["activity"]["bins"]+1)],
+            dict(id="nch", variable=activity["physical_field"], units="count", edges=[hex64(i) for i in range(requested_axes["activity"]["bins"] + 1)],
                  low_endpoint="INCLUSIVE", high_endpoint="EXCLUSIVE", underflow="REJECT", overflow="REJECT", angular_wrap=None),
             dict(id="query_pt", variable="authenticated_sparse_pt", units="GeV", edges=[hex64(x) for x in requested_axes["pt"]["edges"]],
                  low_endpoint="INCLUSIVE", high_endpoint="INCLUSIVE", underflow="RETAIN", overflow="RETAIN", angular_wrap=None),
@@ -1117,153 +1115,232 @@ def make_request(receipt, presentation, config, config_sha, roles, selection,
                  low_endpoint="INCLUSIVE", high_endpoint="INCLUSIVE", underflow="REJECT", overflow="REJECT", angular_wrap=None),
             dict(id="phi", variable="selected_final_heavy_phi", units="rad", edges=root_uniform_edges(requested_axes["phi"]),
                  low_endpoint="INCLUSIVE", high_endpoint="INCLUSIVE", underflow="REJECT", overflow="REJECT", angular_wrap=None)]
-    axis_map = {a["id"]: a for a in axes}
-    if {r["id"] for r in roles} != set(PAPER_ROLE_IDS) or len(roles) != len(PAPER_ROLE_IDS):
-        raise ValueError("declared paper role registry differs from the accepted requested domain")
-    # Required roles are a scientific contract, never the subset of emitted rows.
-    roles = [dict(id=role_id) for role_id in PAPER_ROLE_IDS]
+
+
+def _axis_bins(axis):
+    edges = axis["edges"]
+    if axis["underflow"] == "RETAIN":
+        yield dict(axis_id=axis["id"], index=-1, low=None, high=edges[0], flow="UNDERFLOW")
+    for i, (low, high) in enumerate(zip(edges, edges[1:])):
+        yield dict(axis_id=axis["id"], index=i, low=low, high=high, flow="REGULAR")
+    if axis["overflow"] == "RETAIN":
+        yield dict(axis_id=axis["id"], index=len(edges) - 1, low=edges[-1], high=None, flow="OVERFLOW")
+
+
+def _correlation_channels(domain, sector, inclusive):
+    pairs = [p for p in domain.pairs if p["sector"] == sector]
+    if inclusive:
+        for trigger in domain.selection["trigger_pdgs"]:
+            selected = [p for p in pairs if p["trigger_pdg"] == trigger]
+            if not selected:
+                continue
+            identified = {p["sign"]: p["associate_pdg"] for p in selected
+                          if abs(p["associate_pdg"]) == abs(trigger)}
+            if identified != {"OS": -trigger, "SS": trigger}:
+                raise ValueError("identified correlation pair is absent")
+            # A null associate sums all eligible signed associates. Retain
+            # identified baryons too, with their joint OS/SS covariance.
+            yield trigger, None
+            if abs(trigger) in (4122, 5122):
+                yield trigger, -trigger
+    for pair in pairs:
+        if pair["sign"] == "OS" and abs(pair["associate_pdg"]) == abs(pair["reference_meson_pdg"]):
+            yield pair["trigger_pdg"], pair["associate_pdg"]
+
+
+def _balancing_channels(domain, role):
+    # The estimator obtains SS from each OS conjugate.
+    for pair in domain.pairs:
+        if pair["sign"] != "OS":
+            continue
+        trigger = pair["trigger_pdg"]
+        associate = pair["associate_pdg"]
+        reference = pair["reference_meson_pdg"]
+        if role == "balancing.baryon_meson.activity":
+            if (trigger, associate, reference) not in domain.ratio_channels:
+                continue
+        elif not role.endswith("." + pair["sector"].lower()):
+            continue
+        elif not domain.individual_species:
+            if pair["sector"] == "BEAUTY" and associate not in PAPER_BEAUTY_ASSOCIATES.get(trigger, ()):
+                continue
+            if pair["sector"] == "CHARM" and (
+                    trigger not in (411, 421, 4122) or associate not in PAPER_CHARM_ASSOCIATES):
+                continue
+        yield trigger, associate, reference
+
+
+def _role_observables(domain, role, classes, inclusive):
+    if role == "spectra.signed_heavy":
+        for species in domain.g9_species:
+            for axis in ("pt", "eta", "phi"):
+                yield dict(quantity="normalized_spectrum", associate_pdg=species, axis_id=axis)
+    elif role == "accounting.natural_final_heavy":
+        for species in domain.t1_species:
+            for component in T1_COMPONENTS:
+                for quantity in ("raw_count", "raw_weighted_sum"):
+                    yield dict(quantity=quantity, associate_pdg=species, component=component)
+            yield dict(quantity="normalized_yield", associate_pdg=species, component="hadron_count")
+    elif role == "multiplicity.composite":
+        yield dict(quantity="normalized_distribution", axis_id="nch")
+    elif role.startswith("correlations."):
+        sector = role.rsplit(".", 1)[1].upper()
+        for trigger, associate in _correlation_channels(domain, sector, inclusive):
+            for component in ("OS", "SS", "OS_MINUS_SS"):
+                yield dict(quantity="dphi_density_per_trigger", trigger_pdg=trigger,
+                           associate_pdg=associate, component=component, class_id=0, axis_id="dphi")
+    else:
+        quantity = ("baryon_meson_reference_ratio" if role == "balancing.baryon_meson.activity"
+                    else "os_minus_ss_per_trigger")
+        for trigger, associate, reference in _balancing_channels(domain, role):
+            for klass in classes:
+                if (".integrated." in role) == (klass["id"] == 0):
+                    yield dict(quantity=quantity, trigger_pdg=trigger, associate_pdg=associate,
+                               reference_pdg=reference, class_id=klass["id"])
+
+
+_REFERENCE_RATIOS = {
+    "normalized_spectrum": "spectrum_ratio_to_reference_tune",
+    "normalized_distribution": "ratio_to_reference_tune",
+    "dphi_density_per_trigger": "ratio_to_reference_tune",
+    "os_minus_ss_per_trigger": "ratio_to_reference_tune",
+    "baryon_meson_reference_ratio": "baryon_meson_ratio_to_reference_tune",
+}
+
+
+def _role_curves(domain, role, classes, tunes, native):
+    paper = domain.selection
+    reference = paper["reference_tune"]
+    activity = None if role in ("spectra.signed_heavy", "accounting.natural_final_heavy") else paper["activity_id"]
+    for tune in tunes:
+        compare = reference is not None and tune != reference
+        # Only independent samples may have no reference tune.
+        for observable in _role_observables(domain, role, classes, native and not compare):
+            curve = dict(role_id=role, tune_id=tune, reference_tune_id=None,
+                         profile_id=paper["profile_id"] if "trigger_pdg" in observable else None,
+                         activity_id=activity, class_id=None, trigger_pdg=None, associate_pdg=None,
+                         reference_pdg=None, component="NONE", axis_id=None)
+            curve.update(observable)
+            yield curve
+            if compare and curve["quantity"] in _REFERENCE_RATIOS:
+                yield dict(curve, quantity=_REFERENCE_RATIOS[curve["quantity"]], reference_tune_id=reference)
+
+
+def _request_points(domain, classes, axes, tunes, native):
+    bins = {a["id"]: list(_axis_bins(a)) for a in axes}
     role_requests, all_points = [], []
-    for role in roles:
-        curves = []
-        role_id = role["id"]
-        def add(tune, quantity, trigger=None, associate=None, reference=None, component="NONE", class_id=None, axis=None, tune_reference=None):
-            curve = dict(role_id=role_id, tune_id=tune, reference_tune_id=tune_reference,
-                profile_id=profile_id if trigger is not None else None,
-                activity_id=None if role_id in ("spectra.signed_heavy", "accounting.natural_final_heavy") else activity_id,
-                class_id=class_id, trigger_pdg=trigger, associate_pdg=associate, reference_pdg=reference,
-                quantity=quantity, component=component, axis_id=axis)
-            curves.append(curve)
-            bins = [] if axis is None else [dict(axis_id=axis, index=i, low=lo, high=hi, flow="REGULAR")
-                for i, (lo, hi) in enumerate(zip(axis_map[axis]["edges"], axis_map[axis]["edges"][1:]))]
-            if role_id == "spectra.signed_heavy" and axis == "pt":
-                bins = ([dict(axis_id="pt",index=-1,low=None,
-                             high=axis_map["pt"]["edges"][0],flow="UNDERFLOW")]
-                        if axis_map['pt']['underflow']=='RETAIN' else []) + bins + [
-                    dict(axis_id="pt",index=len(axis_map["pt"]["edges"])-1,
-                         low=axis_map["pt"]["edges"][-1],high=None,
-                         flow="OVERFLOW")]
-            all_points.extend([dict(curve=curve, bins=[])] if axis is None else [dict(curve=curve, bins=[b]) for b in bins])
-        for tune in tunes:
-            if role_id == "spectra.signed_heavy":
-                for species in g9_species:
-                    for axis in ("pt", "eta", "phi"):
-                        add(tune,"normalized_spectrum",associate=species,axis=axis)
-                        if ref_tune is not None and tune != ref_tune:
-                            add(tune,"spectrum_ratio_to_reference_tune",
-                                associate=species,axis=axis,
-                                tune_reference=paper["reference_tune"])
-                continue
-            if role_id == "accounting.natural_final_heavy":
-                for species in t1_species:
-                    for component in T1_COMPONENTS:
-                        add(tune,"raw_count",associate=species,component=component)
-                        add(tune,"raw_weighted_sum",associate=species,component=component)
-                    add(tune,"normalized_yield",associate=species,
-                        component="hadron_count")
-                continue
-            if role_id == "multiplicity.composite":
-                add(tune, "normalized_distribution", axis="nch")
-                if ref_tune is not None and tune != ref_tune:
-                    add(tune, "ratio_to_reference_tune", axis="nch", tune_reference=paper["reference_tune"])
-                continue
-            if (native is not None and role_id.startswith("correlations.") and
-                    (tune == ref_tune or (independent and ref_tune is None))):
-                sector = role_id.rsplit(".", 1)[1].upper()
-                for trigger in paper["trigger_pdgs"]:
-                    if not any(p["trigger_pdg"] == trigger and p["sector"] == sector
-                               for p in pairs):
-                        continue
-                    identified = {p["sign"]: p["associate_pdg"] for p in pairs
-                                  if p["trigger_pdg"] == trigger and
-                                  p["sector"] == sector and
-                                  abs(p["associate_pdg"]) == abs(trigger)}
-                    if identified != {"OS": -trigger, "SS": trigger}:
-                        raise ValueError("identified correlation pair is absent")
-                    for component in ("OS", "SS", "OS_MINUS_SS"):
-                        # A null associate is an explicit, registry-bound sum
-                        # over every eligible signed associate in this flavour sector.
-                        add(tune, "dphi_density_per_trigger", trigger, None,
-                            component=component, class_id=0, axis="dphi")
-                    if abs(trigger) in (4122, 5122):
-                        # Keep the identified subtraction in the numerical
-                        # authority with its joint OS/SS deletion covariance.
-                        for component in ("OS", "SS", "OS_MINUS_SS"):
-                            add(tune, "dphi_density_per_trigger", trigger, -trigger,
-                                component=component, class_id=0, axis="dphi")
-            for pair in pairs:
-                if pair["sign"] != "OS":
-                    continue
-                t, a, ref = pair["trigger_pdg"], pair["associate_pdg"], pair["reference_meson_pdg"]
-                if role_id.startswith("correlations."):
-                    if pair["sector"].lower() != role_id.rsplit(".", 1)[1] or abs(a) != abs(ref):
-                        continue
-                    for component in ("OS", "SS", "OS_MINUS_SS"):
-                        add(tune, "dphi_density_per_trigger", t, a, component=component, class_id=0, axis="dphi")
-                        if ref_tune is not None and tune != ref_tune:
-                            add(tune, "ratio_to_reference_tune", t, a, component=component,
-                                class_id=0, axis="dphi", tune_reference=paper["reference_tune"])
-                elif role_id == "balancing.baryon_meson.activity":
-                    if (t, a, ref) not in ratio_channels:
-                        continue
-                    for c in classes:
-                        if c["id"] == 0:
-                            continue
-                        add(tune, "baryon_meson_reference_ratio", t, a, ref, class_id=c["id"])
-                        if ref_tune is not None and tune != ref_tune:
-                            add(tune, "baryon_meson_ratio_to_reference_tune", t, a, ref, class_id=c["id"], tune_reference=paper["reference_tune"])
-                elif role_id.endswith("." + pair["sector"].lower()):
-                    # Identified balancing categories share one definition
-                    # across integrated and activity-resolved products.
-                    # The C++ estimator obtains SS from each OS conjugate.
-                    if (not individual_species and role_id in ("balancing.integrated.beauty", "balancing.activity.beauty") and
-                            a not in PAPER_BEAUTY_ASSOCIATES.get(t, ())):
-                        continue
-                    if (not individual_species and role_id in ("balancing.integrated.charm", "balancing.activity.charm") and
-                            (t not in (411, 421, 4122) or
-                             a not in PAPER_CHARM_ASSOCIATES)):
-                        continue
-                    for c in classes:
-                        if (".integrated." in role_id) != (c["id"] == 0):
-                            continue
-                        add(tune, "os_minus_ss_per_trigger", t, a, ref, class_id=c["id"])
-                        if ref_tune is not None and tune != ref_tune:
-                            add(tune, "ratio_to_reference_tune", t, a, ref, class_id=c["id"], tune_reference=paper["reference_tune"])
-        curves.sort(key=canonical)
-        panels = {canonical(dict(role_id=role_id, trigger_pdg=c["trigger_pdg"], quantity=c["quantity"], component=c["component"])) for c in curves}
-        role_requests.append(dict(role_id=role_id, ordered_panels=[json.loads(x) for x in sorted(panels)], required_curve_keys=curves))
+    for role_id in PAPER_ROLE_IDS:
+        curves = sorted(_role_curves(domain, role_id, classes, tunes, native), key=canonical)
+        for curve in curves:
+            if curve["axis_id"] is None:
+                all_points.append(dict(curve=curve, bins=[]))
+            else:
+                all_points.extend(dict(curve=curve, bins=[b]) for b in bins[curve["axis_id"]])
+        panels = {canonical({key: c[key] for key in ("role_id", "trigger_pdg", "quantity", "component")})
+                  for c in curves}
+        role_requests.append(dict(role_id=role_id, ordered_panels=[json.loads(x) for x in sorted(panels)],
+                                  required_curve_keys=curves))
     all_points.sort(key=canonical)
     observable_groups = {}
     for point in all_points:
         c = point["curve"]
         observable_groups.setdefault((c["quantity"], c["component"]), []).append(point)
+    observables = [dict(quantity=q, formula_version="projection_formulas_v4",
+                        output_units=expected_point_units(q), component=c, joint_point_domain=points)
+                   for (q, c), points in sorted(observable_groups.items())]
+    return role_requests, all_points, observables
+
+
+def make_request(receipt, presentation, config, config_sha, roles, selection,
+                 expected_source_content_sha256, requested_tunes, requested_analysis,
+                 requested_analysis_path, requested_analysis_sha256, covariance_groups=None):
+    """Enumerate the natural domain from admitted configuration BEFORE rows."""
+    native = receipt.get('_native_collection_context')
+    independent = native is not None and native.get('independent', False)
+    if native is None:
+        scientific = receipt["scientific_identity"]
+        if expected_source_content_sha256 != digest(scientific):
+            raise ValueError("projection source differs from the trusted invocation binding")
+        lineage = scientific["input_lineage"]
+        dynamic = scientific["compact_domains"].get("dynamic_species")
+        structural = lineage["lossless_contract"]["registries_sha256"]
+        requested_sources = source_selection(receipt, requested_tunes)
+        block_assignment_sha = digest(lineage["block_assignment"])
+        campaign_complete = receipt["state"] == "PUBLICATION_ELIGIBLE"
+    else:
+        if (expected_source_content_sha256 != native["scientific_identity_sha256"] or
+                native["selected_tunes"] != list(requested_tunes)):
+            raise ValueError("native collection/request source binding differs")
+        dynamic = {"t1_all_final_pdgs": native["t1_species"]}
+        structural = native["structural_registry_sha256"]
+        requested_sources = native["source_selection"]
+        block_assignment_sha = native["block_assignment_sha256"]
+        campaign_complete = independent or native["collection_state"] == "EXTERNAL_ACCEPTANCE_REQUIRED"
+    # The renderer's plot preset has no authority over numerical selection.
+    # This explicit scope is supplied by the scientific invocation and checked
+    # against A's normalized analysis model before the point domain is built.
+    required_scope = {"profile_id", "activity_id", "reference_tune",
+                      "trigger_pdgs", "baryon_meson_trigger_pdgs", "signed_pdgs"}
+    if (not isinstance(selection, dict) or
+            set(selection) not in (required_scope,
+                                  required_scope | {'baryon_meson_channels'})):
+        raise ValueError("explicit numerical scope fields differ")
+    paper = selection
+    tunes = list(requested_tunes)
+    particle_registry = _checked_analysis_binding(
+        requested_analysis, requested_analysis_path, requested_analysis_sha256)
+    profile, activity = _checked_scope(paper, requested_analysis, tunes, independent)
+    if structural != query_support.analyzer_module().REGISTRIES_DIGEST:
+        raise ValueError("source structural registry differs from current analyzer contract")
+    eta = requested_analysis.get("pair_acceptance", presentation["selection_definitions"]["pair_acceptance"])["eta"]["value"]
+    domain = _paper_domain(requested_analysis, paper, dynamic, native)
+    intervals = [requested_analysis["integrated_interval"]] + requested_analysis["percentile_intervals"]
+    classes = [dict(id=i, kind="INTEGRATED" if i == 0 else "TUNE_LOCAL_PERCENTILE",
+                    percentile_interval=list(map(hex64, interval)), integer_interval=None,
+                    boundary_policy_id="pooled_tune_local_integer_percentile_v1")
+               for i, interval in enumerate(intervals)]
+    axes = _request_axes(requested_analysis["axes"], activity)
+    if {r["id"] for r in roles} != set(PAPER_ROLE_IDS) or len(roles) != len(PAPER_ROLE_IDS):
+        raise ValueError("declared paper role registry differs from the accepted requested domain")
+    # Required roles are a scientific contract, never the subset of emitted rows.
+    role_requests, all_points, observables = _request_points(
+        domain, classes, axes, tunes, native is not None)
     activity_request = normalized_activity(activity)
     if covariance_groups is None:
-        covariance_groups = [dict(id="joint_requested_domain", ordered_point_keys=all_points, representation="DELETE_ONE_FACTORS", required_cross_groups=[r["role_id"] for r in role_requests])]
-    source_route = (dict(kind='verified_root_query_primitives') if native is not None
-                    else receipt.get("_verified_projection_source", {}))
-    # A paper request backed by query primitives must prove native reads.
-    # Explicit exact-row query products remain diagnostic inputs.
-    requested_backend = "aligned_sparse" if source_route.get("kind") == "verified_root_query_primitives" else "auto"
-    all_origin_request = definitions.get("version") == "2.5.0"
+        covariance_groups = [dict(
+            id="joint_requested_domain", ordered_point_keys=all_points,
+            representation="DELETE_ONE_FACTORS", required_cross_groups=list(PAPER_ROLE_IDS))]
+    # Query primitives must prove native reads.
+    backend = ("REQUIRE_NATIVE" if native is not None or
+               receipt.get("_verified_projection_source", {}).get("kind") == "verified_root_query_primitives"
+               else "AUTO")
+    all_origin_request = requested_analysis.get("version") == "2.5.0"
     science_contract = dict(analyzer_schema="hadronization_lossless_analysis_v1",
         structural_registry_sha256=structural,
         estimator_policy_id=INDEPENDENT_ESTIMATOR if independent else ESTIMATOR,
         formula_contract_version="projection_formulas_v4")
     if all_origin_request:
         science_contract["trigger_selection"] = (
-            "ALL_ORIGINS" if definitions["trigger_selection"]["default"] == "all_origins"
+            "ALL_ORIGINS" if requested_analysis["trigger_selection"]["default"] == "all_origins"
             else "HISTORICAL_HARD_ROOT")
     return ProjectionRequest.from_dict(dict(schema=(REQUEST_SCHEMA_INDEPENDENT if independent else
         REQUEST_SCHEMA_ALL_ORIGIN if all_origin_request else REQUEST_SCHEMA),
         science_contract=science_contract,
         sources=requested_sources, scope=dict(mode="PAPER", roles=role_requests, ordered_tunes=tunes,
-            reference_tune=paper["reference_tune"], ordered_triggers=paper["trigger_pdgs"], ordered_associate_pairs=pairs),
+            reference_tune=paper["reference_tune"], ordered_triggers=paper["trigger_pdgs"], ordered_associate_pairs=domain.pairs),
         profiles=[normalized_profile(profile, eta, structural)], activity=activity_request, classes=classes, axes=axes,
-        observables=[dict(quantity=q, formula_version="projection_formulas_v4", output_units=expected_point_units(q), component=c, joint_point_domain=points) for (q, c), points in sorted(observable_groups.items())],
-        statistics=dict(block_assignment_sha256=block_assignment_sha, block_ids=list(range(1, 11)), expected_K=10, uncertainty="FINITE_MC_DELETE_ONE", covariance_groups=covariance_groups),
-        execution=dict(backend_policy={"auto": "AUTO", "exact_rows": "EXACT_ROWS", "aligned_sparse": "REQUIRE_NATIVE"}[requested_backend], permitted_routes=ROUTE.split("|"), required_capabilities=["paper_observables", "joint_covariance"]),
-        completion=dict(require_campaign_complete=campaign_complete, require_all_requested_points=True, permitted_scientific_statuses=STATUS.split("|")),
-        bindings=dict(analysis_config_sha256=requested_analysis_sha256, particle_registry_sha256=particle_registry, activity_definition_sha256=activity_request["definition_digest"], expected_source_content_sha256=expected_source_content_sha256),
+        observables=observables,
+        statistics=dict(block_assignment_sha256=block_assignment_sha,
+                        block_ids=list(range(1, 11)), expected_K=10,
+                        uncertainty="FINITE_MC_DELETE_ONE", covariance_groups=covariance_groups),
+        execution=dict(backend_policy=backend, permitted_routes=ROUTE.split("|"),
+                       required_capabilities=["paper_observables", "joint_covariance"]),
+        completion=dict(require_campaign_complete=campaign_complete,
+                        require_all_requested_points=True, permitted_scientific_statuses=STATUS.split("|")),
+        bindings=dict(analysis_config_sha256=requested_analysis_sha256,
+                      particle_registry_sha256=particle_registry,
+                      activity_definition_sha256=activity_request["definition_digest"],
+                      expected_source_content_sha256=expected_source_content_sha256),
         presentation_binding=dict(layout_contract_version="paper_layout_v2", plot_config_sha256=config_sha)))
 
 
@@ -1397,16 +1474,16 @@ def make_native_request(source, analysis_path, analysis_sha256, selected_tunes,
     if file_digest(analysis_path)!=analysis_sha256:
         raise ValueError('native request analysis bytes differ from pin')
     analysis=json.loads(analysis_path.read_text(encoding='utf-8'))
-    checked,checked_sha=_query_model().checked_analysis(analysis_path)
+    checked,checked_sha=query_model.checked_analysis(analysis_path)
     if checked_sha!=analysis_sha256 or checked!=analysis:
         raise ValueError('native request normalized A analysis differs')
     construction_path=Path(source.index['shards'][0]['workspace_manifest']['path']).parent/'analysis.json'
     if file_digest(construction_path)!=source.index['analysis_sha256']:
         raise ValueError('native request query construction analysis differs')
-    construction,construction_sha=_query_model().checked_analysis(construction_path)
+    construction,construction_sha=query_model.checked_analysis(construction_path)
     if construction_sha!=source.index['analysis_sha256']:
         raise ValueError('native request query construction model differs')
-    _query_model().compatible_interpretation(construction,analysis)
+    query_model.compatible_interpretation(construction,analysis)
     lineage=source.source_lineage(selected_tunes)
     if lineage['collection_index_sha256']!=source.expected_sha256 or \
             lineage['collection_scientific_identity_sha256']!=source.index[
@@ -1432,33 +1509,35 @@ def make_native_request(source, analysis_path, analysis_sha256, selected_tunes,
         analysis_path,analysis_sha256)
 
 
-def validate_native_v4_receipts(result,request):
-    """Cold-check v4's shared moments, collection inventory and ledger scopes."""
-    groups=member_groups(request)
-    moments=result['event_moment_receipts']
-    if unique(moments,'event moment receipts',lambda r:(r['tune_id'],r['block_id']))!=set(groups):
-        raise ValueError('event moment tune/block domain differs')
+def _content_digest(record):
+    return digest({key: value for key, value in record.items() if key != "content_sha256"})
+
+
+def _tune_block(row):
+    return row["tune_id"], row["block_id"]
+
+
+def _validate_event_moments(moments, groups):
+    if unique(moments, "event moment receipts", _tune_block) != set(groups):
+        raise ValueError("event moment tune/block domain differs")
     for receipt in moments:
-        key=(receipt['tune_id'],receipt['block_id'])
-        members=sorted(groups[key],key=lambda m:m['source_id'])
-        body={field:value for field,value in receipt.items()
-              if field!='content_sha256'}
-        if receipt['source_members_sha256']!=digest(members) or \
-                receipt['content_sha256']!=digest(body) or \
-                receipt['events']!=group_events(members, key[1]) or \
-                receipt['event_weight_terms']!=receipt['events'] or \
-                number(receipt['sumw2'])<0 or number(receipt['sumabsw'])<0 or \
-                number(receipt['sumabsw'])+1e-12<abs(number(receipt['sumw'])):
-            raise ValueError('event moment membership/content/exposure differs')
-    diagnostic=result['support_diagnostic_receipts']
-    if unique(diagnostic,'support diagnostic receipts',lambda r:(r['tune_id'],r['block_id']))!=set(groups):
-        raise ValueError('support diagnostic tune/block domain differs')
-    moment_by_group={(r['tune_id'],r['block_id']):r for r in moments}
+        key = _tune_block(receipt)
+        members = sorted(groups[key], key=lambda m: m["source_id"])
+        if (receipt["source_members_sha256"] != digest(members) or
+                receipt["content_sha256"] != _content_digest(receipt) or
+                receipt["events"] != group_events(members, key[1]) or
+                receipt["event_weight_terms"] != receipt["events"] or
+                number(receipt["sumw2"]) < 0 or number(receipt["sumabsw"]) < 0 or
+                number(receipt["sumabsw"]) + 1e-12 < abs(number(receipt["sumw"]))):
+            raise ValueError("event moment membership/content/exposure differs")
+    return {_tune_block(row): row for row in moments}
+
+
+def _validate_support_diagnostics(diagnostic, moments, selection):
+    if unique(diagnostic, "support diagnostic receipts", _tune_block) != set(moments):
+        raise ValueError("support diagnostic tune/block domain differs")
     for item in diagnostic:
-        key=(item['tune_id'],item['block_id'])
-        body={field:value for field,value in item.items()
-              if field!='content_sha256'}
-        selection=request['science_contract'].get('trigger_selection')
+        moment = moments[_tune_block(item)]
         if selection is not None and (
                 item['schema'] != 'hadronization_observed_support_diagnostics_v2' or
                 item['origin_pair_population_scope'] != (
@@ -1467,221 +1546,262 @@ def validate_native_v4_receipts(result,request):
                 item['closure_population_scope'] !=
                     'HISTORICAL_ANALYZED_CLOSURE_ROWS'):
             raise ValueError('support diagnostic pair/closure population scope differs')
-        if item['event_moments_sha256']!=moment_by_group[key]['content_sha256'] or \
-                item['content_sha256']!=digest(body) or \
-                any(sum(row['events'] for row in item[name])!=moment_by_group[key]['events']
-                    for name in ('activity_counts','n_mpi_counts','process_counts')):
-            raise ValueError('support diagnostic moments/content differs')
-    deletions=result['class_boundary_deletions']
-    boundary_domain={(tune,klass['id'],omit) for tune in
+        if (item["event_moments_sha256"] != moment["content_sha256"] or
+                item["content_sha256"] != _content_digest(item) or
+                any(sum(row["events"] for row in item[name]) != moment["events"]
+                    for name in ("activity_counts", "n_mpi_counts", "process_counts"))):
+            raise ValueError("support diagnostic moments/content differs")
+
+
+def _source_family_digest(request, tune):
+    return digest([member for member in request["sources"]["members"] if member["tune_id"] == tune])
+
+
+def _validate_boundary_deletions(result, request):
+    deletions = result['class_boundary_deletions']
+    boundary_domain = {(tune, klass['id'], omit) for tune in
         request['scope']['ordered_tunes'] for klass in request['classes']
         for omit in range(11)}
-    if unique(deletions,'class boundary deletion receipts',lambda row:(
-            row['tune_id'],row['class_id'],row['omitted_block']))!=boundary_domain:
+    if unique(deletions, 'class boundary deletion receipts', lambda row:(
+            row['tune_id'], row['class_id'], row['omitted_block'])) != boundary_domain:
         raise ValueError('class boundary deletion domain differs')
-    full_boundaries={(row['tune_id'],row['class_id']):row for row in
+    full_boundaries = {(row['tune_id'], row['class_id']):row for row in
                      result['resolved']['class_boundaries']}
+    families = {tune: _source_family_digest(request, tune)
+                for tune in request["scope"]["ordered_tunes"]}
     for item in deletions:
-        family=digest([member for member in request['sources']['members']
-            if member['tune_id']==item['tune_id']])
-        body={key:value for key,value in item.items() if key!='content_sha256'}
-        resolved=item['status']=='RESOLVED'
-        if item['source_family_digest']!=family or \
-                item['content_sha256']!=digest(body) or \
-                resolved!=(item['low'] is not None and item['high'] is not None
-                          and item['weighted_measure'] is not None):
-            raise ValueError('class deletion source/value/content differs')
-        if item['omitted_block']==0:
-            full=full_boundaries[item['tune_id'],item['class_id']]
-            if full['boundary_status']!=item['status'] or \
-                    full['actual_integer_low']!=(item['low'] if resolved else -1) or \
-                    full['actual_integer_high']!=(item['high'] if resolved else -1) or \
-                    full['empty']!=item['empty'] or \
-                    full['event_weight']!=(item['weighted_measure']
+        resolved = item["status"] == "RESOLVED"
+        if (item["source_family_digest"] != families[item["tune_id"]] or
+                item["content_sha256"] != _content_digest(item) or
+                resolved != all(item[key] is not None for key in ("low", "high", "weighted_measure"))):
+            raise ValueError("class deletion source/value/content differs")
+        if item['omitted_block'] == 0:
+            full = full_boundaries[item['tune_id'], item['class_id']]
+            if full['boundary_status'] != item['status'] or \
+                    full['actual_integer_low'] != (item['low'] if resolved else -1) or \
+                    full['actual_integer_high'] != (item['high'] if resolved else -1) or \
+                    full['empty'] != item['empty'] or \
+                    full['event_weight'] != (item['weighted_measure']
                                            if resolved else hex64(0)):
                 raise ValueError('full class/deletion boundary differs')
-    binding=result['artifact_binding']
+
+
+def _validate_admission(result, request):
+    binding = result['artifact_binding']
     independent = result['schema'] == RESULT_SCHEMA_INDEPENDENT
-    if (binding['collection_state']=='TEST_ONLY' and
-            result['campaign_state']!='PARTIAL_SAMPLE'):
+    if (binding['collection_state'] == 'TEST_ONLY' and
+            result['campaign_state'] != 'PARTIAL_SAMPLE'):
         raise ValueError('TEST_ONLY query collection cannot claim full accepted campaign')
-    closure=result['admission_closure']
-    selected=request['sources']['members']
-    natural=sorted([[member['source_id'],member['tune_id'],
-                     member['logical_id'],member['block_id'],
-                     member['successful_events']] for member in selected],
-                   key=lambda row:row[0])
-    tune_counts={t:(sum(member['tune_id']==t for member in selected),
+    closure = result['admission_closure']
+    selected = request['sources']['members']
+    tune_counts = {t:(sum(member['tune_id'] == t for member in selected),
                     sum(member['successful_events'] for member in selected
-                        if member['tune_id']==t))
+                        if member['tune_id'] == t))
                  for t in request['scope']['ordered_tunes']}
-    closure_counts = tune_counts if independent else {
-        row['tune']:(row['sources'],row['events']) for row in closure['per_tune_source_event_counts']}
+    same_collection = all(closure[k] == binding[k] for k in
+                          ("collection_index_sha256", "collection_scientific_identity_sha256"))
     if independent:
-        natural = block_assignment_rows(selected)
-        if (binding['collection_state'] != 'EXTERNAL_ACCEPTANCE_REQUIRED' or
-                closure['collection_index_sha256'] != binding['collection_index_sha256'] or
-                closure['collection_scientific_identity_sha256'] != binding['collection_scientific_identity_sha256'] or
+        if (binding["collection_state"] != "EXTERNAL_ACCEPTANCE_REQUIRED" or not same_collection or
                 closure['campaign_uuid'] != request['sources']['campaign_id'] or
                 closure['definition_sha256'] != request['sources']['campaign_descriptor_sha256'] or
                 closure['receipts']['generate'] != request['sources']['accepted_manifest_sha256'] or
-                closure['natural_members_sha256'] != digest(natural) or
+                closure['natural_members_sha256'] != digest(block_assignment_rows(selected)) or
                 closure['primitive_routes_sha256'] != digest(result['primitive_routes']) or
                 closure['source_commit'] != result['provenance']['integrated_science_commit'] or
                 closure['grouping_recipe_sha256'] not in result['provenance']['parent_artifact_digests']):
             raise ValueError('independent admission source, recipe or parent identity differs')
-    elif (closure['index_state']!=binding['collection_state'] or
-            closure['collection_index_sha256']!=binding[
-                'collection_index_sha256'] or
-            closure['collection_scientific_identity_sha256']!=binding[
-                'collection_scientific_identity_sha256'] or
-            closure['campaign']!=request['sources']['campaign_id'] or
-            closure['campaign_descriptor_sha256']!=request['sources'][
-                'campaign_descriptor_sha256'] or
-            closure['accepted_manifest_sha256']!=request['sources'][
-                'accepted_manifest_sha256'] or
-            closure['natural_members_sha256']!=digest(natural) or
-            len(closure_counts)!=len(closure['per_tune_source_event_counts']) or
-            closure_counts!=tune_counts or
-            closure['source_count']!=len(selected) or
-            closure['event_count']!=sum(m['successful_events'] for m in selected)):
-        raise ValueError('admission closure source membership or campaign binding differs')
-    if binding['collection_state']=='TEST_ONLY' and (
-            closure['qualification']!='TEST_ONLY_DOMAIN_CLOSED' or
+    else:
+        natural = sorted([[m["source_id"], m["tune_id"], m["logical_id"], m["block_id"],
+                           m["successful_events"]] for m in selected], key=lambda row: row[0])
+        totals = closure["per_tune_source_event_counts"]
+        closure_counts = {row["tune"]: (row["sources"], row["events"]) for row in totals}
+        if (closure["index_state"] != binding["collection_state"] or not same_collection or
+                closure["campaign"] != request["sources"]["campaign_id"] or
+                closure["campaign_descriptor_sha256"] != request["sources"]["campaign_descriptor_sha256"] or
+                closure["accepted_manifest_sha256"] != request["sources"]["accepted_manifest_sha256"] or
+                closure["natural_members_sha256"] != digest(natural) or
+                len(closure_counts) != len(totals) or closure_counts != tune_counts or
+                closure["source_count"] != len(selected) or
+                closure["event_count"] != sum(m["successful_events"] for m in selected)):
+            raise ValueError("admission closure source membership or campaign binding differs")
+    return tune_counts
+
+
+def _validate_campaign_state(result, request):
+    closure = result["admission_closure"]
+    binding = result["artifact_binding"]
+    if binding['collection_state'] == 'TEST_ONLY' and (
+            closure['qualification'] != 'TEST_ONLY_DOMAIN_CLOSED' or
             any(closure[name] is not None for name in (
-                'work_sha256','collector_closure_sha256',
-                'external_pins_sha256','acquisition_manifest_sha256',
+                'work_sha256', 'collector_closure_sha256',
+                'external_pins_sha256', 'acquisition_manifest_sha256',
                 'campaign_sha256'))):
         raise ValueError('TEST_ONLY admission closure cannot claim site acceptance')
-    if result['campaign_state']=='FULL_ACCEPTED_CAMPAIGN' and not complete_admission(closure):
-        raise ValueError('full campaign lacks authenticated admission closure')
-    if result['campaign_state']=='FULL_ACCEPTED_CAMPAIGN' and (
-            binding['layout']!='MERGED' or
-            closure['source_count']!=len(request['sources']['members']) or
-            len(request['scope']['ordered_tunes'])!=3 or
-            set(request['scope']['ordered_tunes'])!=
-                {'MONASH','JUNCTIONS','CLOSEPACKING'}):
-        raise ValueError('full paper result requires complete MERGED three-tune domain')
-    if (result['campaign_state']=='FULL_ACCEPTED_CAMPAIGN' and
-            not request['completion']['require_campaign_complete']):
-        raise ValueError('full paper result lacks a campaign-complete request')
-    files=binding['member_files']
-    pair_proofs=binding['pair_proofs']
-    proof_ordinals=[row['shard_ordinal'] for row in pair_proofs]
-    if (binding['pair_proofs_sha256']!=digest(pair_proofs) or
-            proof_ordinals!=sorted(set(proof_ordinals)) or
-            sum(row['events'] for row in pair_proofs)!=sum(m['successful_events'] for m in selected)):
+    if result["campaign_state"] != "FULL_ACCEPTED_CAMPAIGN":
+        return
+    if not complete_admission(closure):
+        raise ValueError("full campaign lacks authenticated admission closure")
+    tunes = request["scope"]["ordered_tunes"]
+    if (binding["layout"] != "MERGED" or
+            closure["source_count"] != len(request["sources"]["members"]) or
+            len(tunes) != 3 or set(tunes) != {"MONASH", "JUNCTIONS", "CLOSEPACKING"}):
+        raise ValueError("full paper result requires complete MERGED three-tune domain")
+    if not request["completion"]["require_campaign_complete"]:
+        raise ValueError("full paper result lacks a campaign-complete request")
+
+
+def _validate_inventory(result, request):
+    binding = result["artifact_binding"]
+    selected = request["sources"]["members"]
+    files = binding['member_files']
+    pair_proofs = binding['pair_proofs']
+    proof_ordinals = [row['shard_ordinal'] for row in pair_proofs]
+    if (binding['pair_proofs_sha256'] != digest(pair_proofs) or
+            proof_ordinals != sorted(set(proof_ordinals)) or
+            sum(row['events'] for row in pair_proofs) != sum(m['successful_events'] for m in selected)):
         raise ValueError('collection v2.2 pair proof domain/content differs')
-    if (files!=sorted(files,key=lambda row:row['file_id']) or
-            len({row['file_id'] for row in files})!=len(files) or
-            binding['member_files_sha256']!=digest(files) or
-            binding['collection_index_bytes']==0 or not files):
+    if (files != sorted(files, key=lambda row:row['file_id']) or
+            len({row['file_id'] for row in files}) != len(files) or
+            binding['member_files_sha256'] != digest(files) or
+            binding['collection_index_bytes'] == 0 or not files):
         raise ValueError('collection ordered member inventory differs')
-    shards={}
-    partitions=set()
-    partition_ids=set()
+    shards = {}
+    partitions = set()
+    partition_ids = set()
     for row in files:
-        if row['bytes']==0:
+        if row['bytes'] == 0:
             raise ValueError('collection member byte size differs')
-        if row['role']=='MERGED_SPARSE_ROOT':
-            if binding['layout']!='MERGED' or row['shard_ordinal'] is not None or \
+        if row['role'] == 'MERGED_SPARSE_ROOT':
+            if binding['layout'] != 'MERGED' or row['shard_ordinal'] is not None or \
                     row['tune_id'] is None or not re.fullmatch(
-                        r'partition_[0-9]{4}_root',row['file_id']) or \
+                        r'partition_[0-9]{4}_root', row['file_id']) or \
                     row['tune_id'] in partitions:
                 raise ValueError('collection merged partition identity differs')
             partitions.add(row['tune_id'])
             partition_ids.add(int(row['file_id'][10:14]))
         else:
-            ordinal=row['shard_ordinal']
-            suffix={'QUERY_SHARD_ROOT':'root','SHARD_METADATA':'metadata',
+            ordinal = row['shard_ordinal']
+            suffix = {'QUERY_SHARD_ROOT':'root', 'SHARD_METADATA':'metadata',
                     'SHARD_MANIFEST':'manifest'}[row['role']]
             if ordinal is None or row['tune_id'] is not None or \
-                    row['file_id']!='shard_{:04d}_{}'.format(ordinal,suffix):
+                    row['file_id'] != 'shard_{:04d}_{}'.format(ordinal, suffix):
                 raise ValueError('collection shard member identity differs')
-            shards.setdefault(ordinal,set()).add(row['role'])
-    if (not shards or any(roles!={'QUERY_SHARD_ROOT','SHARD_METADATA',
+            shards.setdefault(ordinal, set()).add(row['role'])
+    if (not shards or any(roles != {'QUERY_SHARD_ROOT', 'SHARD_METADATA',
                                    'SHARD_MANIFEST'} for roles in shards.values()) or
-            (binding['layout']=='MERGED')!=bool(partitions) or
-            partition_ids!=set(range(len(partition_ids)))):
+            (binding['layout'] == 'MERGED') != bool(partitions) or
+            partition_ids != set(range(len(partition_ids)))):
         raise ValueError('collection shard/partition role domain differs')
-    if set(shards)!=set(proof_ordinals):
+    if set(shards) != set(proof_ordinals):
         raise ValueError('collection v2.2 pair proofs do not cover admitted shards')
-    merged=binding['merged_partitions']
-    if (binding['merged_partitions_sha256']!=digest(merged) or
-            len(merged)!=len(partitions) or
-            {row['tune_id'] for row in merged}!=partitions or
-            any({family['id'] for family in row['families']}!=
-                {'activity','closure','kinematics','pairs','triggers'} or
-                len(row['families'])!=5 or
-                row['families']!=sorted(row['families'],key=lambda f:f['id']) or
-                not any(file['role']=='MERGED_SPARSE_ROOT' and
-                        file['tune_id']==row['tune_id'] and
-                        file['sha256']==row['root_sha256'] for file in files)
+    _validate_partitions(binding, partitions)
+    if result['campaign_state'] == 'FULL_ACCEPTED_CAMPAIGN' and (
+            set(shards) != set(range(323)) or len(partitions) != 3 or
+            partitions != set(request['scope']['ordered_tunes'])):
+        raise ValueError('full paper result requires 323 authenticated shards and three merged partitions')
+
+
+def _validate_partitions(binding, partitions):
+    files = binding["member_files"]
+    merged = binding['merged_partitions']
+    if (binding['merged_partitions_sha256'] != digest(merged) or
+            len(merged) != len(partitions) or
+            {row['tune_id'] for row in merged} != partitions or
+            any({family['id'] for family in row['families']} !=
+                {'activity', 'closure', 'kinematics', 'pairs', 'triggers'} or
+                len(row['families']) != 5 or
+                row['families'] != sorted(row['families'], key=lambda f:f['id']) or
+                not any(file['role'] == 'MERGED_SPARSE_ROOT' and
+                        file['tune_id'] == row['tune_id'] and
+                        file['sha256'] == row['root_sha256'] for file in files)
                 for row in merged)):
         raise ValueError('merged five-family partition identity/content differs')
-    if result['campaign_state']=='FULL_ACCEPTED_CAMPAIGN' and (
-            set(shards)!=set(range(323)) or len(partitions)!=3 or
-            partitions!=set(request['scope']['ordered_tunes'])):
-        raise ValueError('full paper result requires 323 authenticated shards and three merged partitions')
-    provenance=result['provenance']
-    if provenance['successful_events_by_tune']!=request['sources']['expected_events_by_tune']:
+
+
+def _validate_accounting(result, request, tune_counts, groups):
+    independent = result["schema"] == RESULT_SCHEMA_INDEPENDENT
+    selected = request["sources"]["members"]
+    closure = result["admission_closure"]
+    provenance = result['provenance']
+    if provenance['successful_events_by_tune'] != request['sources']['expected_events_by_tune']:
         raise ValueError('selected successful-event exposure differs')
-    accounting=provenance['campaign_accounting']
-    if accounting['campaign_id']!=request['sources']['campaign_id'] or \
-            provenance['campaign_descriptor_sha256']!=request['sources'][
+    accounting = provenance['campaign_accounting']
+    if accounting['campaign_id'] != request['sources']['campaign_id'] or \
+            provenance['campaign_descriptor_sha256'] != request['sources'][
                 'campaign_descriptor_sha256']:
         raise ValueError('campaign accounting/request identity differs')
-    tunes=accounting['by_tune']
-    if unique(tunes,'campaign accounting tunes',lambda row:row['tune_id'])!=\
+    tunes = accounting['by_tune']
+    if unique(tunes, 'campaign accounting tunes', lambda row:row['tune_id']) != \
             unique(accounting['generator_event_trials_by_tune'],
-                   'campaign generator event trials',lambda row:row['tune_id']):
+                   'campaign generator event trials', lambda row:row['tune_id']):
         raise ValueError('campaign event-trial tune domain differs')
-    counts=accounting['counts']
-    if result['campaign_state']=='FULL_ACCEPTED_CAMPAIGN' and (
-            counts['accepted_sources']!=closure['source_count'] or
-            counts['successful_events']!=closure['event_count'] or
-            {row['tune_id']:(row['sources'],row['successful_events'])
-                for row in tunes}!=closure_counts):
-        raise ValueError('full admission closure differs from accepted campaign ledger')
-    if independent and (
-            {row['tune_id']:(row['sources'],row['successful_events']) for row in tunes} != tune_counts
-            or counts['accepted_sources'] != len(selected)
-            or counts['successful_events'] != sum(m['successful_events'] for m in selected)):
-        raise ValueError('independent source accounting differs from the admitted tune domain')
-    if (sum(row['sources'] for row in tunes)!=counts['accepted_sources'] or
-            sum(row['successful_events'] for row in tunes)!=counts['successful_events'] or
-            sum(row['accepted_attempts'] for row in tunes)!=counts['accepted_attempts'] or
-            sum(row['discarded_attempts'] for row in tunes)!=counts['discarded_attempts'] or
-            sum(row['submitted_attempts'] for row in tunes)!=counts['attempts'] or
-            counts['attempts']!=counts['accepted_attempts']+counts['discarded_attempts'] or
-            any(row['submitted_attempts']!=row['accepted_attempts']+
-                row['discarded_attempts'] or row['sources']!=row['accepted_attempts']
+    counts = accounting['counts']
+    ledger = {row["tune_id"]: (row["sources"], row["successful_events"]) for row in tunes}
+    if result['campaign_state'] == 'FULL_ACCEPTED_CAMPAIGN' and (
+            counts['accepted_sources'] != closure['source_count'] or
+            counts['successful_events'] != closure['event_count'] or
+            ledger != tune_counts):
+        raise ValueError("full admission closure differs from accepted campaign ledger")
+    if independent and (ledger != tune_counts or counts["accepted_sources"] != len(selected) or
+                        counts["successful_events"] != sum(m["successful_events"] for m in selected)):
+        raise ValueError("independent source accounting differs from the admitted tune domain")
+    if (sum(row['sources'] for row in tunes) != counts['accepted_sources'] or
+            sum(row['successful_events'] for row in tunes) != counts['successful_events'] or
+            sum(row['accepted_attempts'] for row in tunes) != counts['accepted_attempts'] or
+            sum(row['discarded_attempts'] for row in tunes) != counts['discarded_attempts'] or
+            sum(row['submitted_attempts'] for row in tunes) != counts['attempts'] or
+            counts['attempts'] != counts['accepted_attempts'] + counts['discarded_attempts'] or
+            any(row['submitted_attempts'] != row['accepted_attempts'] +
+                row['discarded_attempts'] or row['sources'] != row['accepted_attempts']
                 for row in tunes)):
         raise ValueError('campaign job-attempt accounting differs')
-    by_block=accounting['by_block']
-    if len({(row['tune_id'],row['block_id']) for row in by_block})!=len(by_block):
+    _validate_block_accounting(accounting, groups, independent)
+    _validate_attempt_evidence(accounting)
+
+
+def _validate_block_accounting(accounting, groups, independent):
+    tunes = accounting["by_tune"]
+    by_block = accounting['by_block']
+    if len({(row['tune_id'], row['block_id']) for row in by_block}) != len(by_block):
         raise ValueError('campaign block accounting identity differs')
     for tune in tunes:
-        rows=[row for row in by_block if row['tune_id']==tune['tune_id']]
+        rows = [row for row in by_block if row['tune_id'] == tune['tune_id']]
         if independent:
             if [(row['block_id'], row['sources'], row['successful_events']) for row in rows] != [
-                    (block, len(groups[tune['tune_id'],block]), group_events(groups[tune['tune_id'],block],block))
-                    for block in range(1,11)]:
+                    (block, len(groups[tune['tune_id'], block]), group_events(groups[tune['tune_id'], block], block))
+                    for block in range(1, 11)]:
                 raise ValueError('independent campaign group accounting differs')
-        elif sum(row['sources'] for row in rows)!=tune['sources'] or \
-                sum(row['successful_events'] for row in rows)!=tune['successful_events']:
+        elif sum(row['sources'] for row in rows) != tune['sources'] or \
+                sum(row['successful_events'] for row in rows) != tune['successful_events']:
             raise ValueError('campaign block/tune accounting differs')
-    evidence=accounting['attempt_evidence']
-    if (len({(row['outcome'],row['evidence_status']) for row in evidence})!=
-            len(evidence) or sum(row['count'] for row in evidence)!=counts['attempts'] or
-            any(row['outcome'] not in ('accepted','discarded') for row in evidence)):
+
+
+def _validate_attempt_evidence(accounting):
+    counts = accounting["counts"]
+    evidence = accounting['attempt_evidence']
+    if (len({(row['outcome'], row['evidence_status']) for row in evidence}) !=
+            len(evidence) or sum(row['count'] for row in evidence) != counts['attempts'] or
+            any(row['outcome'] not in ('accepted', 'discarded') for row in evidence)):
         raise ValueError('campaign attempt evidence differs')
     for trial in accounting['generator_event_trials_by_tune']:
-        if (trial['status']=='UNAVAILABLE')!=(trial['count'] is None) or \
-                (trial['status']=='UNAVAILABLE')!=bool(trial['reason_codes']):
+        if (trial['status'] == 'UNAVAILABLE') != (trial['count'] is None) or \
+                (trial['status'] == 'UNAVAILABLE') != bool(trial['reason_codes']):
             raise ValueError('campaign generator event-trial status/value differs')
-        if trial['status']=='AVAILABLE':
+        if trial['status'] == 'AVAILABLE':
             raise ValueError('campaign generator event-trial coverage evidence is absent')
+
+
+def validate_native_v4_receipts(result, request):
+    """Cold-check shared moments, collection inventory and ledger scopes."""
+    groups = member_groups(request)
+    moments = _validate_event_moments(result["event_moment_receipts"], groups)
+    _validate_support_diagnostics(result["support_diagnostic_receipts"], moments,
+                                  request["science_contract"].get("trigger_selection"))
+    _validate_boundary_deletions(result, request)
+    tune_counts = _validate_admission(result, request)
+    _validate_campaign_state(result, request)
+    _validate_inventory(result, request)
+    _validate_accounting(result, request, tune_counts, groups)
 
 
 @dataclass(frozen=True)
@@ -1703,331 +1823,407 @@ class ProjectionResult:
 
     def validate(self, request=None, expected_routes=None, *, cold=False):
         p = self.to_dict()
-        independent = p.get("schema") == RESULT_SCHEMA_INDEPENDENT
-        v4 = p.get("schema") in NATIVE_RESULT_SCHEMAS
-        if independent:
-            validate(p, "ProjectionResultIndependent")
-        elif v4:
-            validate(p, "ProjectionResultV4")
-        elif p.get("schema") == RESULT_SCHEMA_G9:
-            validate(p, "ProjectionResultG9")
-        else:
-            validate(p, "ProjectionResult")
+        schema = {
+            RESULT_SCHEMA_INDEPENDENT: "ProjectionResultIndependent",
+            RESULT_SCHEMA_NATIVE: "ProjectionResultV4",
+            RESULT_SCHEMA_G9: "ProjectionResultG9",
+        }.get(p.get("schema"), "ProjectionResult")
+        validate(p, schema)
         req = ProjectionRequest.from_dict(p["request_echo"], cold=cold)
         if request is not None and req.serialized != request.serialized:
             raise ValueError("projection request echo differs from the invocation")
-        request = req.to_dict()
-        if independent != (request['schema'] == REQUEST_SCHEMA_INDEPENDENT):
-            raise ValueError('independent result/request versions differ')
-        if independent and p['comparison_exclusions'] != comparison_exclusions(request):
-            raise ValueError('independent comparison exclusions differ from the reference tune domain')
-        if v4 and any(profile["relative_pt"] != "NONE" or
-                      profile["minimum_hierarchy"] == "TRIGGER_MIN_GT_ASSOCIATE_MIN"
-                      for profile in request["profiles"]):
-            raise ValueError("current native v4 profile cannot carry a diagonal or strict-minimum predicate")
-        if v4 and (any(route['route']=='EXACT_PREFILTERED_SPARSE'
-                       for route in p['primitive_routes']) or
-                   any('TRIGGER_GT_ASSOCIATE' in receipt['allowed_predicates']
-                       for receipt in p['capability_receipt'])):
-            raise ValueError('current native v4 route/capability cannot carry a diagonal predicate')
-        if p["schema"] == RESULT_SCHEMA_G9 or (v4 and any(
-                role['role_id']=='spectra.signed_heavy' for role in
-                request['scope']['roles'])):
-            validate_g9_science(request, p["resolved"]["g9_science"],
-                                legacy=p["schema"] == RESULT_SCHEMA_G9)
-        elif v4 and p['resolved']['g9_science'] is not None:
-            raise ValueError('unrequested v4 G9 science metadata differs')
-        if v4 and p['resolved']['g9_science'] is not None:
-            g9_routes=[route for route in p['primitive_routes']
-                       if route['primitive_family']=='kinematics']
-            if (len(g9_routes)!=1 or g9_routes[0]['profile_id'] is not None or
-                    g9_routes[0]['route']!='NATIVE_ALIGNED_SPARSE' or
-                    g9_routes[0]['predicate_sha256']!=digest(
-                        p['resolved']['g9_science'])):
-                raise ValueError('current G9 route predicate/source identity differs')
-        if p["request_sha256"] != req.request_sha256 or p["scientific_request_sha256"] != req.scientific_request_sha256:
-            raise ValueError("projection request digest differs")
-        if p["source_receipt"] != request["sources"] or (
-                p["artifact_binding"]["collection_scientific_identity_sha256"]
-                if v4 else p["artifact_binding"]["root_content_sha256"]) != \
-                request["bindings"]["expected_source_content_sha256"]:
-            raise ValueError("projection source authentication differs")
-        if v4:
-            validate_native_v4_receipts(p,request)
-        expected = req.expected_point_keys
-        if p["resolved"]["expected_point_keys"] != expected:
-            raise ValueError("resolved expected natural domain differs")
-        domain = {canonical(k) for k in expected}
-        if unique(p["points"], "point results", lambda x: canonical(x["key"])) != domain or unique(p["materialization"], "point materialization", lambda x: canonical(x["point_key"])) != domain:
-            raise ValueError("projection exact requested point domain differs")
-        if expected_routes is not None and p["primitive_routes"] != expected_routes:
-            raise ValueError("actual authenticated primitive routes differ")
-        unique(p["primitive_routes"], "primitive routes", lambda x: (x["primitive_family"], x["profile_id"]))
-        for route in p["primitive_routes"]:
-            if route["route"] not in request["execution"]["permitted_routes"] or len(route["root_object_names"]) != len(route["object_content_digests"]) or not route["root_object_names"]:
-                raise ValueError("primitive route/object binding differs")
-            exactness = dict(COMPACT_PRIMITIVES="PREAGGREGATED_REQUEST", NATIVE_ALIGNED_SPARSE="ALIGNED_RECTANGLE", EXACT_PREFILTERED_SPARSE="EXACT_PREDICATE_THEN_ALIGNED_BINS", EXACT_ROWS="BINARY64_ROWS")
-            if route["exactness"] != exactness[route["route"]]:
-                raise ValueError("primitive route exactness differs")
-        synthetic_routes = [route for route in p["primitive_routes"]
-                            if route["source_kind"] == "TEST_ONLY_SYNTHETIC"]
-        if synthetic_routes and (
-                len(synthetic_routes) != len(p["primitive_routes"]) or
-                any(route["route"] != "EXACT_ROWS" for route in synthetic_routes) or
-                p["campaign_state"] != "PARTIAL_SAMPLE" or
-                request["completion"]["require_campaign_complete"] or
-                p["provenance"]["generator_name"] != "TEST_ONLY_SYNTHETIC_LITERAL_GENERATOR" or
-                "TEST_ONLY_SYNTHETIC_NO_PHYSICS" not in p["provenance"]["data_limitations"] or
-                any(capability["supported"] for capability in p["capability_receipt"])):
-            raise ValueError("TEST_ONLY_SYNTHETIC route cannot claim production/campaign acceptance")
-        if (p["resolved"]["profiles"] != request["profiles"] or p["resolved"]["axes"] != request["axes"] or
-                p["resolved"]["signed_pairs"] != request["scope"]["ordered_associate_pairs"]):
-            raise ValueError("resolved request predicates/axes/signed pairs differ")
-        support = p['resolved']['observed_support']
-        if unique(support, 'observed support', lambda s:(s['role_id'],s['tune_id'],s['axis_id']),nonempty=False) != \
-                {(s['role_id'],s['tune_id'],s['axis_id']) for s in observed_support(request,p['points'],p['materialization'])}:
-            raise ValueError('observed support domain differs')
-        for stored, expected_support in zip(support, observed_support(request,p['points'],p['materialization'])):
-            if stored != expected_support and not (stored['status']=='TEST_ONLY_LITERAL' and
-                    p['campaign_state']=='PARTIAL_SAMPLE' and
-                    stored['nonzero_bins']==sorted(set(stored['nonzero_bins'])) and
-                    stored['first_nonzero']==(stored['nonzero_bins'][0] if stored['nonzero_bins'] else None) and
-                    stored['last_nonzero']==(stored['nonzero_bins'][-1] if stored['nonzero_bins'] else None)):
-                raise ValueError('observed support differs from saved point values')
-        category = p['resolved']['category_order']
-        labels = {}
-        for item in category:
-            if len(item['associate_pdgs']) != len(item['labels']):
-                raise ValueError('category labels differ from signed categories')
-            for pdg,label in zip(item['associate_pdgs'],item['labels']):
-                if pdg in labels and labels[pdg] != label:
-                    raise ValueError('signed category label identity differs')
-                labels[pdg] = label
-        if category != category_order(request,labels):
-            raise ValueError('category order differs from requested signed keys')
-        expected_classes = {(t, c["id"]) for t in request["scope"]["ordered_tunes"] for c in request["classes"]}
-        if unique(p["resolved"]["class_boundaries"], "resolved class boundaries", lambda c: (c["tune_id"],c["class_id"])) != expected_classes:
-            raise ValueError("resolved requested class domain differs")
-        if unique(p["capability_receipt"], "required capability receipts", lambda c:c["capability_id"]) != set(request["execution"]["required_capabilities"]):
-            raise ValueError("required capability receipt domain differs")
-        provenance = p["provenance"]
-        if provenance["selection_definitions_sha256"] != digest(dict(
-                profiles=request["profiles"], activity=request["activity"], classes=request["classes"])):
-            raise ValueError("provenance selection definitions differ from requested predicates")
-        if v4 or not cold:
-            validate_profile_routes(request["profiles"], request["science_contract"]["structural_registry_sha256"],
-                                    provenance["source_selection_definitions"], p["primitive_routes"])
-        for name in ("analysis_config_sha256", "particle_registry_sha256", "activity_definition_sha256"):
-            if provenance[name] != request["bindings"][name]:
-                raise ValueError("provenance current request binding differs")
-        if digest(provenance["runtime"]) != provenance["normalized_runtime_id"]:
-            raise ValueError("normalized runtime identity differs")
-        materialization = {canonical(x["point_key"]): x for x in p["materialization"]}
-        by_key = {canonical(x["key"]): x for x in p["points"]}
-        group_key_sets = {g["id"]: {canonical(k) for k in g["ordered_point_keys"]} for g in request["statistics"]["covariance_groups"]}
-        for point in p["points"]:
-            if point["semantic_id"] != semantic_id(req, point["key"]):
-                raise ValueError("semantic point identity differs")
-            if point["units"] != expected_point_units(point["key"]["curve"]["quantity"]):
-                raise ValueError("point scientific units differ")
-            memberships = [g["id"] for g in request["statistics"]["covariance_groups"] if canonical(point["key"]) in group_key_sets[g["id"]]]
-            if point["covariance_group_ids"] != memberships:
-                raise ValueError("point covariance membership differs")
-            if point["center_status"] not in request["completion"]["permitted_scientific_statuses"] or point["uncertainty_status"] not in request["completion"]["permitted_scientific_statuses"]:
-                raise ValueError("point scientific state is not permitted")
-            if point["center_status"] in ("UNDEFINED", "EMPTY_CLASS", "INCOMPLETE_BLOCK_COVERAGE") and point["center"] is not None:
-                raise ValueError("undefined point carries a center")
-            present = materialization[canonical(point["key"])]["status"] == "PRESENT"
-            if present:
-                curve = point["key"]["curve"]
-                families = {curve["tune_id"]} | ({curve["reference_tune_id"]} if curve["reference_tune_id"] is not None else set())
-                expected_blocks = {(t,b) for t in families for b in range(1,11)}
-                if unique(point["block_values"], "point primitive block receipts", lambda b:(b["tune_id"],b["block_id"])) != expected_blocks:
-                    raise ValueError("point primitive K10 family domain differs")
-                if v4:
-                    moment_index={(r['tune_id'],r['block_id']):r for r in
-                                  p['event_moment_receipts']}
-                    for block in point['block_values']:
-                        receipt=moment_index[block['tune_id'],block['block_id']]
-                        if block['event_moments_sha256']!=receipt['content_sha256'] or \
-                                any(block[field]!=receipt[field] for field in
-                                    ('events','sumw','sumw2','sumabsw',
-                                     'event_weight_terms')):
-                            raise ValueError('point block/event moment reference differs')
-                        components=block['additive_components']
-                        if len({c['id'] for c in components})!=len(components):
-                            raise ValueError('point additive component identity differs')
-            validate_point_denominators(point, present, request['science_contract']['estimator_policy_id'])
-            available = point["uncertainty_status"] in ("AVAILABLE", "AVAILABLE_ZERO_DISPERSION")
-            if available != (point["standard_error"] is not None and point["variance"] is not None):
-                raise ValueError("independent uncertainty status/value differs")
-            if not available and (point["standard_error"] is not None or point["variance"] is not None):
-                raise ValueError("withheld uncertainty carries an error")
-            if point["center_status"] in ("AVAILABLE", "AVAILABLE_ZERO_DISPERSION", "UNSTABLE_DENOMINATOR") and point["center"] is None:
-                raise ValueError("available/unstable central value is missing")
-            if available and point["center"] is None:
-                raise ValueError("uncertainty exists without a center")
-            if available:
-                error, variance = number(point["standard_error"]), number(point["variance"])
-                if error < 0 or variance < 0 or not math.isclose(error * error, variance, rel_tol=1e-12, abs_tol=1e-30):
-                    raise ValueError("variance/error relation differs")
-                if (point["uncertainty_status"] == "AVAILABLE_ZERO_DISPERSION") != (variance == 0):
-                    raise ValueError("zero dispersion state differs")
-            if materialization[canonical(point["key"])]["status"] != "PRESENT" and (point["center"] is not None or available):
-                raise ValueError("nonmaterialized point carries invented science")
-        groups = {g["id"]: g for g in request["statistics"]["covariance_groups"]}
-        if unique(p["covariance"], "covariance results", lambda x: x["id"]) != set(groups):
-            raise ValueError("requested covariance group domain differs")
-        for cov in p["covariance"]:
-            g = groups[cov["id"]]
-            if cov["ordered_point_keys"] != g["ordered_point_keys"] or cov["representation"] != g["representation"] or (cov["K"], cov["dof"]) != (10, 9):
-                raise ValueError("joint covariance domain/policy differs")
-            selected = [by_key[canonical(k)] for k in cov["ordered_point_keys"]]
-            mask = [x["uncertainty_status"] in ("AVAILABLE", "AVAILABLE_ZERO_DISPERSION") for x in selected]
-            state = "AVAILABLE_FULL" if all(mask) else "AVAILABLE_PARTIAL" if any(mask) else "UNAVAILABLE"
-            if cov["valid_mask"] != mask or cov["status"] != state or cov["units_by_point"] != [x["units"] for x in selected]:
-                raise ValueError("joint covariance validity mask/status differs")
-            n = len(selected)
-            if cov["representation"] == "DENSE":
-                matrix = cov["dense_rows"]
-                if matrix is None or len(matrix) != n or any(len(r) != n for r in matrix):
-                    raise ValueError("joint covariance matrix dimensions differ")
-                for i, row in enumerate(matrix):
-                    for j, value in enumerate(row):
-                        if (value is not None) != (mask[i] and mask[j]):
-                            raise ValueError("joint covariance null mask differs")
-                        if value is not None and not math.isclose(number(value), number(matrix[j][i]), rel_tol=1e-12, abs_tol=1e-30):
-                            raise ValueError("joint covariance symmetry differs")
-                    if mask[i] and not math.isclose(number(row[i]), number(selected[i]["variance"]), rel_tol=1e-12, abs_tol=1e-30):
-                        raise ValueError("joint covariance diagonal differs")
-            elif cov["dense_rows"] is not None or cov["factors_root_object"] is None:
-                raise ValueError("ROOT factor representation differs")
-            unique(cov["independent_families"], "independent covariance families", lambda x: x["tune_id"], nonempty=any(mask))
-            factor_variance=[0.0]*n
-            exposures = request_exposures(request) if independent else None
-            for family in cov["independent_families"]:
-                if family["block_ids"] != list(range(1, 11)) or (not independent and family["covariance_prefactor"] != hex64(.9)) or len(family["complements"]) != 10 or any(len(r) != n for r in family["complements"]) or len(family["leave_mean"]) != n:
-                    raise ValueError("joint independent-family block alignment differs")
-                if family["source_family_digest"] != digest([m for m in request["sources"]["members"] if m["tune_id"] == family["tune_id"]]):
-                    raise ValueError("independent family source identity differs")
-                if independent and (
-                        family['group_events'] != exposures[family['tune_id']]
-                        or family['total_events'] != sum(family['group_events'])
-                        or len(family['signed_factors']) != 10
-                        or any(len(row) != n for row in family['signed_factors'])):
-                    raise ValueError('independent covariance family exposure or factor width differs')
-                for i, point in enumerate(selected):
-                    curve = point["key"]["curve"]
-                    participates = mask[i] and family["tune_id"] in {curve["tune_id"], curve["reference_tune_id"]}
-                    if v4:
-                        leaves=[row[i] for row in family['complements']]
-                        finite=[leaf is not None for leaf in leaves]
-                        if (len(family['finite_mask'])!=10 or
-                                any(len(row)!=n for row in family['finite_mask']) or
-                                len(family['usable_mask'])!=n or
-                                [row[i] for row in family['finite_mask']]!=finite or
-                                family['usable_mask'][i]!=participates):
-                            raise ValueError('independent family finite/usable masks differ')
-                        in_family=family['tune_id'] in {
-                            curve['tune_id'],curve['reference_tune_id']}
-                        if not in_family and (any(finite) or
-                                family['leave_mean'][i] is not None):
-                            raise ValueError('foreign deletion family carries leaves')
-                        if participates and not all(finite):
-                            raise ValueError('usable covariance family lacks finite leaves')
-                        expected_mean=(math.fsum(number(leaf) for leaf in leaves)/10
-                                       if all(finite) else None)
-                        actual_mean=family['leave_mean'][i]
-                        if (actual_mean is None)!=(expected_mean is None) or (
-                                expected_mean is not None and not math.isclose(
-                                    number(actual_mean),expected_mean,
-                                    rel_tol=1e-12,abs_tol=1e-30)):
-                            raise ValueError('delete-one family mean differs from finite leaves')
-                        if independent:
-                            factors = [row[i] for row in family['signed_factors']]
-                            if any((factor is not None) != participates for factor in factors):
-                                raise ValueError('independent signed-factor availability differs')
-                            if participates:
-                                actual = list(map(number, factors))
-                                numeric_leaves = list(map(number, leaves))
-                                center = number(point['center'])
-                                expected_factors = ordinal_factor_oracle(center, numeric_leaves, family['group_events'])
-                                tolerance = 64 * 2.220446049250313e-16 * max(
-                                    abs(center), *map(abs,numeric_leaves), 1e-300)
-                                if any(not math.isclose(got,want,rel_tol=1e-12,abs_tol=tolerance)
-                                       for got,want in zip(actual,expected_factors)):
-                                    raise ValueError('independent signed factors differ from weighted pseudovalues')
-                                factor_variance[i] += math.fsum(factor*factor for factor in actual)
-                        elif participates:
-                            mean=number(actual_mean)
-                            factor_variance[i]+=0.9*math.fsum(
-                                (number(leaf)-mean)**2 for leaf in leaves)
-                    elif (family["leave_mean"][i] is not None) != participates or any((row[i] is not None) != participates for row in family["complements"]):
-                        raise ValueError("independent family point null mask differs")
-            needed_families = {t for point, valid in zip(selected,mask) if valid for t in (point["key"]["curve"]["tune_id"],point["key"]["curve"]["reference_tune_id"]) if t is not None}
-            if v4:
-                needed_families |= {f['tune_id'] for f in cov['independent_families']
-                    if any(any(row) for row in f['finite_mask'])}
-                for i,point in enumerate(selected):
-                    if mask[i] and (not math.isclose(factor_variance[i],
-                            number(point['variance']),rel_tol=1e-12,
-                            abs_tol=1e-30) or not math.isclose(
-                            math.sqrt(factor_variance[i]),
-                            number(point['standard_error']),rel_tol=1e-12,
-                            abs_tol=1e-30)):
-                        raise ValueError('factor diagonal differs from point variance/error')
-                diagnostics=cov['numerical_diagnostics']
-                if (diagnostics['method_id']!=('ORDINAL_WEIGHTED_FACTOR_DIAGONAL_CHECK' if independent else 'K10_FACTOR_DIAGONAL_CHECK') or
-                        diagnostics['status']!='PASS' or
-                        diagnostics['valid_dimension']!=sum(mask) or
-                        diagnostics['accepted_rounding_bound']!=hex64(1e-12)):
-                    raise ValueError('factor diagonal diagnostic claim differs')
-            if independent:
-                needed_families = {tune for point in selected for tune in (
-                    point['key']['curve']['tune_id'], point['key']['curve']['reference_tune_id'])
-                    if tune is not None}
-                if [family['tune_id'] for family in cov['independent_families']] != sorted(needed_families):
-                    raise ValueError('independent covariance family order differs')
-            if {f["tune_id"] for f in cov["independent_families"]} != needed_families:
-                raise ValueError("independent covariance family domain differs")
-            if cov["rank_bound"] > 9 * len(cov["independent_families"]):
-                raise ValueError("joint covariance rank bound differs")
-            payload = {k: v for k, v in cov.items() if k != "content_sha256"}
-            if digest(payload) != cov["content_sha256"]:
-                raise ValueError("joint covariance content identity differs")
-        complete = all(x["status"] == "PRESENT" for x in p["materialization"])
-        if p["package_state"] != ("VALIDATED_COMPLETE" if complete else "VALIDATED_PARTIAL"):
-            raise ValueError("projection materialization completion differs")
-        if request["completion"]["require_campaign_complete"] and p["campaign_state"] != (
-                "INDEPENDENT_SAMPLE_COMPLETE" if independent else "FULL_ACCEPTED_CAMPAIGN"):
-            raise ValueError("projection requires full accepted campaign exposure")
-        content = {k: p[k] for k in ("scientific_request_sha256", "resolved", "points", "covariance", "materialization")}
-        if v4:
-            content['event_moment_receipts']=p['event_moment_receipts']
-            content['support_diagnostic_receipts']=p['support_diagnostic_receipts']
-            content['class_boundary_deletions']=p['class_boundary_deletions']
-        if digest(content) != p["science_content_sha256"]:
-            raise ValueError("projection result scientific content identity differs")
+        request = p["request_echo"]
+        _validate_result_binding(p, req)
+        if p["schema"] in NATIVE_RESULT_SCHEMAS:
+            validate_native_v4_receipts(p, request)
+        _validate_result_domain(p, request)
+        _validate_primitive_routes(p, request, expected_routes)
+        _validate_resolved(p, request)
+        _validate_provenance(p, request, cold)
+        points = _validate_result_points(p, req)
+        _validate_covariance(p, request, points)
+        _validate_completion(p, request)
 
 
-_REDUCER = None
-_QUERY_MODEL = None
-def _query_model():
-    global _QUERY_MODEL
-    if _QUERY_MODEL is None:
-        spec = importlib.util.spec_from_file_location(
-            "projection_query_model", ROOT / "pipeline/query/model.py")
-        _QUERY_MODEL = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_QUERY_MODEL)
-    return _QUERY_MODEL
+def _validate_result_binding(p, req):
+    request = p["request_echo"]
+    independent = p["schema"] == RESULT_SCHEMA_INDEPENDENT
+    v4 = p["schema"] in NATIVE_RESULT_SCHEMAS
+    if independent != (request['schema'] == REQUEST_SCHEMA_INDEPENDENT):
+        raise ValueError('independent result/request versions differ')
+    if independent and p['comparison_exclusions'] != comparison_exclusions(request):
+        raise ValueError('independent comparison exclusions differ from the reference tune domain')
+    if v4 and any(profile["relative_pt"] != "NONE" or
+                  profile["minimum_hierarchy"] == "TRIGGER_MIN_GT_ASSOCIATE_MIN"
+                  for profile in request["profiles"]):
+        raise ValueError("current native v4 profile cannot carry a diagonal or strict-minimum predicate")
+    if v4 and (any(route['route'] == 'EXACT_PREFILTERED_SPARSE'
+                   for route in p['primitive_routes']) or
+               any('TRIGGER_GT_ASSOCIATE' in receipt['allowed_predicates']
+                   for receipt in p['capability_receipt'])):
+        raise ValueError('current native v4 route/capability cannot carry a diagonal predicate')
+    if p["schema"] == RESULT_SCHEMA_G9 or (v4 and any(
+            role['role_id'] == 'spectra.signed_heavy' for role in
+            request['scope']['roles'])):
+        validate_g9_science(request, p["resolved"]["g9_science"],
+                            legacy=p["schema"] == RESULT_SCHEMA_G9)
+    elif v4 and p['resolved']['g9_science'] is not None:
+        raise ValueError('unrequested v4 G9 science metadata differs')
+    if v4 and p['resolved']['g9_science'] is not None:
+        g9_routes = [route for route in p['primitive_routes']
+                   if route['primitive_family'] == 'kinematics']
+        if (len(g9_routes) != 1 or g9_routes[0]['profile_id'] is not None or
+                g9_routes[0]['route'] != 'NATIVE_ALIGNED_SPARSE' or
+                g9_routes[0]['predicate_sha256'] != digest(
+                    p['resolved']['g9_science'])):
+            raise ValueError('current G9 route predicate/source identity differs')
+    if p["request_sha256"] != req.request_sha256 or p["scientific_request_sha256"] != req.scientific_request_sha256:
+        raise ValueError("projection request digest differs")
+    if p["source_receipt"] != request["sources"] or (
+            p["artifact_binding"]["collection_scientific_identity_sha256"]
+            if v4 else p["artifact_binding"]["root_content_sha256"]) != \
+            request["bindings"]["expected_source_content_sha256"]:
+        raise ValueError("projection source authentication differs")
 
-def _reducer():
-    global _REDUCER
-    if _REDUCER is None:
-        spec = importlib.util.spec_from_file_location("projection_io_helpers", ROOT / "pipeline/query/support.py")
-        _REDUCER = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_REDUCER)
-    return _REDUCER
+
+def _validate_result_domain(p, request):
+    expected = _expected_point_keys(request)
+    if p["resolved"]["expected_point_keys"] != expected:
+        raise ValueError("resolved expected natural domain differs")
+    domain = {canonical(k) for k in expected}
+    if (unique(p["points"], "point results", lambda x: canonical(x["key"])) != domain or
+            unique(p["materialization"], "point materialization",
+                   lambda x: canonical(x["point_key"])) != domain):
+        raise ValueError("projection exact requested point domain differs")
+
+
+def _validate_primitive_routes(p, request, expected_routes):
+    if expected_routes is not None and p["primitive_routes"] != expected_routes:
+        raise ValueError("actual authenticated primitive routes differ")
+    unique(p["primitive_routes"], "primitive routes", lambda x: (x["primitive_family"], x["profile_id"]))
+    exactness = dict(COMPACT_PRIMITIVES="PREAGGREGATED_REQUEST",
+                     NATIVE_ALIGNED_SPARSE="ALIGNED_RECTANGLE",
+                     EXACT_PREFILTERED_SPARSE="EXACT_PREDICATE_THEN_ALIGNED_BINS",
+                     EXACT_ROWS="BINARY64_ROWS")
+    for route in p["primitive_routes"]:
+        if (route["route"] not in request["execution"]["permitted_routes"] or
+                len(route["root_object_names"]) != len(route["object_content_digests"]) or
+                not route["root_object_names"]):
+            raise ValueError("primitive route/object binding differs")
+        if route["exactness"] != exactness[route["route"]]:
+            raise ValueError("primitive route exactness differs")
+    synthetic_routes = [route for route in p["primitive_routes"]
+                        if route["source_kind"] == "TEST_ONLY_SYNTHETIC"]
+    if synthetic_routes and (
+            len(synthetic_routes) != len(p["primitive_routes"]) or
+            any(route["route"] != "EXACT_ROWS" for route in synthetic_routes) or
+            p["campaign_state"] != "PARTIAL_SAMPLE" or
+            request["completion"]["require_campaign_complete"] or
+            p["provenance"]["generator_name"] != "TEST_ONLY_SYNTHETIC_LITERAL_GENERATOR" or
+            "TEST_ONLY_SYNTHETIC_NO_PHYSICS" not in p["provenance"]["data_limitations"] or
+            any(capability["supported"] for capability in p["capability_receipt"])):
+        raise ValueError("TEST_ONLY_SYNTHETIC route cannot claim production/campaign acceptance")
+
+
+def _validate_resolved(p, request):
+    if (p["resolved"]["profiles"] != request["profiles"] or p["resolved"]["axes"] != request["axes"] or
+            p["resolved"]["signed_pairs"] != request["scope"]["ordered_associate_pairs"]):
+        raise ValueError("resolved request predicates/axes/signed pairs differ")
+    support = p['resolved']['observed_support']
+    expected = observed_support(request, p["points"], p["materialization"])
+
+    def support_key(row):
+        return row["role_id"], row["tune_id"], row["axis_id"]
+
+    if unique(support, "observed support", support_key, nonempty=False) != set(map(support_key, expected)):
+        raise ValueError("observed support domain differs")
+    for stored, expected_support in zip(support, expected):
+        if stored != expected_support and not (stored['status'] == 'TEST_ONLY_LITERAL' and
+                p['campaign_state'] == 'PARTIAL_SAMPLE' and
+                stored['nonzero_bins'] == sorted(set(stored['nonzero_bins'])) and
+                stored['first_nonzero'] == (stored['nonzero_bins'][0] if stored['nonzero_bins'] else None) and
+                stored['last_nonzero'] == (stored['nonzero_bins'][-1] if stored['nonzero_bins'] else None)):
+            raise ValueError('observed support differs from saved point values')
+    category = p['resolved']['category_order']
+    labels = {}
+    for item in category:
+        if len(item['associate_pdgs']) != len(item['labels']):
+            raise ValueError('category labels differ from signed categories')
+        for pdg, label in zip(item['associate_pdgs'], item['labels']):
+            if pdg in labels and labels[pdg] != label:
+                raise ValueError('signed category label identity differs')
+            labels[pdg] = label
+    if category != category_order(request, labels):
+        raise ValueError('category order differs from requested signed keys')
+    expected_classes = {(t, c["id"]) for t in request["scope"]["ordered_tunes"] for c in request["classes"]}
+    if unique(p["resolved"]["class_boundaries"], "resolved class boundaries", lambda c: (c["tune_id"], c["class_id"])) != expected_classes:
+        raise ValueError("resolved requested class domain differs")
+    if unique(p["capability_receipt"], "required capability receipts", lambda c:c["capability_id"]) != set(request["execution"]["required_capabilities"]):
+        raise ValueError("required capability receipt domain differs")
+
+
+def _validate_provenance(p, request, cold):
+    provenance = p["provenance"]
+    if provenance["selection_definitions_sha256"] != digest(dict(
+            profiles=request["profiles"], activity=request["activity"], classes=request["classes"])):
+        raise ValueError("provenance selection definitions differ from requested predicates")
+    if p["schema"] in NATIVE_RESULT_SCHEMAS or not cold:
+        validate_profile_routes(request["profiles"], request["science_contract"]["structural_registry_sha256"],
+                                provenance["source_selection_definitions"], p["primitive_routes"])
+    for name in ("analysis_config_sha256", "particle_registry_sha256", "activity_definition_sha256"):
+        if provenance[name] != request["bindings"][name]:
+            raise ValueError("provenance current request binding differs")
+    if digest(provenance["runtime"]) != provenance["normalized_runtime_id"]:
+        raise ValueError("normalized runtime identity differs")
+
+
+def _point_tunes(point):
+    curve = point["key"]["curve"]
+    return {curve["tune_id"], curve["reference_tune_id"]} - {None}
+
+
+def _validate_point_blocks(point, moments):
+    expected = {(tune, block) for tune in _point_tunes(point) for block in range(1, 11)}
+    if unique(point["block_values"], "point primitive block receipts", _tune_block) != expected:
+        raise ValueError("point primitive K10 family domain differs")
+    if moments is None:
+        return
+    for block in point["block_values"]:
+        receipt = moments[_tune_block(block)]
+        if (block["event_moments_sha256"] != receipt["content_sha256"] or
+                any(block[field] != receipt[field] for field in
+                    ("events", "sumw", "sumw2", "sumabsw", "event_weight_terms"))):
+            raise ValueError("point block/event moment reference differs")
+        components = block["additive_components"]
+        if len({c["id"] for c in components}) != len(components):
+            raise ValueError("point additive component identity differs")
+
+
+def _has_uncertainty(point):
+    return point["uncertainty_status"] in ("AVAILABLE", "AVAILABLE_ZERO_DISPERSION")
+
+
+def _validate_point_uncertainty(point, present):
+    available = _has_uncertainty(point)
+    if available != (point["standard_error"] is not None and point["variance"] is not None):
+        raise ValueError("independent uncertainty status/value differs")
+    if not available and (point["standard_error"] is not None or point["variance"] is not None):
+        raise ValueError("withheld uncertainty carries an error")
+    if point["center_status"] in ("AVAILABLE", "AVAILABLE_ZERO_DISPERSION", "UNSTABLE_DENOMINATOR") and point["center"] is None:
+        raise ValueError("available/unstable central value is missing")
+    if available and point["center"] is None:
+        raise ValueError("uncertainty exists without a center")
+    if available:
+        error, variance = number(point["standard_error"]), number(point["variance"])
+        if error < 0 or variance < 0 or not math.isclose(error * error, variance, rel_tol=1e-12, abs_tol=1e-30):
+            raise ValueError("variance/error relation differs")
+        if (point["uncertainty_status"] == "AVAILABLE_ZERO_DISPERSION") != (variance == 0):
+            raise ValueError("zero dispersion state differs")
+    if not present and (point["center"] is not None or available):
+        raise ValueError("nonmaterialized point carries invented science")
+
+
+def _validate_result_points(p, req):
+    request = p["request_echo"]
+    moments = None
+    if p["schema"] in NATIVE_RESULT_SCHEMAS:
+        moments = {_tune_block(row): row for row in p["event_moment_receipts"]}
+    materialization = {canonical(x["point_key"]): x["status"] for x in p["materialization"]}
+    memberships = {}
+    for group in request["statistics"]["covariance_groups"]:
+        for key in group["ordered_point_keys"]:
+            memberships.setdefault(canonical(key), []).append(group["id"])
+    permitted = request["completion"]["permitted_scientific_statuses"]
+    points = {}
+    for point in p["points"]:
+        key = canonical(point["key"])
+        points[key] = point
+        if point["semantic_id"] != semantic_id(req, point["key"]):
+            raise ValueError("semantic point identity differs")
+        if point["units"] != expected_point_units(point["key"]["curve"]["quantity"]):
+            raise ValueError("point scientific units differ")
+        if point["covariance_group_ids"] != memberships.get(key, []):
+            raise ValueError("point covariance membership differs")
+        if point["center_status"] not in permitted or point["uncertainty_status"] not in permitted:
+            raise ValueError("point scientific state is not permitted")
+        if point["center_status"] in ("UNDEFINED", "EMPTY_CLASS", "INCOMPLETE_BLOCK_COVERAGE") and point["center"] is not None:
+            raise ValueError("undefined point carries a center")
+        present = materialization[key] == "PRESENT"
+        if present:
+            _validate_point_blocks(point, moments)
+        validate_point_denominators(point, present, request["science_contract"]["estimator_policy_id"])
+        _validate_point_uncertainty(point, present)
+    return points
+
+
+def _validate_dense_covariance(matrix, selected, mask):
+    n = len(selected)
+    if matrix is None or len(matrix) != n or any(len(r) != n for r in matrix):
+        raise ValueError("joint covariance matrix dimensions differ")
+    for i, row in enumerate(matrix):
+        for j, value in enumerate(row):
+            if (value is not None) != (mask[i] and mask[j]):
+                raise ValueError("joint covariance null mask differs")
+            if value is not None and not math.isclose(number(value), number(matrix[j][i]), rel_tol=1e-12, abs_tol=1e-30):
+                raise ValueError("joint covariance symmetry differs")
+        if mask[i] and not math.isclose(number(row[i]), number(selected[i]["variance"]), rel_tol=1e-12, abs_tol=1e-30):
+            raise ValueError("joint covariance diagonal differs")
+
+
+def _validate_factor_family(family, request, n, exposures):
+    if (family["block_ids"] != list(range(1, 11)) or
+            (exposures is None and family["covariance_prefactor"] != hex64(.9)) or
+            len(family["complements"]) != 10 or any(len(r) != n for r in family["complements"]) or
+            len(family["leave_mean"]) != n):
+        raise ValueError("joint independent-family block alignment differs")
+    if family["source_family_digest"] != _source_family_digest(request, family["tune_id"]):
+        raise ValueError("independent family source identity differs")
+    if exposures is not None and (
+            family['group_events'] != exposures[family['tune_id']]
+            or family['total_events'] != sum(family['group_events'])
+            or len(family['signed_factors']) != 10
+            or any(len(row) != n for row in family['signed_factors'])):
+        raise ValueError('independent covariance family exposure or factor width differs')
+    if "finite_mask" in family and (len(family["finite_mask"]) != 10 or
+            any(len(row) != n for row in family["finite_mask"]) or len(family["usable_mask"]) != n):
+        raise ValueError("independent family finite/usable masks differ")
+
+
+def _ordinal_variance(family, i, point, leaves):
+    factors = [row[i] for row in family["signed_factors"]]
+    participates = family["usable_mask"][i]
+    if any((factor is not None) != participates for factor in factors):
+        raise ValueError("independent signed-factor availability differs")
+    if not participates:
+        return 0.0
+    actual = list(map(number, factors))
+    numeric_leaves = list(map(number, leaves))
+    center = number(point['center'])
+    expected_factors = ordinal_factor_oracle(center, numeric_leaves, family['group_events'])
+    tolerance = 64 * 2.220446049250313e-16 * max(
+        abs(center), *map(abs, numeric_leaves), 1e-300)
+    if any(not math.isclose(got, want, rel_tol=1e-12, abs_tol=tolerance)
+           for got, want in zip(actual, expected_factors)):
+        raise ValueError('independent signed factors differ from weighted pseudovalues')
+    return math.fsum(factor * factor for factor in actual)
+
+
+def _family_variance(family, i, point):
+    """Validate a single deletion column and return its diagonal contribution."""
+    in_family = family["tune_id"] in _point_tunes(point)
+    participates = _has_uncertainty(point) and in_family
+    leaves = [row[i] for row in family["complements"]]
+    finite = [leaf is not None for leaf in leaves]
+    actual_mean = family["leave_mean"][i]
+    if "finite_mask" not in family:
+        # Legacy results withhold leaves and the mean together.
+        if (actual_mean is not None) != participates or any(flag != participates for flag in finite):
+            raise ValueError("independent family point null mask differs")
+        return 0.0
+    if ([row[i] for row in family["finite_mask"]] != finite or
+            family["usable_mask"][i] != participates):
+        raise ValueError("independent family finite/usable masks differ")
+    if not in_family and (any(finite) or actual_mean is not None):
+        raise ValueError("foreign deletion family carries leaves")
+    if participates and not all(finite):
+        raise ValueError("usable covariance family lacks finite leaves")
+    expected_mean = math.fsum(number(leaf) for leaf in leaves) / 10 if all(finite) else None
+    if (actual_mean is None) != (expected_mean is None) or (
+            expected_mean is not None and not math.isclose(
+                number(actual_mean), expected_mean, rel_tol=1e-12, abs_tol=1e-30)):
+        raise ValueError("delete-one family mean differs from finite leaves")
+    if "signed_factors" in family:
+        return _ordinal_variance(family, i, point, leaves)
+    if not participates:
+        return 0.0
+    mean = number(actual_mean)
+    return 0.9 * math.fsum((number(leaf) - mean)**2 for leaf in leaves)
+
+
+def _validate_factor_diagonal(cov, selected, factor_variance, independent):
+    mask = cov["valid_mask"]
+    for i, point in enumerate(selected):
+        variance = factor_variance[i]
+        if mask[i] and (
+                not math.isclose(variance, number(point["variance"]), rel_tol=1e-12, abs_tol=1e-30) or
+                not math.isclose(math.sqrt(variance), number(point["standard_error"]),
+                                 rel_tol=1e-12, abs_tol=1e-30)):
+            raise ValueError("factor diagonal differs from point variance/error")
+    diagnostics = cov["numerical_diagnostics"]
+    method = "ORDINAL_WEIGHTED_FACTOR_DIAGONAL_CHECK" if independent else "K10_FACTOR_DIAGONAL_CHECK"
+    if (diagnostics["method_id"] != method or diagnostics["status"] != "PASS" or
+            diagnostics["valid_dimension"] != sum(mask) or
+            diagnostics["accepted_rounding_bound"] != hex64(1e-12)):
+        raise ValueError("factor diagonal diagnostic claim differs")
+
+
+def _validate_factors(cov, selected, request, v4):
+    independent = request["schema"] == REQUEST_SCHEMA_INDEPENDENT
+    families = cov["independent_families"]
+    mask = cov["valid_mask"]
+    unique(families, "independent covariance families", lambda x: x["tune_id"], nonempty=any(mask))
+    exposures = request_exposures(request) if independent else None
+    factor_variance = [0.0] * len(selected)
+    for family in families:
+        _validate_factor_family(family, request, len(selected), exposures)
+        for i, point in enumerate(selected):
+            factor_variance[i] += _family_variance(family, i, point)
+
+    # Independent samples retain all tunes. Earlier v4 results can also
+    # retain finite columns for a point whose uncertainty was withheld.
+    needed = {tune for point, valid in zip(selected, mask) if independent or valid
+              for tune in _point_tunes(point)}
+    if v4:
+        if not independent:
+            needed.update(f["tune_id"] for f in families if any(any(row) for row in f["finite_mask"]))
+        _validate_factor_diagonal(cov, selected, factor_variance, independent)
+    actual = [family["tune_id"] for family in families]
+    if independent and actual != sorted(needed):
+        raise ValueError("independent covariance family order differs")
+    if set(actual) != needed:
+        raise ValueError("independent covariance family domain differs")
+
+
+def _validate_covariance(p, request, by_key):
+    groups = {g["id"]: g for g in request["statistics"]["covariance_groups"]}
+    if unique(p["covariance"], "covariance results", lambda x: x["id"]) != set(groups):
+        raise ValueError("requested covariance group domain differs")
+    for cov in p["covariance"]:
+        g = groups[cov["id"]]
+        if (cov["ordered_point_keys"] != g["ordered_point_keys"] or
+                cov["representation"] != g["representation"] or (cov["K"], cov["dof"]) != (10, 9)):
+            raise ValueError("joint covariance domain/policy differs")
+        selected = [by_key[canonical(k)] for k in cov["ordered_point_keys"]]
+        mask = [_has_uncertainty(point) for point in selected]
+        state = "AVAILABLE_FULL" if all(mask) else "AVAILABLE_PARTIAL" if any(mask) else "UNAVAILABLE"
+        if cov["valid_mask"] != mask or cov["status"] != state or cov["units_by_point"] != [x["units"] for x in selected]:
+            raise ValueError("joint covariance validity mask/status differs")
+        if cov["representation"] == "DENSE":
+            _validate_dense_covariance(cov["dense_rows"], selected, mask)
+        elif cov["dense_rows"] is not None or cov["factors_root_object"] is None:
+            raise ValueError("ROOT factor representation differs")
+        _validate_factors(cov, selected, request, p["schema"] in NATIVE_RESULT_SCHEMAS)
+        if cov["rank_bound"] > 9 * len(cov["independent_families"]):
+            raise ValueError("joint covariance rank bound differs")
+        if _content_digest(cov) != cov["content_sha256"]:
+            raise ValueError("joint covariance content identity differs")
+
+
+def _validate_completion(p, request):
+    independent = p["schema"] == RESULT_SCHEMA_INDEPENDENT
+    complete = all(x["status"] == "PRESENT" for x in p["materialization"])
+    if p["package_state"] != ("VALIDATED_COMPLETE" if complete else "VALIDATED_PARTIAL"):
+        raise ValueError("projection materialization completion differs")
+    if request["completion"]["require_campaign_complete"] and p["campaign_state"] != (
+            "INDEPENDENT_SAMPLE_COMPLETE" if independent else "FULL_ACCEPTED_CAMPAIGN"):
+        raise ValueError("projection requires full accepted campaign exposure")
+    content = {k: p[k] for k in ("scientific_request_sha256", "resolved", "points", "covariance", "materialization")}
+    if p["schema"] in NATIVE_RESULT_SCHEMAS:
+        content['event_moment_receipts'] = p['event_moment_receipts']
+        content['support_diagnostic_receipts'] = p['support_diagnostic_receipts']
+        content['class_boundary_deletions'] = p['class_boundary_deletions']
+    if digest(content) != p["science_content_sha256"]:
+        raise ValueError("projection result scientific content identity differs")
 
 
 def expected_denominator_parents(key):

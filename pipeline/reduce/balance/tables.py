@@ -3,16 +3,14 @@ import hashlib
 import json
 import math
 import re
-from .observables import GROUPS, PARTNERS, SECTORS, TRIGGER_METRICS
+from .observables import V1_GROUPS, PARTNERS, SECTORS, TRIGGER_METRICS, paper_groups
 from pipeline.analyze.selection import CLASSES
 from .published import SCIENTIFIC_REQUEST, PUBLISHED_MERGE, RAW_REBUILD
-from pathlib import Path
 
 from .analysis import TRIGGERS, _count_series
 from .estimator import ratio_support, with_support, Series, T9_ONE_SIDED_95, T9_TWO_SIDED_95, ratio, result
 from .catalog import CATALOG_PIN
 
-CATALOG = Path(__file__).resolve().parents[3] / 'config/heavy-catalog.json'
 SCIENCE = {
     'science_content_sha256': '6d60b120ee9d650ce1e4bf0ddfab973a81e460eef122ba215a5533226167b007',
     'request_sha256': 'a04a3c74f99deecb6ba704ff5e748c88af0e3fb42d3902b04daf171ccc4dc3e5',
@@ -124,12 +122,8 @@ def epsilon_bounds(estimate):
 
 def table_rows(data):
     validate_source(data)
-    catalog = CATALOG.read_bytes()
-    if hashlib.sha256(catalog).hexdigest() != CATALOG_PIN:
-        raise ValueError('heavy catalog digest differs')
-    states = {s['pdg']: s for s in json.loads(catalog)['states']}
+    states, groups = paper_groups(data)
     mixed = {p for p, s in states.items() if s['nb'] != s['nbbar'] and s['nc'] != s['ncbar']}
-    groups = {(g['class_id'], g['trigger_pdg'], g['tune']): g for g in data['observables']}
     support_by_pdg = {(c, t, u, s['associate_pdg']): s['support_status']
                       for (c, t, u), group in groups.items() for s in group['species']}
     shown = {key: set(g['displayed_associate_pdgs']) for key, g in groups.items()}
@@ -143,7 +137,7 @@ def table_rows(data):
                 display = shown[key]
                 label = dict(**labels(tune, cls), trigger=TRIGGER_NAMES[trigger], trigger_pdg=trigger)
                 row = dict(**label, species=len(species), displayed_species=len(display))
-                for field, metric in GROUPS.items():
+                for field, metric in V1_GROUPS.items():
                     row.update(values(metric.column, group[field]))
                 total = group['total']
                 template = Series(total['center'], tuple(total['delete_one']), total['center_status'],
@@ -228,7 +222,7 @@ def activity_ratios(groups):
                 obs = groups[cls, trigger, tune]
                 row = dict(**labels(tune, cls), reference='Monash', trigger_pdg=trigger)
                 for field in ('epsilon', 'displayed_fraction', 'baryon_fraction'):
-                    key = GROUPS[field].column
+                    key = V1_GROUPS[field].column
                     a, b = _series(obs[field]), _series(ref[field])
                     v, se, status, _ = _comparison(a, b, ratio)
                     if not status.startswith('AVAILABLE'):

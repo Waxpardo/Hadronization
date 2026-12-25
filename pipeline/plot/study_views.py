@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from pipeline.reduce.balance.compare import Identity, validated_estimates
-from pipeline.reduce.balance.observables import GROUPS, SECTORS
+from pipeline.reduce.balance.observables import SECTORS, V1_GROUPS
 from pipeline.analyze.selection import selection
 
 METRICS = (
@@ -30,6 +30,7 @@ class Panel:
     points: dict = field(default_factory=dict)
     labels: tuple = ()
     tails: list = field(default_factory=list)
+    table: str = None
 
 
 def eta_region(window):
@@ -56,7 +57,7 @@ def _points(document, tune, displayed):
 
     # Compact legacy summaries contain only plotted fields and no full domain.
     for row in data['observables']:
-        for name, metric in GROUPS.items():
+        for name, metric in V1_GROUPS.items():
             if name in row:
                 key = Identity(metric.table, name, row['class_id'], row.get('sector', ''), row['trigger_pdg'])
                 yield key, row[name]
@@ -174,29 +175,29 @@ def projection_views(document, data):
     """Preserve the original page numbering, then append the other saved projections."""
     groups = defaultdict(dict)
 
-    def add(group, title, ylabel, axis, x, point):
+    def add(table, group, title, ylabel, axis, x, point):
         panels = groups[group]
         if title not in panels:
-            panels[title] = Panel(title, ylabel, axis)
+            panels[title] = Panel(title, ylabel, axis, table=table)
         panels[title].points[x] = point
 
     for r in data['multiplicity']:
         eta = {'a15_eta1': 1, 'a15_eta4': 4}.get(r['activity'], selection(document).activity)
-        add('projections', 'Charged primaries · ' + eta_region(eta), 'Probability per event',
+        add('multiplicity', 'projections', 'Charged primaries · ' + eta_region(eta), 'Probability per event',
             'Charged-primary count', r['bin'], r)
     for r in data['spectra']:
         axis, pdg, i = r['axis'], r['pdg'], r['bin']
         edges = document['axes'][axis]
         if i >= len(edges)-1:
             bound = 'pT > 7000 GeV/c' if axis == 'pt' else 'η < −4' if i == len(edges)-1 else 'η > 4'
-            add('spectra-flow', bound, 'Fraction of species', 'Species PDG', pdg, r)
+            add('spectra', 'spectra-flow', bound, 'Fraction of species', 'Species PDG', pdg, r)
             if axis == 'eta':
                 # Keep the tail probabilities in the compact summary as well as the flow page.
                 value = '—' if r['center'] is None else f"{r['center']:.3g}"
                 groups['projections'][f'Final spectrum · PDG {pdg}'].tails.append(f'{bound}  {value}')
             continue
         label = {'eta': 'Pseudorapidity η', 'phi': 'φ (rad)', 'pt': 'pT (GeV/c)'}[axis]
-        add('projections' if axis == 'eta' else 'spectra-'+axis, f'Final spectrum · PDG {pdg}',
+        add('spectra', 'projections' if axis == 'eta' else 'spectra-'+axis, f'Final spectrum · PDG {pdg}',
             'Fraction per bin', label, (edges[i]+edges[i+1])/2, r)
     for r in data['correlations']:
         t, a, component, i = r['trigger'], r['os_associate'], r['component'], r['bin']
@@ -205,19 +206,19 @@ def projection_views(document, data):
                  'OS_MINUS_SS': 'correlations-os-minus-ss' if a else 'projections'}[component]
         partner = f'OS partner {a}' if a else '42 charm' if t in (421, 4122) else '59 beauty'
         label = component.replace('_MINUS_', '−')
-        add(group, f'{label} · trigger {t} · {partner}', 'Pairs / trigger / rad', 'Δφ (rad)',
+        add('correlations', group, f'{label} · trigger {t} · {partner}', 'Pairs / trigger / rad', 'Δφ (rad)',
             (edges[i]+edges[i+1])/2, r)
     for r in data['baryon_meson']:
-        add('projections', f'Trigger {r["trigger"]} · {r["os_baryon"]} / {r["os_meson"]}',
+        add('baryon_meson', 'projections', f'Trigger {r["trigger"]} · {r["os_baryon"]} / {r["os_meson"]}',
             'Net baryon / meson', 'activity', r['class_id'], r)
     for r in data.get('summed_baryon_meson', ()):
         quantity = r['quantity'].replace('_', ' ').capitalize()
         label = 'Net ratio' if r['quantity'] == 'baryon_to_meson' else 'Net yield / trigger'
-        add('summed-baryon-meson', quantity, label, 'Trigger PDG', r['trigger'], r)
+        add('summed_baryon_meson', 'summed-baryon-meson', quantity, label, 'Trigger PDG', r['trigger'], r)
     for group, panels in groups.items():
         items = list(panels.values())
         for p in items:
-            if p.axis.endswith('PDG'):
+            if group in ('spectra-flow', 'summed-baryon-meson'):
                 keys = sorted(p.points)
                 p.labels = tuple(map(str, keys))
                 p.points = {i: p.points[pdg] for i, pdg in enumerate(keys)}

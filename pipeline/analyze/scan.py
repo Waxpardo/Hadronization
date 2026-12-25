@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 
 from pipeline.analyze.selection import check_recipes, Selection, options
-from pipeline.dataset import ROOT, sha as digest, unique_mapping
+from pipeline.files import ROOT, sha as digest, unique_mapping
 
 
 def published_shards():

@@ -490,6 +490,8 @@ def saved_results(args):
 
 def _configured_numerics(args):
     """Default to the admitted D0/D+ recipe unless a supplied or archived style wins."""
+    print("Reading and validating the numerical ROOT file and covariance. "
+          "This can take several minutes even for one page.", file=sys.stderr, flush=True)
     payload = cold_numerics(args)
     if args.plot_config is None:
         args.plot_config = sample_plot_config(payload)
@@ -513,12 +515,14 @@ def render_cold(args):
     png_export = png_export_runtime(pdf_export)
     context, adapter = cold_drawing_inputs(payload, config)
     output.parent.mkdir(parents=True, exist_ok=True)
+    print("Preparing the ROOT renderer.", file=sys.stderr, flush=True)
     environment, binary, build = build_renderer(args.work_dir)
     stage = Path(tempfile.mkdtemp(prefix="." + output.name + ".cold-stage-",
                                   dir=str(output.parent)))
     try:
         args._companion_workspace = stage
         plan = selected_drawing_plan(args, payload, context, adapter, config)
+        print(f"Drawing {len(plan['pages'])} ROOT page(s).", file=sys.stderr, flush=True)
         record_expected = drawing_payload(plan)
         pages = stage / "pages"
         plan_path = stage / "drawing-plan.tsv"
@@ -594,7 +598,7 @@ def verify_cold_files(args, payload, config_sha, build, plan, output,
         api = balance_api()
         binding = manifest['balance']
         selected = getattr(args, "_balance_pages", None)
-        if (binding["pages"] != list(api.PAGES if selected is None else selected) or
+        if (binding["pages"] != list(api.select_pages(selected)) or
                 expected_pages.intersection(binding["pages"]) or
                 binding['science_content_sha256'] != payload['science_content_sha256'] or
                 (getattr(args, 'role', None) and api.ROLE not in args.role)):
@@ -693,7 +697,7 @@ def verify_render_cold(args):
     resolve_cold_inputs(args, verify=True)
     if standalone:
         api = balance_api()
-        pages = list(api.PAGES) if explicit_roles and not args.page else args._balance_pages
+        pages = list(api.select_pages()) if explicit_roles and not args.page else args._balance_pages
         if args.role != [api.ROLE] or (pages is not None and manifest["balance"]["pages"] != pages):
             raise ValueError("incorrect balance role or page selection")
         api.verify(args.output, args.expected_manifest_sha256, args.expected_root_sha256)

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from pipeline.query import support as query_support
 from . import archive_v4, projection as p
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -247,7 +248,7 @@ def _rows(value):
 def write(value, output):
     """Publish a typed ROOT file without replacing an existing path."""
     output = Path(output).absolute()
-    p._reducer().reject_symlink_components(output, 'trigger comparison output')
+    query_support.reject_symlink_components(output, 'trigger comparison output')
     if output.exists():
         raise FileExistsError(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -286,8 +287,8 @@ def write(value, output):
 
 def read(path, expected_sha):
     path = Path(path).absolute()
-    p._reducer().reject_symlink_components(path, 'trigger comparison ROOT')
-    p._reducer().regular_file(path, 'trigger comparison ROOT')
+    query_support.reject_symlink_components(path, 'trigger comparison ROOT')
+    query_support.regular_file(path, 'trigger comparison ROOT')
     p.validate(expected_sha, 'Digest', 'trigger comparison SHA-256')
     if p.file_digest(path) != expected_sha:
         raise ValueError('trigger comparison physical SHA-256 differs')

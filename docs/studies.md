@@ -56,18 +56,18 @@ blocks per tune. For ordinal assignment, choose a multiple of ten events.
 ## Bring another sample
 
 Set `INPUTS` to the [raw-v7 manifest](intake.md) or [analyzed manifest](acceptance.md#equal-size-tune-samples)
-and `INPUT_SHA` to its independently recorded SHA-256. Choose the matching
+and `INPUT_SHA` to its independently recorded SHA-256. Set `BASELINE` to a tune name in that manifest. Choose the matching
 command. Both examples request unrestricted heavy and charged η coverage
 and require complete input data for all three selections.
 
 ```sh
 ./hadronization run --raw "$RAW" --manifest "$INPUTS" --sha256 "$INPUT_SHA" \
   --trigger-eta all --associate-eta all --activity-eta all \
-  --reference run-a --output "$WORK/raw-study"
+  --reference "$BASELINE" --output "$WORK/raw-study"
 
 ./hadronization run --analyzed "$ANALYZED" --manifest "$INPUTS" --sha256 "$INPUT_SHA" \
   --trigger-eta all --associate-eta all --activity-eta all \
-  --reference run-a --output "$WORK/analyzed-study"
+  --reference "$BASELINE" --output "$WORK/analyzed-study"
 ```
 
 Omit `--reference` for absolute results or a single tune. A reference requires

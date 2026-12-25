@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 import tempfile
 
-from pipeline.dataset import ROOT, sha as digest
+from pipeline.files import ROOT, sha as digest, unique_mapping
+from pipeline.results import PAPER_PAGES
 from pipeline.plot import run as plot
 from pipeline.plot.balance_views import BALANCE_PLOTS, write_plots
 from pipeline.reduce.balance.tables import table_rows
@@ -22,7 +23,7 @@ SOURCES = ('tables', 'standardize', 'estimator', 'projection_compare', 'controls
 
 def select_pages(pages=None):
     """Use the live catalogue only for a new render."""
-    requested = PAGES if pages is None else tuple(pages)
+    requested = PAPER_PAGES if pages is None else tuple(pages)
     if not requested or len(set(requested)) != len(requested) or set(requested) - set(PAGES):
         raise ValueError('unknown, duplicate or empty balance page selection')
     return requested
@@ -52,7 +53,7 @@ def read(path, pin, root_sha=None):
         raise ValueError('Balance digest mismatch')
     if path.suffix == '.gz':
         content = gzip.decompress(content)
-    data = json.loads(content)
+    data = json.loads(content, object_pairs_hook=unique_mapping)
     source = data['source']
     if root_sha and source['root_sha256'] != root_sha:
         raise ValueError('Balance and numerical ROOT have different parents')
@@ -61,13 +62,19 @@ def read(path, pin, root_sha=None):
     return content, source, tables
 
 
-def binding(folder, source, pages=None):
-    return dict(path=INPUT, sha256=digest(folder/INPUT), role=ROLE, pages=list(select_pages(pages)),
+def binding(folder, source, pages=None, *, archived_sources=None):
+    if archived_sources is None:
+        pages = select_pages(pages)
+        sources = source_pins()
+    else:
+        # The trusted historic receipt identifies its own renderer.
+        pages, sources = PAPER_PAGES, archived_sources
+    return dict(path=INPUT, sha256=digest(folder/INPUT), role=ROLE, pages=list(pages),
                 root_sha256=source['root_sha256'],
                 numerical_package_manifest_sha256=source['numerical_package_manifest_sha256'],
                 science_content_sha256=source['science_content_sha256'],
                 tables={k: digest(folder/'tables'/(k+'.csv')) for k in TABLES},
-                source_sha256=source_pins())
+                source_sha256=sources)
 
 
 def verify_members(folder, record, root_sha, numerical_sha=None, *, collection_sha=None, archived=False):
@@ -80,12 +87,7 @@ def verify_members(folder, record, root_sha, numerical_sha=None, *, collection_s
         if source.get('merged_index_sha256', PUBLISHED_MERGE) != collection_sha:
             raise ValueError('Balance and reduction collection pins differ')
     pages = record['pages']
-    if archived:
-        # The caller authenticated this exact archived receipt, including its renderer.
-        expected = binding(folder, source)
-        expected.update(pages=pages, source_sha256=record['source_sha256'])
-    else:
-        expected = binding(folder, source, pages)
+    expected = binding(folder, source, pages, archived_sources=record['source_sha256'] if archived else None)
     if expected != record:
         raise ValueError('Full-flavour figure binding differs')
     for name in TABLES:
@@ -153,7 +155,7 @@ def verify(folder, pin, root_sha=None):
     file = folder/'manifest.json'
     if folder.is_symlink() or file.is_symlink() or digest(file) != pin:
         raise ValueError('Untrusted balance figure manifest')
-    record = json.loads(file.read_bytes())
+    record = json.loads(file.read_bytes(), object_pairs_hook=unique_mapping)
     pages = select_pages(record['balance']['pages'])
     expected = {INPUT, *('tables/'+n+'.csv' for n in TABLES)}
     expected.update(sub+'/'+Path(p).stem+'.'+ext for p in pages for ext,sub in plot.IMAGE_LAYOUT.items())

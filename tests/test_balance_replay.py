@@ -143,7 +143,8 @@ class PaperParity(unittest.TestCase):
                     render_verified(root, report, root, root/'plot.json', root, root/'output')
 
     def test_required_balance_is_separate_from_historical_parity(self):
-        from pipeline.plot.balance import PAGES
+        from pipeline.plot import balance
+        from pipeline.plot.balance import PAPER_PAGES
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root/'pdfs').mkdir()
@@ -151,16 +152,24 @@ class PaperParity(unittest.TestCase):
             with gzip.open(root/'drawing-record.tsv.gz','wb') as f:
                 f.write(b'header\nPAGE\n')
             pairs = []
-            for name in [f'{i}.pdf' for i in range(71)] + list(PAGES):
+            for name in [f'{i}.pdf' for i in range(71)] + list(PAPER_PAGES):
                 pair = dict(pdf='pdfs/'+name, png='pngs/'+Path(name).stem+'.png')
                 for path in pair.values():
                     (root/path).write_bytes(b'page')
                 pairs.append(pair)
-            manifest = dict(state='COMPLETE', balance=dict(pages=list(PAGES)), image_pairs=pairs)
+            manifest = dict(state='COMPLETE', balance=dict(pages=list(PAPER_PAGES)), image_pairs=pairs)
             def write():
                 (root/'manifest.json').write_text(json.dumps(manifest))
             write()
-            self.assertEqual(check_figures(root, root, require_balance=True),dict(pdf=71,png=71))
+            with patch.object(balance, 'PAGES', (*balance.PAGES, 'balancing.future.pdf')):
+                self.assertEqual(check_figures(root, root, require_balance=True),dict(pdf=71,png=71))
+            names = manifest['balance']['pages']
+            for replacement in (names[1:], [names[1], *names[1:]], ['balancing.future.pdf', *names[1:]]):
+                manifest['balance']['pages'] = replacement
+                write()
+                with self.assertRaisesRegex(ValueError, 'balance'):
+                    check_figures(root, root, require_balance=True)
+            manifest['balance']['pages'] = names
             original = pairs.pop(0)
             write()
             with self.assertRaisesRegex(ValueError, 'historical'):

@@ -12,10 +12,10 @@ from typing import NamedTuple, Optional
 
 from .controls import PROFILES, _catalog
 from .estimator import K, corrected_precision, pair_support, ratio_support, with_support
-from .observables import GROUPS, PARTNERS, TRIGGER_METRICS, class_bounds, displayed_channels
+from .observables import PARTNERS, TRIGGER_METRICS, class_bounds, displayed_channels, study_groups
 from .sample import fixed_edges
 from pipeline.analyze.selection import CLASSES, selection
-from pipeline.dataset import ROOT, sha as digest, unique_mapping
+from pipeline.files import ROOT, sha as digest, unique_mapping
 
 
 class Identity(NamedTuple):
@@ -111,7 +111,7 @@ def _difference(left, right):
                 reference_denominator_support_status=right.get('denominator_support_status', ''))
 
 
-def _estimates(tune, data, partners, recipe):
+def _estimates(tune, data, partners, recipe, metrics):
     classes = range(len(CLASSES))
     sectors = {row['id']: row for row in recipe['sectors']}
     triggers = {trigger: name for name, row in sectors.items()
@@ -156,7 +156,9 @@ def _estimates(tune, data, partners, recipe):
         }
         support = {k: 'POPULATED' if present else 'ZERO_SUPPORT' for k, present in domains.items()}
         total_support[cls, trigger] = support['all']
-        for name, metric in GROUPS.items():
+        for name, metric in metrics.items():
+            if name not in row:
+                raise ValueError(f'missing group metric {name} for {tune}, class {cls}, trigger {trigger}')
             key = Identity(metric.table, name, cls, sector, trigger)
             yield key, _estimate(row[name], support[metric.domain])
         yield Identity('A', 'charge_weighted_sum', cls, sector, trigger), _estimate(
@@ -198,6 +200,7 @@ def validated_estimates(balance, reference=None):
         raise ValueError('expected nonempty tune IDs and a positive common event exposure')
     if reference is not None and reference not in tunes:
         raise ValueError(f'reference tune {reference!r} is absent from the sample')
+    metrics = study_groups(balance)
     _, partners = _catalog()
     recipe = json.loads((ROOT / 'config/trigger-comparison.json').read_text(encoding='utf-8'))
     cuts = balance.get('fixed_nch')
@@ -211,7 +214,7 @@ def validated_estimates(balance, reference=None):
                 or not _counts(classes[1:], len(CLASSES) - 1, size)):
             raise ValueError(f'event exposure differs for {tune}')
         unequal = len(set(blocks)) != 1
-        for key, estimate in _estimates(tune, data, partners, recipe):
+        for key, estimate in _estimates(tune, data, partners, recipe, metrics):
             if unequal and estimate['standard_error'] is not None:
                 raise ValueError(f'estimated errors require equal nonempty deletion groups for {tune}')
             yield tune, key, estimate

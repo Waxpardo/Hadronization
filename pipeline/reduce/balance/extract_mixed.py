@@ -195,7 +195,7 @@ def _prepare(work, value=None):
     """
     import csv
     from collections import Counter
-    from pipeline.dataset import sha
+    from pipeline.files import sha
     from pipeline.reduce.balance.catalog import HEADER, PIN, TUNES, catalog, mixed_species
 
     def require(ok, why):

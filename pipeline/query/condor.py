@@ -7,7 +7,6 @@ node, durable POSIX destination and externally held acceptance pins is separate.
 import argparse
 import gzip
 import hashlib
-import importlib.util
 import io
 import os
 from pathlib import Path
@@ -20,17 +19,13 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# Support execution by absolute path from a transferred worker bundle.
+if not __package__:
+    sys.path.insert(0, str(ROOT))
 
-def _load(name, filename):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from pipeline.query import collection, model, run as query, support
+from pipeline.query.publication import publish_directory
 
-
-q = _load("condor_query", "run.py")
-c = _load("condor_collection", "collection.py")
-r = q.reduce
 WORK_SCHEMA = "hadronization_condor_query_work_v1"
 PINS_SCHEMA = "hadronization_external_query_content_pins_v1"
 ATTEMPT_SCHEMA = "hadronization_condor_query_attempt_v1"
@@ -44,7 +39,7 @@ PINNED_EL9_IMAGE = ("/cvmfs/unpacked.cern.ch/.flat/80/"
 # These are identity pins, not scheduler sizes.
 CURRENT_CAMPAIGN_SHA256 = "abb02e9317ed18360e518fb02a7aa2976c3e4179665c7f3357e91290a6652cb8"
 CURRENT_SOURCE_MANIFEST_SHA256 = "5f354cbc9e0bdfb7ead07adb341d74e4c98f14709d873f8f247585912e2df247"
-TRANSIENT_ERRNOS = r.TRANSIENT_ERRNOS
+TRANSIENT_ERRNOS = support.TRANSIENT_ERRNOS
 SOURCE_FILES = (
     "hadronization", "config/analysis.json", "config/analysis-family.json",
     "config/analysis-all-heavy.json", "config/analysis-all-origin.json",
@@ -140,14 +135,14 @@ class TransientError(Exception):
 
 
 def _sha(value):
-    return hashlib.sha256(r.canonical(value).encode("ascii")).hexdigest()
+    return hashlib.sha256(support.canonical(value).encode("ascii")).hexdigest()
 
 
 def _fact(path):
     path = Path(path)
-    r.regular_file(path, "Condor artifact")
+    support.regular_file(path, "Condor artifact")
     return {"path": str(path.absolute()), "bytes": path.stat().st_size,
-            "sha256": r.sha_file(path)}
+            "sha256": support.sha_file(path)}
 
 
 def _source_tar(path):
@@ -170,10 +165,10 @@ def _source_tar(path):
 
 
 def _accepted_files(path, expected_sha256):
-    r.lower_sha(expected_sha256, "accepted acquisition manifest pin")
-    if r.sha_file(path) != expected_sha256:
+    support.lower_sha(expected_sha256, "accepted acquisition manifest pin")
+    if support.sha_file(path) != expected_sha256:
         raise ValueError("accepted acquisition manifest differs")
-    manifest = r.json_file(path)
+    manifest = support.json_file(path)
     if (manifest.get("schema") != "phasea_arch_full_input_acquisition_manifest_v1" or
             manifest.get("status") != "ALL_323_ACCEPTED_INPUT_PAIRS_REVERIFIED" or
             manifest.get("pair_count") != 323 or manifest.get("input_file_count") != 646 or
@@ -192,7 +187,7 @@ def _accepted_files(path, expected_sha256):
         if (item.get("path") != "inputs/shard-%04d.%s" % (ordinal, suffix) or
                 type(item.get("bytes")) is not int or item["bytes"] <= 0):
             raise ValueError("accepted manifest path/size differs")
-        r.lower_sha(item.get("sha256"), "accepted input SHA")
+        support.lower_sha(item.get("sha256"), "accepted input SHA")
         files[ordinal, role] = item
     if set(files) != {(ordinal, role) for ordinal in range(323)
                      for role in ("receipt", "root_file")}:
@@ -204,8 +199,8 @@ def _accepted_files(path, expected_sha256):
 
 def _normalized_domain(campaign_path, source_manifest_path, acquisition):
     """Use the admitted analyzer's campaign/source validator once for all dimensions."""
-    analyzer = r.analyzer_module()
-    campaign = r.json_file(campaign_path)
+    analyzer = support.analyzer_module()
+    campaign = support.json_file(campaign_path)
     adapter = analyzer.campaign_adapter(campaign)
     rows = analyzer.load_manifest(source_manifest_path, campaign, adapter)
     pair_count, file_count, root_bytes = (acquisition.get(key) for key in
@@ -228,7 +223,7 @@ def _normalized_domain(campaign_path, source_manifest_path, acquisition):
         if (item.get("path") != "inputs/shard-%04d.%s" % (ordinal, suffix) or
                 type(item.get("bytes")) is not int or item["bytes"] <= 0):
             raise ValueError("campaign file-domain path/size differs")
-        r.lower_sha(item.get("sha256"), "campaign input SHA")
+        support.lower_sha(item.get("sha256"), "campaign input SHA")
         files[ordinal, role] = item
     if (set(files) != {(i, role) for i in range(pair_count)
                       for role in ("root_file", "receipt")} or
@@ -245,9 +240,9 @@ def _normalized_domain(campaign_path, source_manifest_path, acquisition):
              "receipt": {"name": "shard-%04d.json" % i, "bytes": files[i, "receipt"]["bytes"],
                          "sha256": files[i, "receipt"]["sha256"]}}
             for i in range(pair_count)]
-    return {"campaign_sha256": r.sha_file(campaign_path),
+    return {"campaign_sha256": support.sha_file(campaign_path),
             "campaign_id": campaign["campaign"],
-            "source_manifest_sha256": r.sha_file(source_manifest_path),
+            "source_manifest_sha256": support.sha_file(source_manifest_path),
             "block_count": adapter["block_count"],
             "tune_ordinals": tunes,
             "expected_sources": expected,
@@ -266,20 +261,20 @@ def prepare(acquisition, acquisition_sha, dictionary, dictionary_sha, output,
                          "config/analysis-all-heavy.json", "config/analysis-all-origin.json")}
     if analysis_path not in allowed_analyses:
         raise ValueError("Condor analysis must be one shipped normalized request")
-    actual_analysis_sha = r.sha_file(analysis_path)
+    actual_analysis_sha = support.sha_file(analysis_path)
     if expected_analysis_sha is not None:
-        r.lower_sha(expected_analysis_sha, "selected Condor analysis pin")
+        support.lower_sha(expected_analysis_sha, "selected Condor analysis pin")
         if actual_analysis_sha != expected_analysis_sha:
             raise ValueError("selected Condor analysis differs from expected pin")
-    q.model.checked_analysis(analysis_path)
+    model.checked_analysis(analysis_path)
     layout_name = ("query-all-origin.json" if allowed_analyses[analysis_path] ==
                    "config/analysis-all-origin.json" else
                    "query-all-heavy.json" if allowed_analyses[analysis_path] ==
                    "config/analysis-all-heavy.json" else "query.json")
     if test_only:
-        if r.sha_file(acquisition) != acquisition_sha:
+        if support.sha_file(acquisition) != acquisition_sha:
             raise ValueError("TEST_ONLY file-domain manifest differs")
-        manifest = r.json_file(acquisition)
+        manifest = support.json_file(acquisition)
         if (manifest.get("schema") != "hadronization_test_only_query_file_domain_v1" or
                 manifest.get("state") != "TEST_ONLY"):
             raise ValueError("toy file domain is not explicitly TEST_ONLY")
@@ -289,14 +284,14 @@ def prepare(acquisition, acquisition_sha, dictionary, dictionary_sha, output,
             raise ValueError("production preparation uses canonical campaign/source anchors")
     campaign_path = Path(campaign_path or ROOT / "data/campaign.json")
     source_manifest_path = Path(source_manifest_path or ROOT / "data/raw_manifest.jsonl")
-    if not test_only and (r.sha_file(campaign_path) != CURRENT_CAMPAIGN_SHA256 or
-                          r.sha_file(source_manifest_path) != CURRENT_SOURCE_MANIFEST_SHA256):
+    if not test_only and (support.sha_file(campaign_path) != CURRENT_CAMPAIGN_SHA256 or
+                          support.sha_file(source_manifest_path) != CURRENT_SOURCE_MANIFEST_SHA256):
         raise ValueError("accepted campaign/source anchor differs")
     domain = _normalized_domain(campaign_path, source_manifest_path, manifest)
-    r.lower_sha(dictionary_sha, "accepted campaign dictionary pin")
-    if r.sha_file(dictionary) != dictionary_sha:
+    support.lower_sha(dictionary_sha, "accepted campaign dictionary pin")
+    if support.sha_file(dictionary) != dictionary_sha:
         raise ValueError("accepted campaign dictionary differs")
-    q.read_dictionary(dictionary)
+    query.read_dictionary(dictionary)
     if output.exists():
         raise ValueError("Condor launch bundle already exists")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -305,9 +300,9 @@ def prepare(acquisition, acquisition_sha, dictionary, dictionary_sha, output,
     try:
         source_facts = _source_tar(stage / "source.tar.gz")
         shutil.copy2(dictionary, stage / "dictionary.json")
-        r.atomic_json(stage / "source-files.json", source_facts, exclusive=True)
+        support.atomic_json(stage / "source-files.json", source_facts, exclusive=True)
         expected = domain["expected_sources"]
-        r.atomic_json(stage / "expected-sources.json", expected, exclusive=True)
+        support.atomic_json(stage / "expected-sources.json", expected, exclusive=True)
         work = {"schema": WORK_SCHEMA, "state": "TEST_ONLY_INERT" if test_only else "INERT_SITE_BINDING_REQUIRED",
                 "acquisition_manifest_sha256": acquisition_sha,
                 "campaign_sha256": domain["campaign_sha256"],
@@ -317,9 +312,9 @@ def prepare(acquisition, acquisition_sha, dictionary, dictionary_sha, output,
                 "tune_ordinals": domain["tune_ordinals"],
                 "analysis_path": allowed_analyses[analysis_path],
                 "analysis_sha256": actual_analysis_sha,
-                "layout_sha256": r.sha_file(ROOT / "config" / layout_name),
-                "source_tar_sha256": r.sha_file(stage / "source.tar.gz"),
-                "source_files_sha256": r.sha_file(stage / "source-files.json"),
+                "layout_sha256": support.sha_file(ROOT / "config" / layout_name),
+                "source_tar_sha256": support.sha_file(stage / "source.tar.gz"),
+                "source_files_sha256": support.sha_file(stage / "source-files.json"),
                 "dictionary_sha256": dictionary_sha,
                 "prepared_pack_tar_sha256": "__LINUX_PREPARED_PACK_SHA256__",
                 "site_admission_sha256": "__EXTERNAL_SITE_ADMISSION_SHA256__",
@@ -331,15 +326,15 @@ def prepare(acquisition, acquisition_sha, dictionary, dictionary_sha, output,
                 "expected_event_count": domain["expected_event_count"],
                 "input_file_count": domain["input_file_count"],
                 "input_root_bytes": domain["input_root_bytes"],
-                "expected_sources_sha256": r.sha_file(stage / "expected-sources.json"),
+                "expected_sources_sha256": support.sha_file(stage / "expected-sources.json"),
                 "work": domain["work"]}
-        r.atomic_json(stage / "work.json", work, exclusive=True)
+        support.atomic_json(stage / "work.json", work, exclusive=True)
         for script in ("worker.py", "collector.py", "preflight.py"):
             (stage / script).write_text(BOOTSTRAP)
         shutil.copy2(Path(__file__).with_name("site_probe.py"), stage / "site_probe.py")
         shutil.copy2(Path(__file__).with_name("publication.py"), stage / "publication.py")
         shutil.copy2(ROOT / "pipeline/generate/runtime.py", stage / "runtime.py")
-        work_sha = r.sha_file(stage / "work.json")
+        work_sha = support.sha_file(stage / "work.json")
         submit = ("universe = vanilla\nexecutable = /usr/bin/python3\n"
                   "arguments = worker.py worker --work work.json --expected-work-sha256 " + work_sha +
                   " --ordinal $(ordinal) --attempt $(RETRY) --source-tar source.tar.gz"
@@ -421,7 +416,7 @@ def prepare(acquisition, acquisition_sha, dictionary, dictionary_sha, output,
             " input readability, bulk/control quota/free bytes/inodes, retention,"
             " credentials and ClassAds. Demonstrate POSIX no-overwrite/readback or"
             " select a measured non-POSIX adapter before site binding.\n")
-        r.atomic_json(stage / "SITE_ADMISSION_TEMPLATE.json", {
+        support.atomic_json(stage / "SITE_ADMISSION_TEMPLATE.json", {
             "schema": ADMISSION_SCHEMA, "decision": "PENDING",
             "authority": "PENDING_INDEPENDENT_L1_AND_SITE_REVIEW",
             "inert_bundle_manifest_sha256": "__INERT_BUNDLE_MANIFEST_SHA256__",
@@ -471,17 +466,17 @@ def prepare(acquisition, acquisition_sha, dictionary, dictionary_sha, output,
             " events and the immutable"
             " query collection; physical merge follows exact closure.\n")
         (stage / "logs").mkdir()
-        contents = {p.name: {"bytes": p.stat().st_size, "sha256": r.sha_file(p)}
+        contents = {p.name: {"bytes": p.stat().st_size, "sha256": support.sha_file(p)}
                     for p in stage.iterdir() if p.is_file()}
-        r.atomic_json(stage / "bundle-manifest.json", {"schema": "hadronization_inert_condor_bundle_v1",
+        support.atomic_json(stage / "bundle-manifest.json", {"schema": "hadronization_inert_condor_bundle_v1",
                                                        "state": "TEST_ONLY_INERT" if test_only else "INERT",
                                                        "files": contents}, exclusive=True)
         for p in stage.iterdir():
-            if p.is_file(): r.fsync_file(p)
-        r.fsync_directory(stage)
+            if p.is_file(): support.fsync_file(p)
+        support.fsync_directory(stage)
         publication_started = True
-        q.publish_directory(stage, output)
-        r.fsync_directory(output.parent)
+        publish_directory(stage, output)
+        support.fsync_directory(output.parent)
         return output / "bundle-manifest.json"
     finally:
         if not publication_started and stage.exists():
@@ -490,29 +485,29 @@ def prepare(acquisition, acquisition_sha, dictionary, dictionary_sha, output,
 
 def bind_site(bundle, bundle_sha, pack, pack_sha, admission, admission_sha, output):
     """Bind only after independently recorded L1, runtime and storage acceptance."""
-    r.lower_sha(bundle_sha, "inert bundle manifest pin")
-    if r.sha_file(bundle / "bundle-manifest.json") != bundle_sha:
+    support.lower_sha(bundle_sha, "inert bundle manifest pin")
+    if support.sha_file(bundle / "bundle-manifest.json") != bundle_sha:
         raise ValueError("inert bundle manifest differs")
-    manifest = r.json_file(bundle / "bundle-manifest.json")
+    manifest = support.json_file(bundle / "bundle-manifest.json")
     if manifest.get("schema") != "hadronization_inert_condor_bundle_v1" or manifest.get("state") != "INERT":
         raise ValueError("source bundle is not the inert native bundle")
     if {p.name for p in bundle.iterdir() if p.is_file()} != set(manifest["files"]) | {"bundle-manifest.json"}:
         raise ValueError("inert bundle fileset differs")
     for name, fact in manifest["files"].items():
         path = bundle / name
-        if path.stat().st_size != fact["bytes"] or r.sha_file(path) != fact["sha256"]:
+        if path.stat().st_size != fact["bytes"] or support.sha_file(path) != fact["sha256"]:
             raise ValueError("inert bundle file differs: " + name)
-    r.lower_sha(pack_sha, "qualified Linux pack pin")
-    if r.sha_file(pack) != pack_sha:
+    support.lower_sha(pack_sha, "qualified Linux pack pin")
+    if support.sha_file(pack) != pack_sha:
         raise ValueError("qualified Linux pack differs")
     with tempfile.TemporaryDirectory(prefix="hadronization-pack-check-",
                                      dir=os.environ.get("TMPDIR")) as temporary:
         _extract_pack(pack, Path(temporary))
-        q.load_prepared_pack(Path(temporary))
-    r.lower_sha(admission_sha, "external L1/site admission pin")
-    if r.sha_file(admission) != admission_sha:
+        query.load_prepared_pack(Path(temporary))
+    support.lower_sha(admission_sha, "external L1/site admission pin")
+    if support.sha_file(admission) != admission_sha:
         raise ValueError("external L1/site admission differs")
-    record = r.json_file(admission)
+    record = support.json_file(admission)
     if (record.get("schema") != ADMISSION_SCHEMA or record.get("decision") != "ADMITTED" or
             record.get("authority") != "INDEPENDENT_L1_AND_SITE_REVIEW" or
             record.get("inert_bundle_manifest_sha256") != bundle_sha or
@@ -534,10 +529,10 @@ def bind_site(bundle, bundle_sha, pack, pack_sha, admission, admission_sha, outp
         if not isinstance(fact, dict) or set(fact) != {"path", "bytes", "sha256"}:
             raise ValueError("site admission evidence fact is incomplete: " + key)
         path = Path(fact["path"])
-        r.lower_sha(fact["sha256"], "site admission evidence SHA")
+        support.lower_sha(fact["sha256"], "site admission evidence SHA")
         if (not path.is_absolute() or not path.is_file() or path.is_symlink() or
                 type(fact["bytes"]) is not int or fact["bytes"] <= 0 or
-                path.stat().st_size != fact["bytes"] or r.sha_file(path) != fact["sha256"]):
+                path.stat().st_size != fact["bytes"] or support.sha_file(path) != fact["sha256"]):
             raise ValueError("site admission evidence readback differs: " + key)
     memory, scratch = record.get("memory_mb"), record.get("scratch_kb")
     if (type(memory) is not int or memory <= 0 or type(scratch) is not int or scratch <= 0):
@@ -564,7 +559,7 @@ def bind_site(bundle, bundle_sha, pack, pack_sha, admission, admission_sha, outp
     if any(not isinstance(record.get(key), str) or not Path(record[key]).is_absolute()
            for key in paths):
         raise ValueError("site paths are not absolute")
-    inert_work_sha = r.sha_file(bundle / "work.json")
+    inert_work_sha = support.sha_file(bundle / "work.json")
     work = _work(bundle / "work.json", inert_work_sha)
     if (envelope["covered_tune_blocks"] != len(work["tune_ordinals"]) * work["block_count"] or
             envelope["screened_input_pairs"] > len(work["work"])):
@@ -587,8 +582,8 @@ def bind_site(bundle, bundle_sha, pack, pack_sha, admission, admission_sha, outp
                      "site_admission_sha256": admission_sha})
         _resolved(work)
         (stage / "work.json").unlink()
-        r.atomic_json(stage / "work.json", work, exclusive=True)
-        bound_sha = r.sha_file(stage / "work.json")
+        support.atomic_json(stage / "work.json", work, exclusive=True)
+        bound_sha = support.sha_file(stage / "work.json")
         for name in ("worker.sub", "collector.sub", "PREFLIGHT.txt"):
             path = stage / name
             contents = path.read_text().replace(inert_work_sha, bound_sha)
@@ -598,28 +593,28 @@ def bind_site(bundle, bundle_sha, pack, pack_sha, admission, admission_sha, outp
             elif name == "collector.sub":
                 contents = contents.replace("__BUNDLE_DIRECTORY__", str(output))
             path.write_text(contents)
-        facts = {p.name: {"bytes": p.stat().st_size, "sha256": r.sha_file(p)}
+        facts = {p.name: {"bytes": p.stat().st_size, "sha256": support.sha_file(p)}
                  for p in stage.iterdir() if p.is_file() and p.name != "bundle-manifest.json"}
-        r.atomic_json(stage / "bundle-manifest.json", {
+        support.atomic_json(stage / "bundle-manifest.json", {
             "schema": "hadronization_site_bound_condor_bundle_v1", "state": "SITE_BOUND",
             "inert_bundle_manifest_sha256": bundle_sha, "site_admission_sha256": admission_sha,
             "work_sha256": bound_sha, "files": facts}, exclusive=True)
         for path in stage.iterdir():
-            if path.is_file(): r.fsync_file(path)
-        r.fsync_directory(stage)
+            if path.is_file(): support.fsync_file(path)
+        support.fsync_directory(stage)
         publication_started = True
-        q.publish_directory(stage, output)
-        r.fsync_directory(output.parent)
+        publish_directory(stage, output)
+        support.fsync_directory(output.parent)
         return output / "bundle-manifest.json"
     finally:
         if not publication_started and stage.exists(): shutil.rmtree(stage)
 
 
 def _work(path, expected_sha):
-    r.lower_sha(expected_sha, "trusted work manifest")
-    if r.sha_file(path) != expected_sha:
+    support.lower_sha(expected_sha, "trusted work manifest")
+    if support.sha_file(path) != expected_sha:
         raise ValueError("work manifest differs from external pin")
-    work = r.json_file(path)
+    work = support.json_file(path)
     if work.get("schema") != WORK_SCHEMA or not isinstance(work.get("work"), list):
         raise ValueError("work schema differs")
     if (work.get("analysis_path") not in
@@ -627,7 +622,7 @@ def _work(path, expected_sha):
                          "config/analysis-all-heavy.json", "config/analysis-all-origin.json") or
             not isinstance(work.get("analysis_sha256"), str)):
         raise ValueError("work selected analysis binding differs")
-    r.lower_sha(work["analysis_sha256"], "work selected analysis")
+    support.lower_sha(work["analysis_sha256"], "work selected analysis")
     ordinals = [x["ordinal"] for x in work["work"]]
     if ordinals != list(range(len(ordinals))):
         raise ValueError("work ordinal domain differs")
@@ -645,7 +640,7 @@ def _work(path, expected_sha):
 def _resolved(work):
     if work["state"] != "SITE_BOUND" or work["storage_semantics"] != "POSIX_NOOVERWRITE_VERIFIED":
         raise ValueError("site/runtime/storage admission is not bound")
-    r.lower_sha(work["site_admission_sha256"], "accepted site admission")
+    support.lower_sha(work["site_admission_sha256"], "accepted site admission")
     for key in ("input_root", "durable_bulk_root", "durable_control_root"):
         if not Path(work[key]).is_absolute() or "__" in work[key]:
             raise ValueError("unresolved site path " + key)
@@ -653,18 +648,18 @@ def _resolved(work):
     control = Path(work["durable_control_root"]).resolve()
     if bulk == control or bulk in control.parents or control in bulk.parents:
         raise ValueError("bulk and external control roots must be distinct")
-    r.lower_sha(work["prepared_pack_tar_sha256"], "qualified Linux pack SHA")
+    support.lower_sha(work["prepared_pack_tar_sha256"], "qualified Linux pack SHA")
 
 
 def preflight(work_path, work_sha, source_tar, pack_tar=None, full_input_hash=False):
     work = _work(work_path, work_sha)
     report = {"schema": "hadronization_condor_readonly_preflight_v1", "work_sha256": work_sha,
-              "source_tar_ok": r.sha_file(source_tar) == work["source_tar_sha256"],
+              "source_tar_ok": support.sha_file(source_tar) == work["source_tar_sha256"],
               "state": work["state"], "input_pairs": len(work["work"]),
               "analysis_path": work["analysis_path"],
               "analysis_sha256": work["analysis_sha256"], "site_checks": {}}
     if pack_tar is not None and work["state"] == "SITE_BOUND":
-        report["prepared_pack_ok"] = r.sha_file(pack_tar) == work["prepared_pack_tar_sha256"]
+        report["prepared_pack_ok"] = support.sha_file(pack_tar) == work["prepared_pack_tar_sha256"]
     if work["state"] == "SITE_BOUND":
         input_root = Path(work["input_root"])
         input_count, root_bytes, input_errors = 0, 0, []
@@ -673,10 +668,10 @@ def preflight(work_path, work_sha, source_tar, pack_tar=None, full_input_hash=Fa
                 fact = item[role]
                 path = input_root / fact["name"]
                 try:
-                    r.regular_file(path, "accepted analyzed input")
+                    support.regular_file(path, "accepted analyzed input")
                     if path.stat().st_size != fact["bytes"]:
                         raise ValueError("size differs")
-                    if full_input_hash and r.sha_file(path) != fact["sha256"]:
+                    if full_input_hash and support.sha_file(path) != fact["sha256"]:
                         raise ValueError("SHA-256 differs")
                     input_count += 1
                     if role == "root": root_bytes += fact["bytes"]
@@ -694,7 +689,7 @@ def preflight(work_path, work_sha, source_tar, pack_tar=None, full_input_hash=Fa
                     "free_bytes": info.f_bavail * info.f_frsize, "free_inodes": info.f_favail}
             except OSError as error:
                 report["site_checks"][key] = {"error": str(error)}
-    print(r.canonical(report))
+    print(support.canonical(report))
     good = report["source_tar_ok"] and report.get("prepared_pack_ok", True)
     if work["state"] == "SITE_BOUND":
         good = good and not report["site_checks"]["accepted_inputs"]["total_errors"]
@@ -718,9 +713,9 @@ def screen_plan(work_path, work_sha, expected_sources_path, input_root=None):
             raise ValueError("inert screen requires an explicit accepted input root")
     else:
         raise ValueError("representative screen requires a real accepted work domain")
-    if r.sha_file(expected_sources_path) != work["expected_sources_sha256"]:
+    if support.sha_file(expected_sources_path) != work["expected_sources_sha256"]:
         raise ValueError("expected source manifest differs")
-    sources = r.json_file(expected_sources_path)
+    sources = support.json_file(expected_sources_path)
     if not isinstance(sources, list) or len(sources) != work["expected_source_count"]:
         raise ValueError("expected source domain differs")
     required = {(tune, block) for tune in work["tune_ordinals"]
@@ -730,7 +725,7 @@ def screen_plan(work_path, work_sha, expected_sources_path, input_root=None):
     for item in work["work"]:
         receipt_path = input_root / item["receipt"]["name"]
         _checked_input(receipt_path, item["receipt"])
-        receipt = r.json_file(receipt_path)
+        receipt = support.json_file(receipt_path)
         if (receipt.get("state") != "PASS" or
                 receipt.get("shard_ordinal") != item["ordinal"]):
             raise ValueError("accepted analyzed receipt state/ordinal differs")
@@ -757,7 +752,7 @@ def screen_plan(work_path, work_sha, expected_sources_path, input_root=None):
 
 
 def _extract_frozen(source_tar, source_facts, destination):
-    facts = r.json_file(source_facts)
+    facts = support.json_file(source_facts)
     if set(facts) != set(SOURCE_FILES):
         raise ValueError("frozen source fileset differs")
     with tarfile.open(source_tar, "r:gz") as archive:
@@ -790,7 +785,7 @@ def _extract_pack(pack_tar, destination):
 
 
 def _checked_input(path, fact):
-    if path.name != fact["name"] or path.stat().st_size != fact["bytes"] or r.sha_file(path) != fact["sha256"]:
+    if path.name != fact["name"] or path.stat().st_size != fact["bytes"] or support.sha_file(path) != fact["sha256"]:
         raise ValueError("accepted input differs from frozen work manifest")
 
 
@@ -801,22 +796,22 @@ def _stage_workspace(workspace, destination, ordinal, attempt, work_sha):
     stage = Path(tempfile.mkdtemp(prefix="."+destination.name+".stage-", dir=str(destination.parent)))
     # Interrupted private stages are retained for custody/review.
     shutil.copytree(workspace, stage / "workspace")
-    artifacts = {p.name: {"bytes": p.stat().st_size, "sha256": r.sha_file(p)}
+    artifacts = {p.name: {"bytes": p.stat().st_size, "sha256": support.sha_file(p)}
                  for p in (stage / "workspace").iterdir()}
-    metadata = r.json_file(stage / "workspace/metadata.json")
+    metadata = support.json_file(stage / "workspace/metadata.json")
     receipt = {"schema": ATTEMPT_SCHEMA, "ordinal": ordinal, "attempt": attempt,
                "work_sha256": work_sha, "scientific_content_sha256": metadata["query_content_sha256"],
                "artifacts": artifacts}
-    r.atomic_json(stage / "attempt.json", receipt, exclusive=True)
-    for p in (stage / "workspace").iterdir(): r.fsync_file(p)
-    r.fsync_directory(stage / "workspace")
-    r.fsync_file(stage / "attempt.json")
-    r.fsync_directory(stage)
-    q.publish_directory(stage, destination)
-    r.fsync_directory(destination.parent)
+    support.atomic_json(stage / "attempt.json", receipt, exclusive=True)
+    for p in (stage / "workspace").iterdir(): support.fsync_file(p)
+    support.fsync_directory(stage / "workspace")
+    support.fsync_file(stage / "attempt.json")
+    support.fsync_directory(stage)
+    publish_directory(stage, destination)
+    support.fsync_directory(destination.parent)
     for name, fact in artifacts.items():
         path = destination / "workspace" / name
-        if path.stat().st_size != fact["bytes"] or r.sha_file(path) != fact["sha256"]:
+        if path.stat().st_size != fact["bytes"] or support.sha_file(path) != fact["sha256"]:
             raise ValueError("durable attempt readback differs")
     return receipt
 
@@ -831,12 +826,12 @@ def _stage_failure(destination, ordinal, attempt, work_sha, result):
                "ordinal": ordinal, "attempt": attempt, "work_sha256": work_sha,
                "child_exit": result.returncode, "stderr_tail": result.stderr[-4096:],
                "stdout_tail": result.stdout[-4096:]}
-    r.atomic_json(stage / "failure.json", failure, exclusive=True)
-    r.fsync_file(stage / "failure.json")
-    r.fsync_directory(stage)
-    q.publish_directory(stage, destination)
-    r.fsync_directory(destination.parent)
-    if r.json_file(destination / "failure.json") != failure:
+    support.atomic_json(stage / "failure.json", failure, exclusive=True)
+    support.fsync_file(stage / "failure.json")
+    support.fsync_directory(stage)
+    publish_directory(stage, destination)
+    support.fsync_directory(destination.parent)
+    if support.json_file(destination / "failure.json") != failure:
         raise ValueError("durable failure evidence readback differs")
     return failure
 
@@ -848,10 +843,10 @@ def worker(work_path, expected_work_sha, ordinal, attempt, source_tar, source_fa
         raise ValueError("attempt is outside bounded retry domain")
     if type(ordinal) is not int or not 0 <= ordinal < len(work["work"]):
         raise ValueError("worker ordinal is foreign")
-    if (r.sha_file(source_tar) != work["source_tar_sha256"] or
-            r.sha_file(source_facts) != work["source_files_sha256"] or
-            r.sha_file(pack_tar) != work["prepared_pack_tar_sha256"] or
-            r.sha_file(Path("dictionary.json")) != work["dictionary_sha256"]):
+    if (support.sha_file(source_tar) != work["source_tar_sha256"] or
+            support.sha_file(source_facts) != work["source_files_sha256"] or
+            support.sha_file(pack_tar) != work["prepared_pack_tar_sha256"] or
+            support.sha_file(Path("dictionary.json")) != work["dictionary_sha256"]):
         raise ValueError("frozen source or Linux pack identity differs")
     item = work["work"][ordinal]
     input_root = Path(work["input_root"])
@@ -869,14 +864,14 @@ def worker(work_path, expected_work_sha, ordinal, attempt, source_tar, source_fa
         _extract_frozen(source_tar, source_facts, source_dir)
         _extract_pack(pack_tar, pack_dir)
         selected_analysis = source_dir / work["analysis_path"]
-        if r.sha_file(selected_analysis) != work["analysis_sha256"]:
+        if support.sha_file(selected_analysis) != work["analysis_sha256"]:
             raise ValueError("frozen selected analysis differs from work binding")
         layout_name = ("query-all-origin.json" if work["analysis_path"] ==
                        "config/analysis-all-origin.json" else
                        "query-all-heavy.json" if work["analysis_path"] ==
                        "config/analysis-all-heavy.json" else "query.json")
         selected_layout = source_dir / "config" / layout_name
-        if r.sha_file(selected_layout) != work["layout_sha256"]:
+        if support.sha_file(selected_layout) != work["layout_sha256"]:
             raise ValueError("frozen selected query layout differs from work binding")
         command = [sys.executable, "-B", str(source_dir / "hadronization"), "query", "build",
                    "--input", str(root), "--receipt", str(receipt),
@@ -897,10 +892,10 @@ def worker(work_path, expected_work_sha, ordinal, attempt, source_tar, source_fa
 
 
 def _external_pins(path, expected_sha, ordinals):
-    r.lower_sha(expected_sha, "independent accepted content pin file")
-    if r.sha_file(path) != expected_sha:
+    support.lower_sha(expected_sha, "independent accepted content pin file")
+    if support.sha_file(path) != expected_sha:
         raise ValueError("external accepted content pins differ")
-    payload = r.json_file(path)
+    payload = support.json_file(path)
     if payload.get("schema") != PINS_SCHEMA or payload.get("authority") != "EXTERNAL_REVIEW":
         raise ValueError("content pins lack external review authority")
     pins = payload.get("pins")
@@ -910,7 +905,7 @@ def _external_pins(path, expected_sha, ordinals):
     for item in pins:
         if type(item.get("attempt")) is not int or item["attempt"] not in (0, 1, 2):
             raise ValueError("accepted attempt number differs")
-        r.lower_sha(item.get("scientific_content_sha256"), "accepted query content")
+        support.lower_sha(item.get("scientific_content_sha256"), "accepted query content")
     return pins
 
 
@@ -922,18 +917,18 @@ def collect(work_path, expected_work_sha, expected_sources, source_tar, pack_tar
     pins_path = Path(pins_path).resolve()
     if control not in pins_path.parents or pins_path.parent == control / "collections":
         raise ValueError("external pins are not separately held in control custody")
-    if r.sha_file(expected_sources) != work["expected_sources_sha256"]:
+    if support.sha_file(expected_sources) != work["expected_sources_sha256"]:
         raise ValueError("expected source manifest differs")
-    if r.sha_file(source_tar) != work["source_tar_sha256"]:
+    if support.sha_file(source_tar) != work["source_tar_sha256"]:
         raise ValueError("frozen source tar differs")
-    if r.sha_file(pack_tar) != work["prepared_pack_tar_sha256"]:
+    if support.sha_file(pack_tar) != work["prepared_pack_tar_sha256"]:
         raise ValueError("collector qualified pack differs from bound work")
     screen = screen_path is not None
-    full_sources = r.json_file(expected_sources)
+    full_sources = support.json_file(expected_sources)
     if screen:
-        if not screen_sha or r.sha_file(screen_path) != screen_sha:
+        if not screen_sha or support.sha_file(screen_path) != screen_sha:
             raise ValueError("independent representative screen plan pin differs")
-        plan = r.json_file(screen_path)
+        plan = support.json_file(screen_path)
         if plan != screen_plan(work_path, expected_work_sha, expected_sources):
             raise ValueError("representative screen plan differs from accepted receipts")
         ordinals = plan["ordinals"]
@@ -942,7 +937,7 @@ def collect(work_path, expected_work_sha, expected_sources, source_tar, pack_tar
             item = work["work"][ordinal]
             receipt_path = Path(work["input_root"]) / item["receipt"]["name"]
             _checked_input(receipt_path, item["receipt"])
-            source_ids.extend(r.json_file(receipt_path)["storage_identity"]["source_ids"])
+            source_ids.extend(support.json_file(receipt_path)["storage_identity"]["source_ids"])
         if len(source_ids) != len(set(source_ids)):
             raise ValueError("screened analyzed sources overlap")
         expected_subset = [row for row in full_sources if row["source_id"] in set(source_ids)]
@@ -956,7 +951,7 @@ def collect(work_path, expected_work_sha, expected_sources, source_tar, pack_tar
     for pin in pins:
         ordinal, attempt = pin["ordinal"], pin["attempt"]
         directory = Path(work["durable_bulk_root"]) / ("shard-%04d" % ordinal) / ("attempt-%02d" % attempt)
-        attempt_receipt = r.json_file(directory / "attempt.json")
+        attempt_receipt = support.json_file(directory / "attempt.json")
         if (attempt_receipt.get("schema") != ATTEMPT_SCHEMA or
                 attempt_receipt.get("ordinal") != ordinal or attempt_receipt.get("attempt") != attempt or
                 attempt_receipt.get("work_sha256") != expected_work_sha or
@@ -967,7 +962,7 @@ def collect(work_path, expected_work_sha, expected_sources, source_tar, pack_tar
             raise ValueError("attempt workspace fileset differs")
         for name, fact in attempt_receipt["artifacts"].items():
             path = workspace / name
-            if path.stat().st_size != fact["bytes"] or r.sha_file(path) != fact["sha256"]:
+            if path.stat().st_size != fact["bytes"] or support.sha_file(path) != fact["sha256"]:
                 raise ValueError("accepted attempt durable readback differs")
         workspaces.append(workspace)
         contents.append(pin["scientific_content_sha256"])
@@ -985,8 +980,8 @@ def collect(work_path, expected_work_sha, expected_sources, source_tar, pack_tar
                                          dir=os.environ.get("TMPDIR")))
         try:
             _extract_pack(pack_tar, pack_dir)
-            q.load_prepared_pack(pack_dir)
-            index = c.create(workspaces, contents, expected_subset, index_path,
+            query.load_prepared_pack(pack_dir)
+            index = collection.create(workspaces, contents, expected_subset, index_path,
                              stage / "verify-work", test_only=screen,
                              prepared_pack=pack_dir)
         finally:
@@ -1004,20 +999,20 @@ def collect(work_path, expected_work_sha, expected_sources, source_tar, pack_tar
         manifest = {"schema": "hadronization_query_collection_closure_v1",
                     "state": "TEST_ONLY_REPRESENTATIVE_SCREEN" if screen else "EXTERNALLY_PINNED",
                     "work_sha256": expected_work_sha, "external_pins_sha256": pins_sha,
-                    "index_sha256": r.sha_file(index_path),
+                    "index_sha256": support.sha_file(index_path),
                     "scientific_identity_sha256": index["scientific_identity_sha256"],
                     "source_count": len(index["sources"]),
                     "event_count": sum(s["events"] for s in index["sources"])}
         if screen:
             manifest["screen_plan_sha256"] = screen_sha
-        r.atomic_json(stage / "manifest.json", manifest, exclusive=True)
+        support.atomic_json(stage / "manifest.json", manifest, exclusive=True)
         for p in stage.iterdir():
-            if p.is_file(): r.fsync_file(p)
-        r.fsync_directory(stage)
+            if p.is_file(): support.fsync_file(p)
+        support.fsync_directory(stage)
         publication_started = True
-        q.publish_directory(stage, output)
-        r.fsync_directory(output.parent)
-        if r.sha_file(output / "index.json") != manifest["index_sha256"]:
+        publish_directory(stage, output)
+        support.fsync_directory(output.parent)
+        if support.sha_file(output / "index.json") != manifest["index_sha256"]:
             raise ValueError("published collection readback differs")
         print("COLLECTION_CLOSED="+str(output / "index.json"))
     finally:
@@ -1026,11 +1021,11 @@ def collect(work_path, expected_work_sha, expected_sources, source_tar, pack_tar
 
 def _checked_site_bundle(bundle, bundle_sha):
     bundle = Path(bundle).absolute()
-    r.reject_symlink_components(bundle, "site-bound bundle")
-    r.lower_sha(bundle_sha, "site-bound bundle pin")
-    if r.sha_file(bundle / "bundle-manifest.json") != bundle_sha:
+    support.reject_symlink_components(bundle, "site-bound bundle")
+    support.lower_sha(bundle_sha, "site-bound bundle pin")
+    if support.sha_file(bundle / "bundle-manifest.json") != bundle_sha:
         raise ValueError("site-bound bundle manifest differs")
-    manifest = r.json_file(bundle / "bundle-manifest.json")
+    manifest = support.json_file(bundle / "bundle-manifest.json")
     if (manifest.get("schema") != "hadronization_site_bound_condor_bundle_v1" or
             manifest.get("state") != "SITE_BOUND" or
             set(manifest.get("files", {})) !=
@@ -1039,7 +1034,7 @@ def _checked_site_bundle(bundle, bundle_sha):
         raise ValueError("site-bound bundle fileset/state differs")
     for name, fact in manifest["files"].items():
         path = bundle / name
-        if path.stat().st_size != fact["bytes"] or r.sha_file(path) != fact["sha256"]:
+        if path.stat().st_size != fact["bytes"] or support.sha_file(path) != fact["sha256"]:
             raise ValueError("site-bound bundle file differs: " + name)
     work_sha = manifest["work_sha256"]
     work = _work(bundle / "work.json", work_sha)
@@ -1051,7 +1046,7 @@ def stage_dag(bundle, bundle_sha, output, screen_path=None, screen_sha=None):
     """Copy checked worker inputs to a disposable no-overwrite DAGMan launch root."""
     bundle, manifest, work_sha, work = _checked_site_bundle(bundle, bundle_sha)
     output = Path(output).absolute()
-    r.reject_symlink_components(output, "DAG launch destination")
+    support.reject_symlink_components(output, "DAG launch destination")
     if (not output.is_absolute() or output == bundle or bundle in output.parents or
             output in bundle.parents or output.exists()):
         raise ValueError("DAG launch requires a distinct unused directory")
@@ -1077,11 +1072,11 @@ def stage_dag(bundle, bundle_sha, output, screen_path=None, screen_sha=None):
         raise ValueError("DAG worker domain differs from bound work")
     screen = screen_path is not None
     if screen:
-        if (not screen_sha or r.sha_file(screen_path) != screen_sha or
-                r.json_file(screen_path) != screen_plan(
+        if (not screen_sha or support.sha_file(screen_path) != screen_sha or
+                support.json_file(screen_path) != screen_plan(
                     bundle / "work.json", work_sha, bundle / "expected-sources.json")):
             raise ValueError("staged representative screen plan differs")
-        selected = r.json_file(screen_path)["ordinals"]
+        selected = support.json_file(screen_path)["ordinals"]
         dag_lines = ["# TEST_ONLY representative screen; no production closure.",
                      "MAXJOBS query 4"]
         for ordinal in selected:
@@ -1103,7 +1098,7 @@ def stage_dag(bundle, bundle_sha, output, screen_path=None, screen_sha=None):
             else:
                 shutil.copy2(bundle / name, stage / name)
                 fact = manifest["files"][name]
-            if (stage / name).stat().st_size != fact["bytes"] or r.sha_file(stage / name) != fact["sha256"]:
+            if (stage / name).stat().st_size != fact["bytes"] or support.sha_file(stage / name) != fact["sha256"]:
                 raise ValueError("staged DAG input readback differs: " + name)
         (stage / "logs").mkdir()
         receipt = {"schema": "hadronization_staged_query_dag_v1",
@@ -1112,19 +1107,19 @@ def stage_dag(bundle, bundle_sha, output, screen_path=None, screen_sha=None):
                    "work_sha256": work_sha,
                    "worker_count": len(selected) if screen else len(work["work"]),
                    "files": {name: {"bytes": (stage / name).stat().st_size,
-                                   "sha256": r.sha_file(stage / name)} for name in names}}
+                                   "sha256": support.sha_file(stage / name)} for name in names}}
         if screen:
             receipt["screen_plan_sha256"] = screen_sha
-        r.atomic_json(stage / "launch-receipt.json", receipt, exclusive=True)
-        for name in names: r.fsync_file(stage / name)
-        r.fsync_file(stage / "launch-receipt.json")
-        r.fsync_directory(stage / "logs")
-        r.fsync_directory(stage)
+        support.atomic_json(stage / "launch-receipt.json", receipt, exclusive=True)
+        for name in names: support.fsync_file(stage / name)
+        support.fsync_file(stage / "launch-receipt.json")
+        support.fsync_directory(stage / "logs")
+        support.fsync_directory(stage)
         publication_started = True
-        q.publish_directory(stage, output)
-        r.fsync_directory(output.parent)
+        publish_directory(stage, output)
+        support.fsync_directory(output.parent)
         for name, fact in receipt["files"].items():
-            if r.sha_file(output / name) != fact["sha256"]:
+            if support.sha_file(output / name) != fact["sha256"]:
                 raise ValueError("published DAG input readback differs: " + name)
         return output / "workflow.dag"
     finally:
@@ -1140,8 +1135,8 @@ def render_collector(bundle, bundle_sha, pins_path, pins_sha, output):
     bundle, manifest, work_sha, work = _checked_site_bundle(bundle, bundle_sha)
     pins_path, output = (Path(path).absolute() for path in (pins_path, output))
     control = Path(work["durable_control_root"]).resolve()
-    r.reject_symlink_components(pins_path, "external accepted pins")
-    r.reject_symlink_components(output, "rendered collector destination")
+    support.reject_symlink_components(pins_path, "external accepted pins")
+    support.reject_symlink_components(output, "rendered collector destination")
     if (control not in pins_path.parents or control / "collections" in pins_path.parents or
             control not in output.parents or control / "collections" in output.parents or
             output.exists()):
@@ -1153,7 +1148,7 @@ def render_collector(bundle, bundle_sha, pins_path, pins_sha, output):
         directory = (Path(work["durable_bulk_root"]) /
                      ("shard-%04d" % pin["ordinal"]) /
                      ("attempt-%02d" % pin["attempt"]))
-        attempt = r.json_file(directory / "attempt.json")
+        attempt = support.json_file(directory / "attempt.json")
         if (attempt.get("schema") != ATTEMPT_SCHEMA or
                 attempt.get("ordinal") != pin["ordinal"] or
                 attempt.get("attempt") != pin["attempt"] or
@@ -1176,15 +1171,15 @@ def render_collector(bundle, bundle_sha, pins_path, pins_sha, output):
         receipt = {"schema": "hadronization_rendered_collector_submit_v1",
                    "site_bound_bundle_manifest_sha256": bundle_sha,
                    "work_sha256": work_sha, "external_pins_sha256": pins_sha,
-                   "collector_submit_sha256": r.sha_file(stage / "collector.sub"),
+                   "collector_submit_sha256": support.sha_file(stage / "collector.sub"),
                    "accepted_attempts": len(pins)}
-        r.atomic_json(stage / "receipt.json", receipt, exclusive=True)
-        for path in stage.iterdir(): r.fsync_file(path)
-        r.fsync_directory(stage)
+        support.atomic_json(stage / "receipt.json", receipt, exclusive=True)
+        for path in stage.iterdir(): support.fsync_file(path)
+        support.fsync_directory(stage)
         publication_started = True
-        q.publish_directory(stage, output)
-        r.fsync_directory(output.parent)
-        if r.sha_file(output / "collector.sub") != receipt["collector_submit_sha256"]:
+        publish_directory(stage, output)
+        support.fsync_directory(output.parent)
+        if support.sha_file(output / "collector.sub") != receipt["collector_submit_sha256"]:
             raise ValueError("rendered collector submit readback differs")
         return output / "collector.sub"
     finally:
@@ -1262,17 +1257,17 @@ def main():
                            args.dictionary, args.expected_dictionary_sha256, args.output,
                            analysis_path=args.analysis,
                            expected_analysis_sha=args.expected_analysis_sha256)
-            print("INERT_CONDOR_BUNDLE="+str(path.parent)+" SHA256="+r.sha_file(path))
+            print("INERT_CONDOR_BUNDLE="+str(path.parent)+" SHA256="+support.sha_file(path))
         elif args.command == "bind-site":
             path = bind_site(args.bundle, args.expected_bundle_sha256,
                              args.pack, args.expected_pack_sha256,
                              args.admission, args.expected_admission_sha256, args.output)
-            print("SITE_BOUND_CONDOR_BUNDLE="+str(path.parent)+" SHA256="+r.sha_file(path))
+            print("SITE_BOUND_CONDOR_BUNDLE="+str(path.parent)+" SHA256="+support.sha_file(path))
         elif args.command == "preflight":
             return preflight(args.work, args.expected_work_sha256, args.source_tar,
                              args.pack_tar, args.full_input_hash)
         elif args.command == "screen-plan":
-            print(r.canonical(screen_plan(args.work, args.expected_work_sha256,
+            print(support.canonical(screen_plan(args.work, args.expected_work_sha256,
                                           args.expected_sources, args.input_root)))
         elif args.command == "worker":
             worker(args.work, args.expected_work_sha256, args.ordinal, args.attempt,
@@ -1280,14 +1275,14 @@ def main():
         elif args.command == "render-collector":
             path = render_collector(args.bundle, args.expected_bundle_sha256,
                                     args.pins, args.expected_pins_sha256, args.output)
-            print("RENDERED_COLLECTOR="+str(path)+" SHA256="+r.sha_file(path))
+            print("RENDERED_COLLECTOR="+str(path)+" SHA256="+support.sha_file(path))
         elif args.command == "stage-dag":
             path = stage_dag(args.bundle, args.expected_bundle_sha256, args.output)
-            print("STAGED_DAG="+str(path)+" SHA256="+r.sha_file(path))
+            print("STAGED_DAG="+str(path)+" SHA256="+support.sha_file(path))
         elif args.command == "stage-screen-dag":
             path = stage_dag(args.bundle, args.expected_bundle_sha256, args.output,
                              args.screen_plan, args.expected_screen_plan_sha256)
-            print("STAGED_TEST_ONLY_SCREEN_DAG="+str(path)+" SHA256="+r.sha_file(path))
+            print("STAGED_TEST_ONLY_SCREEN_DAG="+str(path)+" SHA256="+support.sha_file(path))
         elif args.command == "collect-screen":
             collect(args.work, args.expected_work_sha256, args.expected_sources,
                     args.source_tar, args.pack_tar, args.pins, args.expected_pins_sha256,

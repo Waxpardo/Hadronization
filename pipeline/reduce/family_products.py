@@ -6,14 +6,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
-import importlib.util
-import sys
 
-_family_spec = importlib.util.spec_from_file_location(
-    "family_products_model", Path(__file__).with_name("family.py"))
-_family = importlib.util.module_from_spec(_family_spec)
-sys.modules[_family_spec.name] = _family
-_family_spec.loader.exec_module(_family)
+from pipeline.reduce import family as _family
+
 
 SCHEMA = "hadronization_family_products_manifest_v2"
 GROUPED_SCHEMA = "hadronization_family_products_manifest_v3"

@@ -15,11 +15,10 @@ import tempfile
 import unittest
 from unittest import mock
 
+from pipeline.query import collection, condor, run as query, support
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/query_multitune/queries/shard-0000"
-spec = importlib.util.spec_from_file_location("tested_condor", ROOT / "pipeline/query/condor.py")
-condor = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(condor)
 site_spec = importlib.util.spec_from_file_location(
     "query_site_probe", ROOT / "pipeline/query/site_probe.py")
 site_probe = importlib.util.module_from_spec(site_spec)
@@ -166,7 +165,7 @@ class QueryCondorPreparation(unittest.TestCase):
                                    "sha256": "a" * 64},
                           "receipt": {"name": receipt_path.name,
                                       "bytes": receipt_path.stat().st_size,
-                                      "sha256": condor.r.sha_file(receipt_path)}})
+                                      "sha256": support.sha_file(receipt_path)}})
         work = {"schema": condor.WORK_SCHEMA, "state": "SITE_BOUND",
                 "storage_semantics": "POSIX_NOOVERWRITE_VERIFIED",
                 "site_admission_sha256": "a" * 64,
@@ -174,7 +173,7 @@ class QueryCondorPreparation(unittest.TestCase):
                 "input_root": str(input_root),
                 "durable_bulk_root": str(self.base / "bulk"),
                 "durable_control_root": str(self.base / "control"),
-                "expected_sources_sha256": condor.r.sha_file(source_path),
+                "expected_sources_sha256": support.sha_file(source_path),
                 "analysis_path": "config/analysis.json",
                 "analysis_sha256": "c" * 64,
                 "input_file_count": 6, "input_root_bytes": 3,
@@ -185,15 +184,15 @@ class QueryCondorPreparation(unittest.TestCase):
                 "work": items}
         work_path = self.base / "work.json"
         work_path.write_text(json.dumps(work))
-        plan = condor.screen_plan(work_path, condor.r.sha_file(work_path), source_path)
+        plan = condor.screen_plan(work_path, support.sha_file(work_path), source_path)
         self.assertEqual(plan["ordinals"], [0, 1, 2])
         self.assertEqual(len(plan["coverage"]), 6)
         sources[-1]["block"] = 1
         source_path.write_text(json.dumps(sources))
-        work["expected_sources_sha256"] = condor.r.sha_file(source_path)
+        work["expected_sources_sha256"] = support.sha_file(source_path)
         work_path.write_text(json.dumps(work))
         with self.assertRaisesRegex(ValueError, "coverage differs"):
-            condor.screen_plan(work_path, condor.r.sha_file(work_path), source_path)
+            condor.screen_plan(work_path, support.sha_file(work_path), source_path)
 
     def test_collector_shaped_screen_stays_test_only_on_all_tune_blocks(self):
         fixture = ROOT / "tests/fixtures/query_multitune"
@@ -215,7 +214,7 @@ class QueryCondorPreparation(unittest.TestCase):
                 "root": {"name": "shard-%04d.root" % ordinal, "bytes": 1,
                          "sha256": "b" * 64},
                 "receipt": {"name": receipt.name, "bytes": receipt.stat().st_size,
-                            "sha256": condor.r.sha_file(receipt)}})
+                            "sha256": support.sha_file(receipt)}})
         source_tar = self.base / "source.tar.gz"
         source_tar.write_bytes(b"TEST_ONLY source pin")
         work = {"schema": condor.WORK_SCHEMA, "state": "SITE_BOUND",
@@ -225,8 +224,8 @@ class QueryCondorPreparation(unittest.TestCase):
                 "input_root": str(input_root),
                 "durable_bulk_root": str(bulk),
                 "durable_control_root": str(control),
-                "expected_sources_sha256": condor.r.sha_file(sources_path),
-                "source_tar_sha256": condor.r.sha_file(source_tar),
+                "expected_sources_sha256": support.sha_file(sources_path),
+                "source_tar_sha256": support.sha_file(source_tar),
                 "input_file_count": 6, "input_root_bytes": 3,
                 "campaign_id": binding["campaign"],
                 "source_manifest_sha256": binding["manifest_sha256"],
@@ -238,7 +237,7 @@ class QueryCondorPreparation(unittest.TestCase):
                 "work": work_items}
         work_path = self.base / "work.json"
         work_path.write_text(json.dumps(work))
-        work_sha = condor.r.sha_file(work_path)
+        work_sha = support.sha_file(work_path)
         for ordinal in range(3):
             workspace = fixture / "queries" / ("shard-%04d" % ordinal)
             attempt = condor._stage_workspace(
@@ -256,12 +255,12 @@ class QueryCondorPreparation(unittest.TestCase):
         workspaces = [fixture / "queries" / ("shard-%04d" % ordinal)
                       for ordinal in range(3)]
         index_path = self.base / "screen-index.json"
-        index = condor.c.create(workspaces, [pin["scientific_content_sha256"] for pin in pins],
+        index = collection.create(workspaces, [pin["scientific_content_sha256"] for pin in pins],
                                 sources, index_path, self.base / "screen-verify",
                                 test_only=True)
         self.assertEqual(index["state"], "TEST_ONLY")
         with self.assertRaisesRegex(ValueError, "already exists"):
-            condor.c.create(workspaces, [pin["scientific_content_sha256"] for pin in pins],
+            collection.create(workspaces, [pin["scientific_content_sha256"] for pin in pins],
                             sources, index_path, self.base / "screen-verify",
                             test_only=True)
 
@@ -272,13 +271,13 @@ class QueryCondorPreparation(unittest.TestCase):
             fixture = RootQueryContract
             bundle = self.base / "bundle"
             dictionary = FIXTURE / "dictionary.json"
-            condor.prepare(self.acquisition, condor.r.sha_file(self.acquisition),
-                           dictionary, condor.r.sha_file(dictionary), bundle)
+            condor.prepare(self.acquisition, support.sha_file(self.acquisition),
+                           dictionary, support.sha_file(dictionary), bundle)
             workspace = self.base / "fresh-query"
             built = fixture.cli("build", "--input", fixture.fixture.shard,
                                 "--receipt", fixture.fixture.receipt,
                                 "--accepted-receipt-sha256",
-                                fixture.query.reduce.sha_file(fixture.fixture.receipt),
+                                fixture.query.support.sha_file(fixture.fixture.receipt),
                                 "--dictionary", fixture.dictionary,
                                 "--prepared-pack", fixture.prepared_pack,
                                 "--output", workspace)
@@ -309,12 +308,12 @@ class QueryCondorPreparation(unittest.TestCase):
             work = {"schema": condor.WORK_SCHEMA, "state": "SITE_BOUND",
                     "storage_semantics": "POSIX_NOOVERWRITE_VERIFIED",
                     "site_admission_sha256": "a" * 64,
-                    "prepared_pack_tar_sha256": condor.r.sha_file(pack_tar),
+                    "prepared_pack_tar_sha256": support.sha_file(pack_tar),
                     "input_root": str(input_root),
                     "durable_bulk_root": str(self.base / "bulk"),
                     "durable_control_root": str(self.base / "control"),
-                    "expected_sources_sha256": condor.r.sha_file(sources_path),
-                    "source_tar_sha256": condor.r.sha_file(source_tar),
+                    "expected_sources_sha256": support.sha_file(sources_path),
+                    "source_tar_sha256": support.sha_file(source_tar),
                     "input_file_count": 2, "input_root_bytes": root.stat().st_size,
                     "campaign_id": binding["campaign"],
                     "source_manifest_sha256": binding["manifest_sha256"],
@@ -327,13 +326,13 @@ class QueryCondorPreparation(unittest.TestCase):
                     "expected_event_count": sum(s["events"] for s in expected_sources),
                     "work": [{"ordinal": 0,
                               "root": {"name": root.name, "bytes": root.stat().st_size,
-                                       "sha256": condor.r.sha_file(root)},
+                                       "sha256": support.sha_file(root)},
                               "receipt": {"name": receipt.name,
                                           "bytes": receipt.stat().st_size,
-                                          "sha256": condor.r.sha_file(receipt)}}]}
+                                          "sha256": support.sha_file(receipt)}}]}
             work_path = self.base / "work.json"
             work_path.write_text(json.dumps(work))
-            work_sha = condor.r.sha_file(work_path)
+            work_sha = support.sha_file(work_path)
             staged = condor._stage_workspace(
                 workspace, self.base / "bulk/shard-0000/attempt-00", 0, 0, work_sha)
             control = self.base / "control"
@@ -347,7 +346,7 @@ class QueryCondorPreparation(unittest.TestCase):
                        "--expected-sources", str(sources_path),
                        "--source-tar", str(source_tar), "--pack-tar", str(pack_tar),
                        "--pins", str(pins_path), "--expected-pins-sha256",
-                       condor.r.sha_file(pins_path)]
+                       support.sha_file(pins_path)]
             environment = {"PATH": "/usr/bin:/bin", "TMPDIR": str(self.base),
                            "HOME": str(self.base), "PYTHONPATH": "", "LD_LIBRARY_PATH": "",
                            "PYTHONDONTWRITEBYTECODE": "1"}
@@ -372,9 +371,9 @@ class QueryCondorPreparation(unittest.TestCase):
                                       capture_output=True, text=True)
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
             published = control / "collections" / ("collection-" + work_sha[:16])
-            self.assertEqual(condor.r.json_file(published / "manifest.json")["state"],
+            self.assertEqual(support.json_file(published / "manifest.json")["state"],
                              "EXTERNALLY_PINNED")
-            self.assertEqual(len(condor.r.json_file(published / "index.json")["sources"]),
+            self.assertEqual(len(support.json_file(published / "index.json")["sources"]),
                              len(expected_sources))
         finally:
             RootQueryContract.tearDownClass()
@@ -386,10 +385,10 @@ class QueryCondorPreparation(unittest.TestCase):
             destination.mkdir(mode=0o000)
             raise KeyboardInterrupt("TEST_ONLY after reservation")
         try:
-            with mock.patch.object(condor.q, "publish_directory", side_effect=interrupted):
+            with mock.patch.object(condor, "publish_directory", side_effect=interrupted):
                 with self.assertRaises(KeyboardInterrupt):
-                    condor.prepare(self.acquisition, condor.r.sha_file(self.acquisition),
-                                   dictionary, condor.r.sha_file(dictionary), output)
+                    condor.prepare(self.acquisition, support.sha_file(self.acquisition),
+                                   dictionary, support.sha_file(dictionary), output)
             stages = list(self.base.glob(".bundle-interrupted.stage-*"))
             self.assertEqual(len(stages), 1)
             self.assertTrue((stages[0] / "bundle-manifest.json").is_file())
@@ -404,13 +403,13 @@ class QueryCondorPreparation(unittest.TestCase):
         dictionary = FIXTURE / "dictionary.json"
         bundle = self.base / "bundle"
         selected_analysis = ROOT / "config/analysis-family.json"
-        condor.prepare(self.acquisition, condor.r.sha_file(self.acquisition),
-                       dictionary, condor.r.sha_file(dictionary), bundle,
+        condor.prepare(self.acquisition, support.sha_file(self.acquisition),
+                       dictionary, support.sha_file(dictionary), bundle,
                        analysis_path=selected_analysis,
-                       expected_analysis_sha=condor.r.sha_file(selected_analysis))
-        work = condor.r.json_file(bundle / "work.json")
+                       expected_analysis_sha=support.sha_file(selected_analysis))
+        work = support.json_file(bundle / "work.json")
         self.assertEqual(work["analysis_path"], "config/analysis-family.json")
-        self.assertEqual(work["analysis_sha256"], condor.r.sha_file(selected_analysis))
+        self.assertEqual(work["analysis_sha256"], support.sha_file(selected_analysis))
         self.assertEqual(work["state"], "INERT_SITE_BINDING_REQUIRED")
         self.assertEqual(work["expected_source_count"], 3000)
         self.assertEqual(work["expected_event_count"], 300000000)
@@ -432,8 +431,8 @@ class QueryCondorPreparation(unittest.TestCase):
         pack = self.base / "fake-pack.tar.gz"
         pack.write_bytes(b"TEST_ONLY_NOT_A_LINUX_PACK")
         forged.update(decision="ADMITTED", authority="INDEPENDENT_L1_AND_SITE_REVIEW",
-                      inert_bundle_manifest_sha256=condor.r.sha_file(bundle / "bundle-manifest.json"),
-                      qualified_pack_sha256=condor.r.sha_file(pack),
+                      inert_bundle_manifest_sha256=support.sha_file(bundle / "bundle-manifest.json"),
+                      qualified_pack_sha256=support.sha_file(pack),
                       memory_mb=1024, scratch_kb=1024)
         for key in ("execute_node_canary", "runtime_versions", "input_readback",
                     "posix_nooverwrite", "posix_readback", "quota", "retention"):
@@ -441,16 +440,16 @@ class QueryCondorPreparation(unittest.TestCase):
         forged_path = self.base / "forged-admission.json"
         forged_path.write_text(json.dumps(forged))
         with mock.patch.object(condor, "_extract_pack"), mock.patch.object(
-                condor.q, "load_prepared_pack"):
+                query, "load_prepared_pack"):
             with self.assertRaisesRegex(ValueError, "evidence fact is incomplete"):
                 condor.bind_site(bundle, forged["inert_bundle_manifest_sha256"],
                                  pack, forged["qualified_pack_sha256"],
-                                 forged_path, condor.r.sha_file(forged_path),
+                                 forged_path, support.sha_file(forged_path),
                                  self.base / "forged-bound")
         observed = self.base / "observed.json"
         observed.write_text('{"status":"TEST_ONLY"}')
         fact = {"path": str(observed), "bytes": observed.stat().st_size,
-                "sha256": condor.r.sha_file(observed)}
+                "sha256": support.sha_file(observed)}
         forged["evidence"] = {key: dict(fact) for key in admission["evidence"]}
         forged["resource_envelope"] = {key: 1 for key in (
             "query_peak_rss_mb", "query_peak_scratch_kb", "merge_peak_rss_mb",
@@ -461,11 +460,11 @@ class QueryCondorPreparation(unittest.TestCase):
         forged["resource_envelope"]["query_peak_rss_mb"] = 1000
         forged_path.write_text(json.dumps(forged))
         with mock.patch.object(condor, "_extract_pack"), mock.patch.object(
-                condor.q, "load_prepared_pack"):
+                query, "load_prepared_pack"):
             with self.assertRaisesRegex(ValueError, "resource envelope does not fit"):
                 condor.bind_site(bundle, forged["inert_bundle_manifest_sha256"],
                                  pack, forged["qualified_pack_sha256"],
-                                 forged_path, condor.r.sha_file(forged_path),
+                                 forged_path, support.sha_file(forged_path),
                                  self.base / "forged-bound")
         self.assertNotIn("query-pack.tar.gz", {p.name for p in bundle.iterdir()})
         self.assertIn("test ! -e workflow.dag", (bundle / "BUILD_LINUX_PACK.sh").read_text())
@@ -503,27 +502,27 @@ class QueryCondorPreparation(unittest.TestCase):
         helper = (ROOT / "pipeline/query/publication.py").read_bytes()
         source_facts = json.loads((bundle / "source-files.json").read_text())
         self.assertEqual(source_facts["pipeline/query/publication.py"], {
-            "bytes": len(helper), "sha256": condor.r.sha_file(
+            "bytes": len(helper), "sha256": support.sha_file(
                 ROOT / "pipeline/query/publication.py")})
         with tarfile.open(bundle / "source.tar.gz", "r:gz") as archive:
             self.assertEqual(archive.extractfile("pipeline/query/publication.py").read(),
                              helper)
         bundle_files = json.loads((bundle / "bundle-manifest.json").read_text())["files"]
         self.assertEqual(bundle_files["publication.py"]["sha256"],
-                         condor.r.sha_file(bundle / "publication.py"))
+                         support.sha_file(bundle / "publication.py"))
         self.assertEqual(subprocess.run([sys.executable, str(bundle / "site_probe.py"),
                                          "--help"], capture_output=True).returncode, 0)
         self.assertEqual(admission["evidence"]["resource_budget"], "PENDING")
         self.assertIn("stage-dag", (bundle / "README.txt").read_text())
         command = [sys.executable, "-B", str(bundle / "preflight.py"), "preflight",
                    "--work", str(bundle / "work.json"), "--expected-work-sha256",
-                   condor.r.sha_file(bundle / "work.json"), "--source-tar", str(bundle / "source.tar.gz")]
+                   support.sha_file(bundle / "work.json"), "--source-tar", str(bundle / "source.tar.gz")]
         checked = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertTrue(json.loads(checked.stdout)["source_tar_ok"])
         blocked = subprocess.run(command[:2] + [str(bundle / "worker.py"), "worker",
                                  "--work", str(bundle / "work.json"),
-                                 "--expected-work-sha256", condor.r.sha_file(bundle / "work.json"),
+                                 "--expected-work-sha256", support.sha_file(bundle / "work.json"),
                                  "--ordinal", "0", "--attempt", "0",
                                  "--source-tar", str(bundle / "source.tar.gz"),
                                  "--pack-tar", str(bundle / "query-pack.tar.gz")],
@@ -535,7 +534,7 @@ class QueryCondorPreparation(unittest.TestCase):
         destination = self.base / "bulk/shard-0000/attempt-00"
         receipt = condor._stage_workspace(FIXTURE, destination, 0, 0, "a" * 64)
         self.assertEqual(receipt["ordinal"], 0)
-        self.assertEqual(condor.r.sha_file(destination / "workspace/query.root"),
+        self.assertEqual(support.sha_file(destination / "workspace/query.root"),
                          receipt["artifacts"]["query.root"]["sha256"])
         with self.assertRaises(ValueError):
             condor._stage_workspace(FIXTURE, destination, 0, 0, "a" * 64)
@@ -566,19 +565,19 @@ class QueryCondorPreparation(unittest.TestCase):
                 "work": [{"ordinal": 0, "root": {"name": "shard-0000.root", "bytes": 1},
                           "receipt": {"name": analyzed_receipt.name,
                                       "bytes": analyzed_receipt.stat().st_size,
-                                      "sha256": condor.r.sha_file(analyzed_receipt)}}]}
+                                      "sha256": support.sha_file(analyzed_receipt)}}]}
         expected_source = bundle / "expected-sources.json"
         expected_source.write_text(json.dumps([{"source_id": 0, "tune": "TEST",
                                                 "block": 1, "events": 1}]))
-        work["expected_sources_sha256"] = condor.r.sha_file(expected_source)
+        work["expected_sources_sha256"] = support.sha_file(expected_source)
         for name, key in (("source.tar.gz", "source_tar_sha256"),
                           ("source-files.json", "source_files_sha256"),
                           ("dictionary.json", "dictionary_sha256"),
                           ("query-pack.tar.gz", "prepared_pack_tar_sha256")):
             (bundle / name).write_text("TEST_ONLY " + name)
-            work[key] = condor.r.sha_file(bundle / name)
+            work[key] = support.sha_file(bundle / name)
         (bundle / "work.json").write_text(json.dumps(work))
-        work_sha = condor.r.sha_file(bundle / "work.json")
+        work_sha = support.sha_file(bundle / "work.json")
         (bundle / "worker.py").write_text("TEST_ONLY bootstrap")
         (bundle / "worker.sub").write_text(
             "arguments = worker.py --expected-work-sha256 " + work_sha + "\n"
@@ -591,17 +590,17 @@ class QueryCondorPreparation(unittest.TestCase):
                     "__EXTERNALLY_ACCEPTED_PINS_SHA256__\n"
                     "initialdir = " + str(bundle) + "\n")
         (bundle / "collector.sub").write_text(template)
-        files = {path.name: {"bytes": path.stat().st_size, "sha256": condor.r.sha_file(path)}
+        files = {path.name: {"bytes": path.stat().st_size, "sha256": support.sha_file(path)}
                  for path in bundle.iterdir()}
         (bundle / "bundle-manifest.json").write_text(json.dumps({
             "schema": "hadronization_site_bound_condor_bundle_v1", "state": "SITE_BOUND",
             "work_sha256": work_sha, "files": files}))
-        bundle_sha = condor.r.sha_file(bundle / "bundle-manifest.json")
+        bundle_sha = support.sha_file(bundle / "bundle-manifest.json")
         launch = self.base / "launch"
         workflow = condor.stage_dag(bundle, bundle_sha, launch)
         self.assertEqual(workflow, launch / "workflow.dag")
-        self.assertEqual(condor.r.json_file(launch / "launch-receipt.json")["worker_count"], 1)
-        self.assertEqual(condor.r.sha_file(bundle / "bundle-manifest.json"), bundle_sha)
+        self.assertEqual(support.json_file(launch / "launch-receipt.json")["worker_count"], 1)
+        self.assertEqual(support.sha_file(bundle / "bundle-manifest.json"), bundle_sha)
         with self.assertRaisesRegex(ValueError, "distinct unused"):
             condor.stage_dag(bundle, bundle_sha, launch)
         plan_path = self.base / "screen-plan.json"
@@ -609,10 +608,10 @@ class QueryCondorPreparation(unittest.TestCase):
             bundle / "work.json", work_sha, expected_source)))
         screen_launch = self.base / "screen-launch"
         condor.stage_dag(bundle, bundle_sha, screen_launch,
-                         plan_path, condor.r.sha_file(plan_path))
+                         plan_path, support.sha_file(plan_path))
         self.assertIn("TEST_ONLY representative screen",
                       (screen_launch / "workflow.dag").read_text())
-        self.assertEqual(condor.r.json_file(screen_launch / "launch-receipt.json")[
+        self.assertEqual(support.json_file(screen_launch / "launch-receipt.json")[
             "state"], "TEST_ONLY_SCREEN_READY_FOR_NO_SUBMIT_REVIEW")
         content = "c" * 64
         (attempt_dir / "attempt.json").write_text(json.dumps({
@@ -623,14 +622,14 @@ class QueryCondorPreparation(unittest.TestCase):
                                         "authority": "EXTERNAL_REVIEW",
                                         "pins": [{"ordinal": 0, "attempt": 0,
                                                   "scientific_content_sha256": content}]}))
-        pins_sha = condor.r.sha_file(pins_path)
+        pins_sha = support.sha_file(pins_path)
         output = control / "collector-submissions/rendered"
         submit = condor.render_collector(bundle, bundle_sha, pins_path, pins_sha, output)
         self.assertEqual(submit, output / "collector.sub")
         self.assertIn(str(pins_path), submit.read_text())
         self.assertIn(pins_sha, submit.read_text())
         self.assertEqual((bundle / "collector.sub").read_text(), template)
-        self.assertEqual(condor.r.json_file(output / "receipt.json")["accepted_attempts"], 1)
+        self.assertEqual(support.json_file(output / "receipt.json")["accepted_attempts"], 1)
         with self.assertRaisesRegex(ValueError, "unused control custody"):
             condor.render_collector(bundle, bundle_sha, pins_path, pins_sha, output)
         (attempt_dir / "attempt.json").unlink()
@@ -640,21 +639,21 @@ class QueryCondorPreparation(unittest.TestCase):
 
     def test_interrupted_private_stage_and_failed_attempt_never_publish_success(self):
         interrupted = self.base / "bulk/shard-0000/attempt-00"
-        with mock.patch.object(condor.q, "publish_directory", side_effect=KeyboardInterrupt):
+        with mock.patch.object(condor, "publish_directory", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 condor._stage_workspace(FIXTURE, interrupted, 0, 0, "a" * 64)
         self.assertFalse(interrupted.exists())
         self.assertEqual(len(list(interrupted.parent.glob(".attempt-00.stage-*"))), 1)
         condor._stage_workspace(FIXTURE, interrupted, 0, 0, "a" * 64)
-        first_sha = condor.r.sha_file(interrupted / "attempt.json")
+        first_sha = support.sha_file(interrupted / "attempt.json")
         with self.assertRaises(ValueError):
             condor._stage_workspace(FIXTURE, interrupted, 0, 0, "a" * 64)
-        self.assertEqual(condor.r.sha_file(interrupted / "attempt.json"), first_sha)
+        self.assertEqual(support.sha_file(interrupted / "attempt.json"), first_sha)
         failed = self.base / "bulk/shard-0000/attempt-01"
         result = subprocess.CompletedProcess([], 75, "partial stdout", "transient stderr")
         condor._stage_failure(failed, 0, 1, "a" * 64, result)
         self.assertFalse((failed / "attempt.json").exists())
-        self.assertEqual(condor.r.json_file(failed / "failure.json")["state"],
+        self.assertEqual(support.json_file(failed / "failure.json")["state"],
                          "PRESERVED_FAILED_ATTEMPT")
         with self.assertRaises(ValueError):
             condor._stage_failure(failed, 0, 1, "a" * 64, result)
@@ -662,9 +661,9 @@ class QueryCondorPreparation(unittest.TestCase):
     def test_generated_bootstrap_classifies_startup_fault_and_two_retry_exhaustion(self):
         dictionary = FIXTURE / "dictionary.json"
         bundle = self.base / "bundle"
-        condor.prepare(self.acquisition, condor.r.sha_file(self.acquisition),
-                       dictionary, condor.r.sha_file(dictionary), bundle)
-        work_sha = condor.r.sha_file(bundle / "work.json")
+        condor.prepare(self.acquisition, support.sha_file(self.acquisition),
+                       dictionary, support.sha_file(dictionary), bundle)
+        work_sha = support.sha_file(bundle / "work.json")
         dag = (bundle / "workflow.dag").read_text()
         retry = re.search(r"(?m)^RETRY q0000 ([0-9]+) UNLESS-EXIT ([0-9]+)$", dag)
         self.assertIsNotNone(retry)
@@ -712,18 +711,18 @@ class QueryCondorPreparation(unittest.TestCase):
             member.size = 0
             archive.addfile(member)
         unsafe_work = json.loads((bundle / "work.json").read_text())
-        unsafe_work["source_tar_sha256"] = condor.r.sha_file(unsafe_tar)
+        unsafe_work["source_tar_sha256"] = support.sha_file(unsafe_tar)
         unsafe_work_path = self.base / "unsafe-work.json"
         unsafe_work_path.write_text(json.dumps(unsafe_work))
         command[command.index("--work")+1] = str(unsafe_work_path)
-        command[command.index("--expected-work-sha256")+1] = condor.r.sha_file(unsafe_work_path)
+        command[command.index("--expected-work-sha256")+1] = support.sha_file(unsafe_work_path)
         command[command.index("--source-tar")+1] = str(unsafe_tar)
         rejected = subprocess.run(command, env=environment, text=True, capture_output=True)
         self.assertEqual(rejected.returncode, 42)
         self.assertIn("unsafe frozen source member", rejected.stderr)
 
     def test_query_child_transient_errno_is_not_relabelled_as_science_failure(self):
-        q = condor.q
+        q = query
         with mock.patch.object(sys, "argv", ["run.py", "prepare-pack", "--output", "unused",
                                              "--work-root", "unused"]):
             with mock.patch.object(q, "prepare_pack", side_effect=OSError(errno.EIO, "transient")):
@@ -749,7 +748,7 @@ class QueryCondorPreparation(unittest.TestCase):
         sources = self.base / "toy-sources.jsonl"
         sources.write_text("".join(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
                                    for row in rows))
-        campaign["accepted_source"]["raw_manifest_sha256"] = condor.r.sha_file(sources)
+        campaign["accepted_source"]["raw_manifest_sha256"] = support.sha_file(sources)
         descriptor = self.base / "toy-campaign.json"
         descriptor.write_text(json.dumps(campaign))
         entries = []
@@ -774,28 +773,28 @@ class QueryCondorPreparation(unittest.TestCase):
             with self.subTest(name=name):
                 descriptor, sources, acquired = self.toy_domain(tunes, jobs, events, shards)
                 bundle = self.base / (name + "-bundle")
-                condor.prepare(acquired, condor.r.sha_file(acquired), dictionary,
-                               condor.r.sha_file(dictionary), bundle, test_only=True,
+                condor.prepare(acquired, support.sha_file(acquired), dictionary,
+                               support.sha_file(dictionary), bundle, test_only=True,
                                campaign_path=descriptor, source_manifest_path=sources)
-                work = condor.r.json_file(bundle / "work.json")
+                work = support.json_file(bundle / "work.json")
                 self.assertEqual(work["state"], "TEST_ONLY_INERT")
                 self.assertEqual(len(work["work"]), shards)
                 self.assertEqual(work["expected_source_count"], len(tunes) * jobs)
                 self.assertEqual(work["expected_event_count"], len(tunes) * jobs * events)
                 self.assertEqual(work["tune_ordinals"], {tune: i for i, tune in enumerate(tunes)})
                 self.assertEqual((bundle / "workflow.dag").read_text().count("RETRY q"), shards)
-                self.assertEqual(condor.r.json_file(bundle / "bundle-manifest.json")["state"],
+                self.assertEqual(support.json_file(bundle / "bundle-manifest.json")["state"],
                                  "TEST_ONLY_INERT")
                 with self.assertRaisesRegex(ValueError, "not the inert native bundle"):
-                    condor.bind_site(bundle, condor.r.sha_file(bundle / "bundle-manifest.json"),
+                    condor.bind_site(bundle, support.sha_file(bundle / "bundle-manifest.json"),
                                      bundle / "missing-pack", "a" * 64,
                                      bundle / "missing-admission", "a" * 64,
                                      self.base / "must-not-bind")
 
     def test_invalid_test_only_source_and_file_domains_refuse(self):
         descriptor, sources, acquired = self.toy_domain(["MONASH"], 20, 3, 4)
-        manifest = condor.r.json_file(acquired)
-        campaign = condor.r.json_file(descriptor)
+        manifest = support.json_file(acquired)
+        campaign = support.json_file(descriptor)
         original = sources.read_text().splitlines()
         cases = []
         cases.append(("missing_source", campaign, original[:-1], manifest))

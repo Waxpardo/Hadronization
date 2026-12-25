@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 from types import SimpleNamespace
 
-from pipeline.dataset import ROOT, sha
+from pipeline.files import ROOT, sha
 from pipeline.results import open_results
 from pipeline.reduce.archive_v4 import _decode_nodes
 from .analysis import build

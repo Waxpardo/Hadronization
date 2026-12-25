@@ -570,7 +570,7 @@ class NativeV4Metadata(unittest.TestCase):
     def test_authenticated_fixture_collection_has_exact_shard_and_partition_files(self):
         configured=os.environ.get('PHASEA_TEST_COLLECTION_DIR')
         if not configured:self.skipTest('external TEST_ONLY collection was not supplied')
-        api=native_runner._load('v4_fixture_collection','pipeline/query/collection.py')
+        from pipeline.query import collection as api
         base=Path(configured)
         bindings=[]
         for folder,layout,count in ((base,'SHARDED',9),
@@ -604,8 +604,7 @@ class NativeV4Metadata(unittest.TestCase):
             sharded['request_path']).read_text()),cold=True)
         analysis_path=ROOT/'config/analysis.json'
         analysis=json.loads(analysis_path.read_text())
-        api=native_runner._load('v4_parity_collection',
-                                'pipeline/query/collection.py')
+        from pipeline.query import collection as api
         sources=[]
         for index in (base/'index.json',base/'merged/index.json'):
             sources.append(native_runner.n.NativeCollection(

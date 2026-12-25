@@ -44,6 +44,10 @@ def doctor(task=None):
     if task in (None, "reference"):
         try:
             print("REQUIRED repository: OK ({})".format(repository_head()))
+            if task == "reference":
+                from pipeline.files import checkout_state
+                state = checkout_state(ROOT)
+                print(f"Reference checkout: {state} (a full rebuild requires a clean checkout)")
         except (OSError, ValueError) as error:
             print("REQUIRED repository: FAIL ({})".format(error))
             repository_ok = False
@@ -248,7 +252,8 @@ def main():
         if args[:1] in (["--replay"], ["--paper"]):
             command, args = "reference", ["reproduce", *args[1:]]
         else:
-            command, args = "study", ["run", *args]
+            from pipeline import study
+            return study.main(["run", *args], run_prog="hadronization run")
     if command == "data":
         from pipeline.locations import main as data_main
         return data_main(args)

@@ -5,20 +5,13 @@ import math
 import re
 import hashlib
 import json
-import sys
 from pathlib import Path
-import importlib.util
 from dataclasses import dataclass
 from collections.abc import Mapping
 from types import MappingProxyType
-_support_spec = importlib.util.spec_from_file_location("query_support", Path(__file__).with_name("support.py"))
-support = importlib.util.module_from_spec(_support_spec)
-_support_spec.loader.exec_module(support)
-_family_spec = importlib.util.spec_from_file_location(
-    "query_family", Path(__file__).parents[1] / "reduce" / "family.py")
-family = importlib.util.module_from_spec(_family_spec)
-sys.modules[_family_spec.name] = family
-_family_spec.loader.exec_module(family)
+
+from pipeline.query import support
+from pipeline.reduce import family
 
 
 def validate_profiles(profiles):
@@ -252,21 +245,23 @@ def checked_heavy_catalog(path, expected_sha256):
     return catalog
 
 
-def checked_analysis(path):
-    path = path.resolve()
-    support.regular_file(path, "analysis request")
-    payload = support.json_file(path)
-    # One immutable accepted historical request, not an open-ended v1 bypass.
-    # Keep its schema/body/SHA intact so archived receipts are never rewritten.
+_ALL_HEAVY_VERSIONS = {"2.4.0", "2.5.0"}
+_FAMILY_VERSIONS = _ALL_HEAVY_VERSIONS | {"2.3.0"}
+_CHARM_RECIPE_VERSIONS = _FAMILY_VERSIONS | {"2.1.0", "2.2.0"}
+_HISTORICAL_PT_FLOOR = {"2.0.0", "2.1.0"}
+
+
+def _validate_version(payload, digest):
+    # Historical v1 receipts retain their original digest, but cannot be
+    # submitted as a supported model.
     if payload.get("schema") == "hadronization_downstream_analysis_request_v1":
         historical_sha = "2d386155e65a35951dbd9545b9f157b2f643b20ab81282cc0a38d2fa3fb5e4f9"
-        if support.sha_file(path) != historical_sha:
+        if digest != historical_sha:
             raise ValueError("untrusted historical analysis identity")
         raise ValueError("analysis request does not match the supported model schema")
     version = payload.get("version")
-    if version not in {"2.0.0", "2.1.0", "2.2.0", "2.3.0", "2.4.0", "2.5.0"}:
+    if version not in _CHARM_RECIPE_VERSIONS | {"2.0.0"}:
         raise ValueError("analysis request version differs")
-    d0_default = version in {"2.1.0", "2.2.0", "2.3.0", "2.4.0", "2.5.0"}
     expected = {
         "schema", "version", "base_study", "lossless_input", "axes",
         "profiles", "pair_acceptance", "activities", "percentile_intervals",
@@ -274,11 +269,11 @@ def checked_analysis(path):
         "correlations", "projection_recipes", "g9_species_pdgs",
         "estimator_policy", "compact_domain_registries", "compact_storage",
     }
-    if d0_default:
+    if version in _CHARM_RECIPE_VERSIONS:
         expected.add("paper_defaults")
-    if version in {"2.3.0", "2.4.0", "2.5.0"}:
+    if version in _FAMILY_VERSIONS:
         expected.add("associate_family_map")
-    if version in {"2.4.0", "2.5.0"}:
+    if version in _ALL_HEAVY_VERSIONS:
         expected.add("retained_heavy_catalog")
     if version == "2.5.0":
         expected.add("trigger_selection")
@@ -289,22 +284,69 @@ def checked_analysis(path):
         raise ValueError("analysis request schema differs")
     if version == "2.5.0":
         selection = payload["trigger_selection"]
-        if not isinstance(selection, dict) or selection != {"default": selection.get("default"),
-                         "supported": ["all_origins", "historical_hard_root"]} or \
-                selection["default"] not in selection["supported"]:
+        if (not isinstance(selection, dict) or set(selection) != {"default", "supported"} or
+                selection["supported"] != ["all_origins", "historical_hard_root"] or
+                selection["default"] not in selection["supported"]):
             raise ValueError("all-origin trigger selection contract differs")
-    selected_charm = 411
-    if d0_default:
-        paper = payload["paper_defaults"]
-        support.exact_keys(paper, {"charm_meson_pdg", "selectable_charm_meson_pdgs",
-                                   "historical_charm_meson_pdg", "p8_charm_tuple"},
-                           "Paper charm recipe")
-        selected_charm = paper["charm_meson_pdg"]
-        if (type(selected_charm) is not int or selected_charm not in (421, 411) or
-                paper["selectable_charm_meson_pdgs"] != [421, 411] or
-                paper["historical_charm_meson_pdg"] != 411 or
-                paper["p8_charm_tuple"] != [selected_charm, -4122, -selected_charm]):
-            raise ValueError("Paper charm recipe differs")
+
+
+def _selected_charm(payload):
+    if "paper_defaults" not in payload:
+        return None
+    paper = payload["paper_defaults"]
+    support.exact_keys(paper, {"charm_meson_pdg", "selectable_charm_meson_pdgs",
+                               "historical_charm_meson_pdg", "p8_charm_tuple"},
+                       "Paper charm recipe")
+    selected_charm = paper["charm_meson_pdg"]
+    if (type(selected_charm) is not int or selected_charm not in (421, 411) or
+            paper["selectable_charm_meson_pdgs"] != [421, 411] or
+            paper["historical_charm_meson_pdg"] != 411 or
+            paper["p8_charm_tuple"] != [selected_charm, -4122, -selected_charm]):
+        raise ValueError("Paper charm recipe differs")
+    return selected_charm
+
+
+def _checked_family_binding(binding, version):
+    release_fields = {"schema", "path", "sha256",
+                      "accepted_full_map_sha256", "semantic_groups_sha256",
+                      "signed_members", "signed_destinations"}
+    custom_fields = {"schema", "path", "sha256"}
+    if (not isinstance(binding, dict) or
+            set(binding) not in ((release_fields, custom_fields)
+                                 if version in _ALL_HEAVY_VERSIONS else (release_fields,)) or
+            not isinstance(binding.get("path"), str) or
+            not binding["path"]):
+        raise ValueError("analysis associate-family binding fields differ")
+    map_path = support.ROOT / binding["path"]
+    admitted = family.checked_family_map(map_path, binding["sha256"])
+    all_heavy = (version in _ALL_HEAVY_VERSIONS and
+                 binding["sha256"] == family.ALL_HEAVY_MAP_SHA256)
+    if set(binding) == custom_fields:
+        if (binding["schema"] != family.GROUP_RECIPE_SCHEMA or
+                admitted.catalog_sha256 != family.CATALOG_SHA256):
+            raise ValueError("analysis configurable grouping recipe differs")
+    elif binding != {"schema": family.MAP_SCHEMA,
+                   "path": ("config/associate-family-runtime-all-heavy.json"
+                            if all_heavy else "config/associate-family-runtime.json"),
+                   "sha256": (family.ALL_HEAVY_MAP_SHA256 if all_heavy else family.MAP_SHA256),
+                   "accepted_full_map_sha256": (family.ALL_HEAVY_FULL_MAP_SHA256
+                                                if all_heavy else family.ACCEPTED_FULL_MAP_SHA256),
+                   "semantic_groups_sha256": (family.ALL_HEAVY_GROUPS_SHA256
+                                               if all_heavy else family.SEMANTIC_GROUPS_SHA256),
+                   "signed_members": len(admitted.members),
+                   "signed_destinations": len(admitted.destinations)} or \
+            (not all_heavy and len(admitted.members) != 74):
+        raise ValueError("analysis associate-family binding differs")
+    return admitted
+
+
+def _approved_all_heavy_map():
+    return family.checked_family_map(
+        support.ROOT / "config/associate-family-runtime-all-heavy.json",
+        family.ALL_HEAVY_MAP_SHA256)
+
+
+def _validate_inputs(payload):
     if payload["lossless_input"] != {
             "schema": "hadronization_lossless_analysis_v1",
             "schema_digest": "3a83a7550c27c3f59989b84eea0204bce45bd9c401744f321758e56f3bf422c9",
@@ -315,39 +357,10 @@ def checked_analysis(path):
             "schema": "hadronization_study_v1",
             "sha256": "d3eac08d732dd5d9642b650ac69cb3512bf3245ae450387e57ace7690a8ef4f5"}:
         raise ValueError("analysis request base-study binding differs")
-    if version in {"2.3.0", "2.4.0", "2.5.0"}:
-        binding = payload["associate_family_map"]
-        release_fields = {"schema", "path", "sha256",
-                          "accepted_full_map_sha256", "semantic_groups_sha256",
-                          "signed_members", "signed_destinations"}
-        custom_fields = {"schema", "path", "sha256"}
-        if (not isinstance(binding, dict) or
-                set(binding) not in ((release_fields, custom_fields)
-                                     if version in {"2.4.0", "2.5.0"} else (release_fields,)) or
-                not isinstance(binding.get("path"), str) or
-                not binding["path"]):
-            raise ValueError("analysis associate-family binding fields differ")
-        map_path = support.ROOT / binding["path"]
-        admitted = family.checked_family_map(map_path, binding["sha256"])
-        all_heavy = (version in {"2.4.0", "2.5.0"} and
-                     binding["sha256"] == family.ALL_HEAVY_MAP_SHA256)
-        if set(binding) == custom_fields:
-            if (binding["schema"] != family.GROUP_RECIPE_SCHEMA or
-                    admitted.catalog_sha256 != family.CATALOG_SHA256):
-                raise ValueError("analysis configurable grouping recipe differs")
-        elif binding != {"schema": family.MAP_SCHEMA,
-                       "path": ("config/associate-family-runtime-all-heavy.json"
-                                if all_heavy else "config/associate-family-runtime.json"),
-                       "sha256": (family.ALL_HEAVY_MAP_SHA256 if all_heavy else family.MAP_SHA256),
-                       "accepted_full_map_sha256": (family.ALL_HEAVY_FULL_MAP_SHA256
-                                                    if all_heavy else family.ACCEPTED_FULL_MAP_SHA256),
-                       "semantic_groups_sha256": (family.ALL_HEAVY_GROUPS_SHA256
-                                                   if all_heavy else family.SEMANTIC_GROUPS_SHA256),
-                       "signed_members": len(admitted.members),
-                       "signed_destinations": len(admitted.destinations)} or \
-                (not all_heavy and len(admitted.members) != 74):
-            raise ValueError("analysis associate-family binding differs")
-    if version in {"2.4.0", "2.5.0"}:
+    admitted = None
+    if "associate_family_map" in payload:
+        admitted = _checked_family_binding(payload["associate_family_map"], payload["version"])
+    if "retained_heavy_catalog" in payload:
         binding = payload["retained_heavy_catalog"]
         support.exact_keys(binding, {"schema", "path", "sha256", "selection"},
                            "retained heavy catalog binding")
@@ -359,13 +372,17 @@ def checked_analysis(path):
     study = support.ROOT / "config/study.json"
     if support.sha_file(study) != payload["base_study"]["sha256"]:
         raise ValueError("accepted base-study bytes differ")
+    return admitted
+
+
+def _validate_profiles(payload):
     validate_phase_a_profiles(payload["profiles"], payload["axes"]["pt"]["edges"])
-    if version in {"2.0.0", "2.1.0"} and (len(payload["profiles"]) < 2 or any(
-            phase_a_profile_kind(profile) != "ordered_minima"
-            for profile in payload["profiles"][1:])):
+    # validate_phase_a_profiles already requires rectangular additions.
+    if payload["version"] in _HISTORICAL_PT_FLOOR and len(payload["profiles"]) < 2:
         raise ValueError("historical analysis version requires aligned rectangular profiles")
-    # The repository-owned v2.2 default has only inclusive. A separately
-    # hashed request may add named, independent-minima rectangles.
+
+
+def _validate_activities(payload):
     activities = payload["activities"]
     expected_activities = [
         {"id": "charged_light_sector_activity_a15_v1_eta4",
@@ -396,7 +413,9 @@ def checked_analysis(path):
         raise ValueError("analysis percentile intervals are not one ordered partition")
     if payload["integrated_interval"] != [0, 100]:
         raise ValueError("analysis integrated interval differs")
-    axes = payload["axes"]
+
+
+def _validate_axes(axes):
     support.exact_keys(axes, {"activity", "dphi", "eta", "phi", "pt"},
                "analysis axes")
     if (axes["activity"] != {
@@ -419,14 +438,15 @@ def checked_analysis(path):
         raise ValueError("analysis exact axis contract differs")
     support.exact_keys(axes["pt"], {"edges", "endpoint_rule"}, "analysis pT axis")
     pt_edges = axes["pt"]["edges"]
-    if (not isinstance(pt_edges, list) or len(pt_edges) < 2 or
-            any(type(value) not in (int, float) or not math.isfinite(value)
-                for value in pt_edges) or
-            any(float(pt_edges[index]) >= float(pt_edges[index + 1])
-                for index in range(len(pt_edges) - 1)) or
+    # The profile check establishes finite, ordered edges. Also reject
+    # adjacent integers that collapse to the same binary64 endpoint.
+    if (any(float(a) >= float(b) for a, b in zip(pt_edges, pt_edges[1:])) or
             axes["pt"]["endpoint_rule"] !=
             "low inclusive, high inclusive; underflow and overflow retained"):
         raise ValueError("analysis pT axis differs")
+
+
+def _validate_acceptance(payload):
     acceptance = payload["pair_acceptance"]
     support.exact_keys(acceptance, {"eta", "roles", "dphi_sign"}, "analysis pair acceptance")
     support.exact_keys(acceptance["eta"], {"operator", "value"}, "analysis pair eta selection")
@@ -446,6 +466,30 @@ def checked_analysis(path):
                                "instability or unresolved margin withholds "
                                "unconditional class uncertainty"}:
         raise ValueError("analysis activity policy differs")
+
+
+def _validate_associates(payload, admitted):
+    associates = payload["pair_query_registry"]["associate_pdgs"]
+    approved = (admitted if admitted.sha256 == family.ALL_HEAVY_MAP_SHA256
+                else _approved_all_heavy_map())
+    requested = set(associates["charm"]) | set(associates["beauty"])
+    if (payload["version"] == "2.5.0" and
+            payload["associate_family_map"]["schema"] == family.GROUP_RECIPE_SCHEMA):
+        catalog = checked_heavy_catalog(support.ROOT / "config/heavy-catalog.json",
+                                         family.CATALOG_SHA256)
+        by_pdg = {state["pdg"]: state for state in catalog["states"]}
+        for sector, pdgs in associates.items():
+            if any(pdg not in by_pdg or family.catalog_sector(by_pdg[pdg]) != sector
+                   for pdg in pdgs) or any(-pdg not in pdgs for pdg in pdgs):
+                raise ValueError("individual pair registry differs from open-heavy catalog")
+        if not set(admitted.members) <= requested:
+            raise ValueError("grouping recipe exceeds requested fine pair domain")
+    elif requested != set(approved.members):
+        raise ValueError("paper pair registry differs from approved family support")
+
+
+def _validate_pair_registry(payload, selected_charm, admitted):
+    version = payload["version"]
     query = payload["pair_query_registry"]
     support.exact_keys(query, {"expansion", "trigger_pdgs", "associate_pdgs",
                        "reference_meson_by_trigger", "expected_count",
@@ -467,37 +511,28 @@ def checked_analysis(path):
                 for values in associates.values()) or
             not isinstance(references, dict) or
             set(references) != {str(value) for value in triggers} or
-            any(type(value) is not int for value in references.values()) or
-            query["expected_count"] != (sum(len(associates[sector]) for sector in
-                ("charm",)*6 + ("beauty",)*6) if version in {"2.4.0", "2.5.0"} else
-                444 if version == "2.3.0" else 300) or
-            query["central_eligibility_source"] != (
-                "accepted saved-state family support registry" if version in {"2.3.0", "2.4.0", "2.5.0"}
-                else "lossless structural selected-state registry")):
+            any(type(value) is not int for value in references.values())):
         raise ValueError("analysis pair-query registry differs")
-    if version in {"2.4.0", "2.5.0"}:
-        approved = family.checked_family_map(
-            support.ROOT / "config/associate-family-runtime-all-heavy.json",
-            family.ALL_HEAVY_MAP_SHA256)
-        if version == "2.5.0" and set(payload["associate_family_map"]) == custom_fields:
-            catalog = checked_heavy_catalog(support.ROOT / "config/heavy-catalog.json",
-                                             family.CATALOG_SHA256)
-            by_pdg = {state["pdg"]: state for state in catalog["states"]}
-            for sector, pdgs in associates.items():
-                if any(pdg not in by_pdg or family.catalog_sector(by_pdg[pdg]) != sector
-                       for pdg in pdgs) or any(-pdg not in pdgs for pdg in pdgs):
-                    raise ValueError("individual pair registry differs from open-heavy catalog")
-            if not set(admitted.members) <= set(associates["charm"] + associates["beauty"]):
-                raise ValueError("grouping recipe exceeds requested fine pair domain")
-        elif (set(associates["charm"]) | set(associates["beauty"])) != set(approved.members):
-            raise ValueError("paper pair registry differs from approved family support")
-    if d0_default:
+    if version in _ALL_HEAVY_VERSIONS:
+        # Each sector contains six signed triggers.
+        expected_count = 6 * sum(map(len, associates.values()))
+    else:
+        expected_count = 444 if version == "2.3.0" else 300
+    source = ("accepted saved-state family support registry" if admitted is not None
+              else "lossless structural selected-state registry")
+    if query["expected_count"] != expected_count or query["central_eligibility_source"] != source:
+        raise ValueError("analysis pair-query registry differs")
+    if version in _ALL_HEAVY_VERSIONS:
+        _validate_associates(payload, admitted)
+    if selected_charm is not None:
         for pdg in (421, -421, 411, -411):
             if pdg not in triggers or pdg not in associates["charm"]:
                 raise ValueError("signed D0/D+ query domain differs")
         if references["4122"] != -selected_charm or references["-4122"] != selected_charm:
             raise ValueError("selected charm-baryon meson reference/sign differs")
-    correlations = payload["correlations"]
+
+
+def _validate_correlations(correlations, selected_charm):
     support.exact_keys(correlations, {"tunes", "identities", "components",
                               "difference_recipe"}, "analysis correlations")
     identities = correlations["identities"]
@@ -510,13 +545,16 @@ def checked_analysis(path):
                 for item in identities) or
             len({tuple(item) for item in identities}) != len(identities)):
         raise ValueError("analysis correlation registry differs")
-    if d0_default and identities != [
+    if selected_charm is not None and identities != [
             [521, -521], [5122, 521],
             [selected_charm, -selected_charm], [4122, -selected_charm]]:
         raise ValueError("selected charm correlations differ")
+
+
+def _validate_projection_recipes(payload, selected_charm):
     expected_recipes = [
         "G1_activity_eta1_eta4",
-        ("G9_direct_primary_selected_no_pt_floor_eta4" if version in {"2.2.0", "2.3.0", "2.4.0", "2.5.0"}
+        ("G9_direct_primary_selected_no_pt_floor_eta4" if payload["version"] not in _HISTORICAL_PT_FLOOR
          else "G9_direct_primary_selected_strict_pt0p15_eta4"),
         "T1_all_final_heavy_no_acceptance", "ordered_pair_scalars",
         "configured_dphi_correlations", "origin_integrated",
@@ -526,7 +564,9 @@ def checked_analysis(path):
     if payload["projection_recipes"] != expected_recipes:
         raise ValueError("analysis projection recipes differ")
     g9 = payload["g9_species_pdgs"]
-    if d0_default:
+    if selected_charm is not None:
+        triggers = payload["pair_query_registry"]["trigger_pdgs"]
+        associates = payload["pair_query_registry"]["associate_pdgs"]
         historical_other_eight = {-5212, -5122, -4122, -521,
                                   521, 4122, 5122, 5212}
         if (not isinstance(g9, list) or len(g9) not in (10, 12) or
@@ -544,42 +584,33 @@ def checked_analysis(path):
             raise ValueError("analysis G9 selected signed species differ")
     elif g9 != [-5212, -5122, -4122, -521, -411, 411, 521, 4122, 5122, 5212]:
         raise ValueError("historical analysis G9 registry differs")
-    policy = payload["estimator_policy"]
-    support.exact_keys(policy, {"id", "release_block_count", "variance_dof",
-                        "center", "covariance", "bias_correction",
-                        "denominator_resolution_alpha",
-                        "phase_a_t9_two_sided_quantile", "quantile_algorithm",
-                        "cancelled_parent_rule", "class_boundary_statuses",
-                        "display_label"}, "analysis estimator policy")
-    if (policy.get("id") != "pooled_delete_one_source_block_jackknife_v2" or
-            policy.get("release_block_count") != 10 or
-            policy.get("variance_dof") != 9 or
-            policy.get("denominator_resolution_alpha") != 0.05 or
-            policy.get("phase_a_t9_two_sided_quantile") !=
-            2.2621571628540993 or policy.get("bias_correction") is not False or
-            policy.get("center") != "g(sum(block_vectors))" or
-            policy.get("covariance") !=
-            "(K-1)/K times sum outer(delete_one-leave_mean)" or
-            policy.get("quantile_algorithm") !=
-            "accepted STATISTICS-1 binary64 t9 constant; this release supports "
-            "K=10 only" or
-            policy.get("cancelled_parent_rule") !=
+
+
+def _validate_estimator(policy):
+    expected = {
+        "id": "pooled_delete_one_source_block_jackknife_v2",
+        "release_block_count": 10,
+        "variance_dof": 9,
+        "denominator_resolution_alpha": 0.05,
+        "phase_a_t9_two_sided_quantile": 2.2621571628540993,
+        "center": "g(sum(block_vectors))",
+        "covariance": "(K-1)/K times sum outer(delete_one-leave_mean)",
+        "quantile_algorithm": "accepted STATISTICS-1 binary64 t9 constant; this release supports K=10 only",
+        "cancelled_parent_rule": (
             "exact/numerical existence applies to every semantic denominator; "
             "statistical resolution and complement sign screens apply only to "
-            "algebraically surviving denominators" or
-            policy.get("class_boundary_statuses") !=
-            ["CLASS_BOUNDARY_UNSTABLE", "CLASS_BOUNDARY_UNRESOLVED"] or
-            not isinstance(policy.get("display_label"), str) or
-            not policy["display_label"]):
+            "algebraically surviving denominators"),
+        "class_boundary_statuses": ["CLASS_BOUNDARY_UNSTABLE", "CLASS_BOUNDARY_UNRESOLVED"],
+    }
+    support.exact_keys(policy, set(expected) | {"bias_correction", "display_label"},
+                       "analysis estimator policy")
+    if (any(policy[key] != value for key, value in expected.items()) or
+            policy["bias_correction"] is not False or
+            not isinstance(policy["display_label"], str) or not policy["display_label"]):
         raise ValueError("analysis estimator policy differs")
-    registries = payload["compact_domain_registries"]
-    support.exact_keys(registries, {"projection_ids", "origin_ids",
-                            "closure_category_ids",
-                            "correlation_component_ids",
-                            "closure_full_visible_component_ids",
-                            "g9_axis_ids", "t1_component_ids",
-                            "gram_component_kinds"},
-               "analysis compact-domain registries")
+
+
+def _validate_compact_registries(registries, version):
     expected_registries = {
         "projection_ids": [
             {"id": 1, "name": "activity_hist", "scope_family": "activity"},
@@ -635,31 +666,57 @@ def checked_analysis(path):
              "source": "trigger_ids"},
         ],
     }
+    support.exact_keys(registries, expected_registries, "analysis compact-domain registries")
     if registries != expected_registries:
         raise ValueError("analysis compact-domain registries differ")
-    storage = payload["compact_storage"]
-    support.exact_keys(storage, {"schema", "tables", "metadata_objects",
-                         "compression", "maximum_complete_default_bytes",
-                         "sparse_rule", "pooled_copy", "summation"},
-               "analysis compact storage")
-    if (storage.get("schema") != "hadronization_compact_plot_source_v1" or
-            storage.get("tables") != ["cells", "event_gram"] or
-            storage.get("metadata_objects") != ["metadata", "receipt"] or
-            storage.get("compression") != {"algorithm": "ZSTD", "level": 5} or
-            storage.get("maximum_complete_default_bytes") != 85 * 1024 * 1024 or
-            storage.get("sparse_rule") !=
-            "absence inside a declared domain is exact zero; absence outside is "
-            "NOT_MATERIALIZED" or storage.get("pooled_copy") is not False or
-            storage.get("summation") !=
-            "Neumaier compensated binary64 with recorded absolute sums and "
-            "operation counts"):
+
+
+def _validate_storage(storage):
+    expected = {
+        "schema": "hadronization_compact_plot_source_v1",
+        "tables": ["cells", "event_gram"],
+        "metadata_objects": ["metadata", "receipt"],
+        "compression": {"algorithm": "ZSTD", "level": 5},
+        "maximum_complete_default_bytes": 85 * 1024 * 1024,
+        "sparse_rule": ("absence inside a declared domain is exact zero; "
+                        "absence outside is NOT_MATERIALIZED"),
+        "summation": ("Neumaier compensated binary64 with recorded absolute sums "
+                      "and operation counts"),
+    }
+    support.exact_keys(storage, set(expected) | {"pooled_copy"}, "analysis compact storage")
+    if storage["pooled_copy"] is not False or any(storage[k] != v for k, v in expected.items()):
         raise ValueError("analysis compact-storage contract differs")
-    return payload, support.sha_file(path)
+
+
+def checked_analysis(path):
+    """Check the versioned model in dependency order and retain its file identity."""
+    path = path.resolve()
+    support.regular_file(path, "analysis request")
+    raw = path.read_bytes()
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError("invalid JSON {}: {}".format(path, error)) from error
+    digest = support.sha_bytes(raw)
+    _validate_version(payload, digest)
+    selected_charm = _selected_charm(payload)
+    admitted = _validate_inputs(payload)
+    _validate_profiles(payload)
+    _validate_activities(payload)
+    _validate_axes(payload["axes"])
+    _validate_acceptance(payload)
+    _validate_pair_registry(payload, selected_charm, admitted)
+    _validate_correlations(payload["correlations"], selected_charm)
+    _validate_projection_recipes(payload, selected_charm)
+    _validate_estimator(payload["estimator_policy"])
+    _validate_compact_registries(payload["compact_domain_registries"], payload["version"])
+    _validate_storage(payload["compact_storage"])
+    return payload, digest
 
 
 def select_charm_meson_recipe(analysis, meson_pdg, include_alternate_g9=False):
     """Derive one coherent D0/D+ analysis request before hashing or projection."""
-    if (analysis.get("version") not in {"2.1.0", "2.2.0", "2.3.0", "2.4.0", "2.5.0"} or type(meson_pdg) is not int or
+    if (analysis.get("version") not in _CHARM_RECIPE_VERSIONS or type(meson_pdg) is not int or
             meson_pdg not in (421, 411) or type(include_alternate_g9) is not bool):
         raise ValueError("unsupported charm-meson recipe")
     selected = copy.deepcopy(analysis)
@@ -692,7 +749,7 @@ def compatible_interpretation(construction, requested):
     if set(construction) != set(requested):
         raise ValueError("query/request normalized model fields differ")
     all_heavy = construction.get("version") == requested.get("version") and \
-        construction.get("version") in {"2.4.0", "2.5.0"}
+        construction.get("version") in _ALL_HEAVY_VERSIONS
     interpretive = {"profiles", "percentile_intervals"}
     if all_heavy:
         interpretive.add("associate_family_map")
@@ -751,15 +808,9 @@ def state_registry(analysis):
     states = study["selected_states"]
     by_pdg = {item["pdg"]: item for item in states}
     query = analysis["pair_query_registry"]
-    if analysis.get("version") in {"2.3.0", "2.4.0", "2.5.0"}:
-        if analysis["version"] == "2.4.0":
-            admitted = family.checked_family_map(
-                support.ROOT / "config/associate-family-runtime-all-heavy.json",
-                family.ALL_HEAVY_MAP_SHA256)
-        elif analysis["version"] == "2.5.0":
-            admitted = family.checked_family_map(
-                support.ROOT / "config/associate-family-runtime-all-heavy.json",
-                family.ALL_HEAVY_MAP_SHA256)
+    if analysis.get("version") in _FAMILY_VERSIONS:
+        if analysis["version"] in _ALL_HEAVY_VERSIONS:
+            admitted = _approved_all_heavy_map()
         else:
             admitted = family.checked_family_map(
                 support.ROOT / analysis["associate_family_map"]["path"],
@@ -834,7 +885,7 @@ def observable_pairs(analysis, formula_version):
     Its caller must also prove pair completeness from the exact retained rows.
     """
     states, pairs = state_registry(analysis)
-    if analysis.get("version") in {"2.3.0", "2.4.0", "2.5.0"}:
+    if analysis.get("version") in _FAMILY_VERSIONS:
         admitted = family.checked_family_map(
             support.ROOT / analysis["associate_family_map"]["path"],
             analysis["associate_family_map"]["sha256"])

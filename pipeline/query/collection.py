@@ -9,7 +9,7 @@ from array import array
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
-import importlib.util
+import json
 import math
 from pathlib import Path
 import re
@@ -17,18 +17,15 @@ import sys
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
+# Support execution by absolute path from a transferred worker bundle.
+if not __package__:
+    sys.path.insert(0, str(ROOT_DIR))
 
-def _load(name, filename):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from pipeline.query import run as query, support
 
-
-q = _load("collection_query", "run.py")
-r = q.reduce
-FAMILIES = tuple(sorted(q.require_phase_a_layout(r.json_file(ROOT_DIR / "config/query.json"))["sparse"]))
-TREES = tuple(sorted(q.require_phase_a_layout(r.json_file(ROOT_DIR / "config/query.json"))["trees"]))
+_LAYOUT = query.require_phase_a_layout(support.json_file(ROOT_DIR / "config/query.json"))
+FAMILIES = tuple(sorted(_LAYOUT["sparse"]))
+TREES = tuple(sorted(_LAYOUT["trees"]))
 SCHEMA = "hadronization_query_collection_v1"
 INDEPENDENT_SCHEMA = "hadronization_independent_query_collection_v1"
 LINEAGE_SCHEMA = "hadronization_query_collection_source_lineage_v1"
@@ -96,11 +93,10 @@ def layout_for_index(index):
         paths = [ROOT_DIR / "config" / name
                  for name in ("query.json", "query-all-heavy.json", "query-all-origin.json")]
     for path in paths:
-        r.regular_file(path, "collection layout")
-        if r.sha_file(path) == index["layout_sha256"]:
-            layout = r.json_file(path)
-            if layout != r.json_file(path):
-                raise ValueError("collection layout differs from its pinned canonical geometry")
+        support.regular_file(path, "collection layout")
+        payload = path.read_bytes()
+        if support.sha_bytes(payload) == index["layout_sha256"]:
+            layout = json.loads(payload)
             if set(layout["sparse"]) != set(FAMILIES) or set(layout["trees"]) != set(TREES):
                 raise ValueError("collection object families differ from the reader")
             return layout
@@ -133,16 +129,16 @@ def family_cells(file, family, partition=None):
 def cell_digest(cells):
     digest = hashlib.sha256()
     for coordinates, value, variance in cells:
-        digest.update(r.canonical([coordinates, value.hex(), variance.hex()]).encode("ascii"))
+        digest.update(support.canonical([coordinates, value.hex(), variance.hex()]).encode("ascii"))
         digest.update(b"\n")
     return digest.hexdigest()
 
 
 def _fact(path):
     path = Path(path).absolute()
-    r.reject_symlink_components(path, "collection artifact")
-    r.regular_file(path, "collection artifact")
-    return {"path": str(path), "bytes": path.stat().st_size, "sha256": r.sha_file(path)}
+    support.reject_symlink_components(path, "collection artifact")
+    support.regular_file(path, "collection artifact")
+    return {"path": str(path), "bytes": path.stat().st_size, "sha256": support.sha_file(path)}
 
 
 def dataset_locator(base, locator):
@@ -150,7 +146,7 @@ def dataset_locator(base, locator):
     if path.is_absolute() or not path.parts or ".." in path.parts or path.as_posix() != locator:
         raise ValueError("unsafe dataset-relative collection locator")
     target = base / path
-    r.reject_symlink_components(target, "collection artifact")
+    support.reject_symlink_components(target, "collection artifact")
     return target
 
 
@@ -179,12 +175,12 @@ def _stat_signature(path):
 
 
 def _check_fact(fact, fact_cache=None):
-    r.exact_keys(fact, {"path", "bytes", "sha256"}, "collection file fact")
+    support.exact_keys(fact, {"path", "bytes", "sha256"}, "collection file fact")
     path = Path(fact["path"])
     if not path.is_absolute():
         raise ValueError("collection file physical identity differs")
-    r.reject_symlink_components(path, "collection artifact")
-    r.regular_file(path, "collection artifact")
+    support.reject_symlink_components(path, "collection artifact")
+    support.regular_file(path, "collection artifact")
     signature = _stat_signature(path)
     cached = None if fact_cache is None else fact_cache.get(str(path))
     if cached is not None:
@@ -200,7 +196,7 @@ def _check_fact(fact, fact_cache=None):
 
 def _members(metadata):
     receipt = metadata["input_receipt"]
-    q.validate_parent(receipt)
+    query.validate_parent(receipt)
     binding = receipt["binding"]
     result = []
     for source in receipt["sources"]:
@@ -219,10 +215,10 @@ def _members(metadata):
 def _query_digest_schema(metadata):
     if metadata.get("schema") == "hadronization_query_metadata_v3" and \
             "sparse_digest_schema" not in metadata:
-        return q.LEGACY_SPARSE_DIGEST_SCHEMA
+        return query.LEGACY_SPARSE_DIGEST_SCHEMA
     if (metadata.get("schema") in ("hadronization_query_metadata_v4", "hadronization_query_metadata_v5") and
-            metadata.get("sparse_digest_schema") == q.SPARSE_DIGEST_SCHEMA):
-        return q.SPARSE_DIGEST_SCHEMA
+            metadata.get("sparse_digest_schema") == query.SPARSE_DIGEST_SCHEMA):
+        return query.SPARSE_DIGEST_SCHEMA
     raise ValueError("query sparse digest compatibility contract differs")
 
 
@@ -269,7 +265,7 @@ def _check_members(index, expected_sources):
     if len(modes) > 1:
         raise ValueError("collection mixes source and event-ordinal grouping")
     ordinal = True in modes
-    source_adapter = r.analyzer_module() if ordinal else None
+    source_adapter = support.analyzer_module() if ordinal else None
     starts = {tune: 0 for tune in index["tune_ordinals"]}
     for member in sources:
         if (member["tune_ordinal"] != index["tune_ordinals"][member["tune"]] or
@@ -295,8 +291,8 @@ def create(workspaces, content_pins, expected_sources, output, work_root, test_o
 
     def verify_shard(workspace, pin):
         workspace = Path(workspace).absolute()
-        q.verify(workspace, work_root, pin, prepared_pack=prepared_pack)
-        metadata = r.json_file(workspace / "metadata.json")
+        query.verify(workspace, work_root, pin, prepared_pack=prepared_pack)
+        metadata = support.json_file(workspace / "metadata.json")
         binding = metadata["input_receipt"]["binding"]
         identity = (metadata["analysis_sha256"], metadata["layout_sha256"],
                     metadata["dictionary_body_sha256"], binding["campaign"],
@@ -330,25 +326,25 @@ def create(workspaces, content_pins, expected_sources, output, work_root, test_o
              "tune_ordinals": dict(common[6]), "sources": [m for s in records for m in s["members"]],
              "shards": records, "partitions": []}
     _check_members(index, expected)
-    index["scientific_identity_sha256"] = r.sha_bytes(r.canonical(scientific_identity(index)).encode("ascii"))
+    index["scientific_identity_sha256"] = support.sha_bytes(support.canonical(scientific_identity(index)).encode("ascii"))
     _verify_sparse_roots(index)
-    r.atomic_json(output, portable_index(index, output), exclusive=True)
+    support.atomic_json(output, portable_index(index, output), exclusive=True)
     return index
 
 
 def read(path, expected_sha256, verify_roots=True, *, fact_cache=None):
-    r.lower_sha(expected_sha256, "trusted collection index")
-    if r.sha_file(path) != expected_sha256:
+    support.lower_sha(expected_sha256, "trusted collection index")
+    if support.sha_file(path) != expected_sha256:
         raise ValueError("collection index differs from trusted SHA-256")
-    index = r.json_file(path)
-    r.exact_keys(index, {"schema", "layout", "state", "analysis_sha256", "layout_sha256",
+    index = support.json_file(path)
+    support.exact_keys(index, {"schema", "layout", "state", "analysis_sha256", "layout_sha256",
                          "dictionary_body_sha256", "campaign", "manifest_sha256", "block_count",
                          "tune_ordinals", "sources", "shards", "partitions", "scientific_identity_sha256"},
                  "collection index")
     if (index["schema"] not in (SCHEMA, INDEPENDENT_SCHEMA) or index["layout"] not in {"SHARDED", "MERGED"} or
             index["state"] not in {"TEST_ONLY", "EXTERNAL_ACCEPTANCE_REQUIRED"}):
         raise ValueError("collection schema/layout differs")
-    if r.sha_bytes(r.canonical(scientific_identity(index)).encode("ascii")) != index["scientific_identity_sha256"]:
+    if support.sha_bytes(support.canonical(scientific_identity(index)).encode("ascii")) != index["scientific_identity_sha256"]:
         raise ValueError("collection scientific identity differs")
     if [s["ordinal"] for s in index["shards"]] != sorted({s["ordinal"] for s in index["shards"]}):
         raise ValueError("collection shard domain differs")
@@ -363,7 +359,7 @@ def read(path, expected_sha256, verify_roots=True, *, fact_cache=None):
     for shard in index["shards"]:
         for key in ("workspace_manifest", "query_root", "metadata"):
             _check_fact(shard[key], fact_cache)
-        metadata = r.json_file(Path(shard["metadata"]["path"]))
+        metadata = support.json_file(Path(shard["metadata"]["path"]))
         digest_schemas.add(_query_digest_schema(metadata))
         if (_members(metadata) != shard["members"] or
                 metadata["query_content_sha256"] != shard["scientific_content_sha256"] or
@@ -381,14 +377,14 @@ def read(path, expected_sha256, verify_roots=True, *, fact_cache=None):
             keys = {"tune", "families", "root", "cell_digests"}
             if "sparse_objects" in part:
                 keys.add("sparse_objects")
-            r.exact_keys(part, keys, "merged partition")
+            support.exact_keys(part, keys, "merged partition")
             _check_fact(part["root"], fact_cache)
             if set(part["families"]) != set(FAMILIES):
                 raise ValueError("merged sparse family coverage differs")
             if set(part["cell_digests"]) != set(FAMILIES):
                 raise ValueError("merged sparse content digest coverage differs")
             if "sparse_objects" in part:
-                r.exact_keys(part["sparse_objects"], set(FAMILIES), "sparse object families")
+                support.exact_keys(part["sparse_objects"], set(FAMILIES), "sparse object families")
                 for family in FAMILIES:
                     objects = part["sparse_objects"][family]
                     if not isinstance(objects, list) or not objects:
@@ -408,7 +404,7 @@ def read(path, expected_sha256, verify_roots=True, *, fact_cache=None):
                         keys = {"name", "block", "cell_digest", "serialized_bytes"}
                         if partitioned:
                             keys |= {"part", "source_ordinals", "entries"}
-                        r.exact_keys(obj, keys, "sparse component")
+                        support.exact_keys(obj, keys, "sparse component")
                         if (type(obj["block"]) is not int or
                                 not 1 <= obj["block"] <= index["block_count"] or
                                 type(obj["serialized_bytes"]) is not int or
@@ -430,7 +426,7 @@ def read(path, expected_sha256, verify_roots=True, *, fact_cache=None):
                             assigned.extend((shard, block) for shard in obj["source_ordinals"])
                         elif obj["name"] != "sparse_%s__block_%02d" % (family, obj["block"]):
                             raise ValueError("sparse component name differs")
-                        r.lower_sha(obj["cell_digest"], "sparse component digest")
+                        support.lower_sha(obj["cell_digest"], "sparse component digest")
                     if partitioned and (set(assigned) != wanted or len(assigned) != len(wanted) or
                             any(sorted(parts) != list(range(len(parts))) for parts in part_ids) or
                             any(not part_ids[block-1] for _, block in wanted) or
@@ -468,7 +464,7 @@ def _verify_site(work, closure, index, expected_sources_sha256, expected_work_sh
             [shard["ordinal"] for shard in index["shards"]]):
         raise ValueError("site-bound work does not bind exact query campaign domain")
     for shard, item in zip(index["shards"], work["work"]):
-        metadata = r.json_file(Path(shard["metadata"]["path"]))
+        metadata = support.json_file(Path(shard["metadata"]["path"]))
         root, receipt = item.get("root"), item.get("receipt")
         if (not isinstance(root, dict) or not isinstance(receipt, dict) or
                 root.get("sha256") != metadata["input_root_sha256"] or
@@ -476,7 +472,7 @@ def _verify_site(work, closure, index, expected_sources_sha256, expected_work_sh
                 receipt.get("sha256") != metadata["input_receipt_sha256"]):
             raise ValueError("site work analyzed shard facts differ from query parents")
     for key in ("campaign_sha256", "acquisition_manifest_sha256", "site_admission_sha256"):
-        r.lower_sha(work.get(key), "site work " + key)
+        support.lower_sha(work.get(key), "site work " + key)
     if (closure.get("schema") != "hadronization_query_collection_closure_v1" or
             closure.get("state") != "EXTERNALLY_PINNED" or
             closure.get("work_sha256") != expected_work_sha256 or
@@ -485,7 +481,7 @@ def _verify_site(work, closure, index, expected_sources_sha256, expected_work_sh
             closure.get("source_count") != source_count or
             closure.get("event_count") != event_count):
         raise ValueError("collector closure does not bind exact query collection")
-    r.lower_sha(closure.get("external_pins_sha256"), "collector external pins")
+    support.lower_sha(closure.get("external_pins_sha256"), "collector external pins")
 
 
 def admission_closure(index_path, expected_index_sha256, expected_sources_path,
@@ -510,18 +506,18 @@ def admission_closure(index_path, expected_index_sha256, expected_sources_path,
                  verify_roots=merge_verification_path is None,
                  fact_cache=fact_cache)
     expected_sources_path = Path(expected_sources_path).absolute()
-    r.lower_sha(expected_sources_sha256, "trusted expected source domain")
-    r.reject_symlink_components(expected_sources_path, "expected source domain")
-    r.regular_file(expected_sources_path, "expected source domain")
-    if r.sha_file(expected_sources_path) != expected_sources_sha256:
+    support.lower_sha(expected_sources_sha256, "trusted expected source domain")
+    support.reject_symlink_components(expected_sources_path, "expected source domain")
+    support.regular_file(expected_sources_path, "expected source domain")
+    if support.sha_file(expected_sources_path) != expected_sources_sha256:
         raise ValueError("expected source domain differs from independent pin")
-    expected = r.json_file(expected_sources_path)
+    expected = support.json_file(expected_sources_path)
     if not isinstance(expected, list) or expected != sorted(index["sources"], key=lambda m: m["source_id"]):
         raise ValueError("exact expected source membership differs from query collection")
     _check_members(index, expected)
     descriptors = set()
     for shard in index["shards"]:
-        metadata = r.json_file(Path(shard["metadata"]["path"]))
+        metadata = support.json_file(Path(shard["metadata"]["path"]))
         binding = metadata["input_receipt"]["binding"]
         descriptors.add(binding["campaign_descriptor_sha256"])
         if binding["manifest_sha256"] != index["manifest_sha256"]:
@@ -529,7 +525,7 @@ def admission_closure(index_path, expected_index_sha256, expected_sources_path,
     if len(descriptors) != 1:
         raise ValueError("query parent campaign descriptor differs across shards")
     campaign_descriptor_sha = descriptors.pop()
-    r.lower_sha(campaign_descriptor_sha, "accepted campaign descriptor")
+    support.lower_sha(campaign_descriptor_sha, "accepted campaign descriptor")
     if (work_path is None) != (expected_work_sha256 is None) or (closure_path is None) != (expected_closure_sha256 is None):
         raise ValueError("admission proof path and independent SHA must be paired")
     if (work_path is None) != (closure_path is None):
@@ -567,12 +563,12 @@ def admission_closure(index_path, expected_index_sha256, expected_sources_path,
         work_path, closure_path = Path(work_path).absolute(), Path(closure_path).absolute()
         for path, pin, label in ((work_path, expected_work_sha256, "site-bound work"),
                                  (closure_path, expected_closure_sha256, "collector closure")):
-            r.lower_sha(pin, "trusted " + label)
-            r.reject_symlink_components(path, label)
-            r.regular_file(path, label)
-            if r.sha_file(path) != pin:
+            support.lower_sha(pin, "trusted " + label)
+            support.reject_symlink_components(path, label)
+            support.regular_file(path, label)
+            if support.sha_file(path) != pin:
                 raise ValueError(label + " differs from independent pin")
-        work, closure = r.json_file(work_path), r.json_file(closure_path)
+        work, closure = support.json_file(work_path), support.json_file(closure_path)
         if work.get("schema") == "hadronization_raw_rebuild_v1":
             from pipeline.rebuild import verify_rebuild
             if (merge_verification_path is None or closure.get("work_sha256") != expected_work_sha256
@@ -597,7 +593,7 @@ def admission_closure(index_path, expected_index_sha256, expected_sources_path,
             "collection_index_sha256": expected_index_sha256,
             "collection_scientific_identity_sha256": index["scientific_identity_sha256"],
             "expected_sources_sha256": expected_sources_sha256,
-            "natural_members_sha256": r.sha_bytes(r.canonical(natural_members).encode("ascii")),
+            "natural_members_sha256": support.sha_bytes(support.canonical(natural_members).encode("ascii")),
             "per_tune_source_event_counts": by_tune,
             "source_count": source_count, "event_count": event_count,
             "campaign": index["campaign"], "campaign_sha256": campaign_sha,
@@ -713,11 +709,11 @@ def _merge_lineage_contract(index_path, expected_index_sha256, receipt_path,
                             fact_cache=None):
     """Check exact lineage and return its pinned parent and child layouts."""
     receipt_path = Path(receipt_path).absolute()
-    r.lower_sha(expected_receipt_sha256, "trusted merge lineage")
-    if r.sha_file(receipt_path) != expected_receipt_sha256:
+    support.lower_sha(expected_receipt_sha256, "trusted merge lineage")
+    if support.sha_file(receipt_path) != expected_receipt_sha256:
         raise ValueError("merge lineage differs from independent pin")
-    receipt = r.json_file(receipt_path)
-    r.exact_keys(receipt, {"schema", "parent_index_path", "parent_index_sha256",
+    receipt = support.json_file(receipt_path)
+    support.exact_keys(receipt, {"schema", "parent_index_path", "parent_index_sha256",
                            "merged_index_sha256", "scientific_identity_sha256",
                            "expected_sources_sha256", "partitions"}, "merge lineage")
     if (receipt["schema"] not in (MERGE_SCHEMA, INDEPENDENT_MERGE_SCHEMA) or
@@ -736,8 +732,8 @@ def _merge_lineage_contract(index_path, expected_index_sha256, receipt_path,
             child["state"] != parent["state"] or
             child["scientific_identity_sha256"] != parent["scientific_identity_sha256"] or
             receipt["scientific_identity_sha256"] != parent["scientific_identity_sha256"] or
-            receipt["expected_sources_sha256"] != r.sha_bytes(
-                r.canonical(parent["sources"]).encode("ascii")) or
+            receipt["expected_sources_sha256"] != support.sha_bytes(
+                support.canonical(parent["sources"]).encode("ascii")) or
             receipt["partitions"] != portable_index(child, index_path)["partitions"] or
             {key: value for key, value in child.items() if key not in ("layout", "partitions")} !=
             {key: value for key, value in parent.items() if key not in ("layout", "partitions")}):
@@ -761,8 +757,8 @@ def _merge_verification_value(receipt, child, expected_index_sha256,
         "merge_receipt_sha256": expected_receipt_sha256,
         "scientific_identity_sha256": child["scientific_identity_sha256"],
         "expected_sources_sha256": receipt["expected_sources_sha256"],
-        "partitions_sha256": r.sha_bytes(
-            r.canonical(receipt["partitions"]).encode("ascii")),
+        "partitions_sha256": support.sha_bytes(
+            support.canonical(receipt["partitions"]).encode("ascii")),
         "checks": [
             "PARENT_AND_CHILD_PHYSICAL_FACTS",
             "MERGE_LINEAGE_AND_COMPLETE_SOURCE_DOMAIN",
@@ -782,7 +778,7 @@ def verify_merge_lineage(index_path, expected_index_sha256, receipt_path,
         expected_receipt_sha256, verify_roots=True, fact_cache=fact_cache)
     _sparse_content_equal(parent, child)
     if verification_output is not None:
-        r.atomic_json(Path(verification_output).absolute(),
+        support.atomic_json(Path(verification_output).absolute(),
                       _merge_verification_value(receipt, child,
                                                 expected_index_sha256,
                                                 expected_receipt_sha256),
@@ -795,11 +791,11 @@ def verify_merge_verification(index_path, expected_index_sha256, receipt_path,
                               expected_verification_sha256, *, fact_cache=None):
     """Authenticate a prior exhaustive proof without repeating sparse equality."""
     verification_path = Path(verification_path).absolute()
-    r.lower_sha(expected_verification_sha256, "trusted merge verification")
-    if r.sha_file(verification_path) != expected_verification_sha256:
+    support.lower_sha(expected_verification_sha256, "trusted merge verification")
+    if support.sha_file(verification_path) != expected_verification_sha256:
         raise ValueError("merge verification differs from trusted SHA-256")
-    verification = r.json_file(verification_path)
-    r.exact_keys(verification, {
+    verification = support.json_file(verification_path)
+    support.exact_keys(verification, {
         "schema", "status", "method", "relative_tolerance",
         "absolute_tolerance", "parent_index_sha256",
         "merged_index_sha256", "merge_receipt_sha256",
@@ -840,9 +836,9 @@ def source_lineage(index_path, expected_sha256, requested_tunes=None, *,
     common = None
     members, parents, source_content_digests = [], [], []
     for shard in index["shards"]:
-        metadata = r.json_file(Path(shard["metadata"]["path"]))
+        metadata = support.json_file(Path(shard["metadata"]["path"]))
         receipt = metadata["input_receipt"]
-        q.validate_parent(receipt)
+        query.validate_parent(receipt)
         binding, scientific = receipt["binding"], receipt["scientific_identity"]
         producer_commit = scientific["lossless_dependency_identity"][
             "accepted_raw_definition"]["producer_repository_commit"]
@@ -861,12 +857,12 @@ def source_lineage(index_path, expected_sha256, requested_tunes=None, *,
             raise ValueError("collection parent campaign/plan/map/registry lineage differs")
         if (binding["shard_ordinal"] != shard["ordinal"] or
                 binding["manifest_sha256"] != index["manifest_sha256"] or
-                receipt["scientific_identity_sha256"] != r.sha_bytes(
-                    r.canonical(scientific).encode("ascii"))):
+                receipt["scientific_identity_sha256"] != support.sha_bytes(
+                    support.canonical(scientific).encode("ascii"))):
             raise ValueError("collection shard receipt scientific parent differs")
         parents.append(receipt["scientific_identity_sha256"])
         for source, content_digest in zip(receipt["sources"], source_digests):
-            r.lower_sha(content_digest, "accepted analyzed per-source scientific content")
+            support.lower_sha(content_digest, "accepted analyzed per-source scientific content")
             row = source["manifest_row"]
             if row["tune"] not in selected:
                 continue
@@ -878,8 +874,8 @@ def source_lineage(index_path, expected_sha256, requested_tunes=None, *,
                             "block_id": row["block"],
                             "successful_events": row["successful_events"],
                             "source_root_sha256": row["raw_sha256"],
-                            "source_scientific_digest": r.sha_bytes(
-                                r.canonical(row).encode("ascii")),
+                            "source_scientific_digest": support.sha_bytes(
+                                support.canonical(row).encode("ascii")),
                             "receipt_sha256": row["validation_receipt_sha256"]})
             if "ordinal_start" in row:
                 members[-1].update(ordinal_start=row["ordinal_start"], block_counts=row["block_counts"])
@@ -897,7 +893,7 @@ def source_lineage(index_path, expected_sha256, requested_tunes=None, *,
     selection = {"campaign_id": common[0], "campaign_descriptor_sha256": common[1],
                  "accepted_manifest_sha256": common[2], "accepted_plan_digest": common[3],
                  "accepted_map_digest": common[4], "members": members,
-                 "selected_members_sha256": r.sha_bytes(r.canonical(members).encode("ascii")),
+                 "selected_members_sha256": support.sha_bytes(support.canonical(members).encode("ascii")),
                  "expected_events_by_tune": [
                      {"tune_id": tune, "count": sum(m["successful_events"] for m in members
                                                    if m["tune_id"] == tune)}
@@ -981,7 +977,7 @@ def _verify_sparse_roots(index, layout=None):
                         if obj["block"] is not None and coord[1] != obj["block"]:
                             raise ValueError("sparse component contains a foreign block")
                         if partition is not None:
-                            line = (r.canonical([coord, value.hex(), variance.hex()]) + "\n").encode("ascii")
+                            line = (support.canonical([coord, value.hex(), variance.hex()]) + "\n").encode("ascii")
                             digest.update(line)
                             component_digest.update(line)
                     if obj["block"] is not None:
@@ -1056,9 +1052,9 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "create":
-            if r.sha_file(args.expected_sources) != args.expected_sources_sha256:
+            if support.sha_file(args.expected_sources) != args.expected_sources_sha256:
                 raise ValueError("expected source manifest differs from independent pin")
-            sources = r.json_file(args.expected_sources)
+            sources = support.json_file(args.expected_sources)
             index = create(args.workspace, args.expected_content_sha256, sources,
                            args.output, args.work_root, args.test_only)
             print("COLLECTION_INDEX="+str(args.output.absolute()))
@@ -1076,7 +1072,7 @@ def main():
                 expected_merge_receipt_sha256=args.merge_receipt_sha256,
                 merge_verification_path=args.merge_verification,
                 expected_merge_verification_sha256=args.merge_verification_sha256)
-            print(r.canonical(proof))
+            print(support.canonical(proof))
     except (OSError, ValueError, KeyError, TypeError) as error:
         print("ERROR: "+str(error), file=sys.stderr)
         return 2

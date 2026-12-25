@@ -7,6 +7,8 @@ examples describe planning and execution controls. Validation for arbitrary
 event counts and the 250,000-event job envelope is still pending. For the
 supported published 300M sample, start with the [quickstart](quickstart.md).
 
+Independent production and its query reader support registered tune ordinals 0, 1 and 2. Selecting a subset preserves those ordinals. A fourth raw slot alone cannot extend the query format. For other compatible samples, [run a tune study](studies.md) using the manifest’s own tune names.
+
 ## Plan an independent sample
 
 Choose a new directory outside the checkout. The default plan uses all three

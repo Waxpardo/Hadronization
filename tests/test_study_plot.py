@@ -175,6 +175,32 @@ class StudyPlotTest(unittest.TestCase):
 
 
 class StudyCatalogueTest(unittest.TestCase):
+    def test_projection_reference_policy_ignores_the_axis_title(self):
+        from unittest.mock import Mock, patch
+        from pipeline.plot import study as plots
+        from pipeline.plot.study_views import projection_views
+
+        point = dict(center=2., standard_error=0., delete_one=[2.]*10,
+                     numerator=100, numerator_delete_one=[90]*10, reasons=[],
+                     center_status='AVAILABLE', uncertainty_status='AVAILABLE', support_status='POPULATED')
+        ref = dict(point, center_status='UNSTABLE_DENOMINATOR', uncertainty_status='WITHHELD_DENOMINATOR',
+                   reasons=['DENOMINATOR_STATISTICALLY_UNRESOLVED'], standard_error=None)
+        def panels(row):
+            data = dict(multiplicity=[], spectra=[], correlations=[],
+                        baryon_meson=[dict(row, class_id=0, trigger=421, os_baryon=-4122, os_meson=-421)],
+                        summed_baryon_meson=[dict(row, trigger=421, quantity='baryon_to_meson')])
+            return [panel for _, _, group in projection_views({}, data) for panel in group]
+
+        page = plots.Page('overlay', 'Test', None, ('test', 'ref'), 'ref', {}, [panels(point), panels(ref)])
+        for index, expected in enumerate((0., None)):
+            for row in page.panels:
+                row[index].axis = 'renamed' if index == 0 else 'activity'
+            with patch.object(plots, '_classes', return_value=(['All'], 'Count')), \
+                    patch.object(plots, 'draw', side_effect=lambda ax, pts, *a, **kw: drawn.append(dict(pts))):
+                drawn = []
+                plots._plot_panel(page, index, [Mock() for _ in range(3)], dict.fromkeys(page.tunes))
+                self.assertEqual(drawn[-1][0]['standard_error'], expected)
+
     def test_duplicate_page_is_rejected_before_selection(self):
         from unittest.mock import patch
         from pipeline.plot.study import catalogue
@@ -244,6 +270,8 @@ class StudyCatalogueTest(unittest.TestCase):
                 self.assertIn('overlay-'+suffix, pages)
             self.assertIn('η > 4', pages['overlay-spectra-flow-01'].metadata()['panels'])
             self.assertTrue(any('42 charm' in p.title for page in pages.values() for p in page.panels[0]))
+            for panels in pages['overlay-projections-01'].panels:
+                panels[1].axis = 'renamed multiplicity axis'
             a, b = plots._aligned(pages['overlay-projections-01'], 1)
             self.assertEqual(a[3]['support_status'], 'ABSENT')
             self.assertEqual(plots.contrast(b[3], a[3], projection=True)['center'], 1.)

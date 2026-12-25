@@ -180,6 +180,44 @@ class ReleasedQueryModel(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     model.checked_analysis(path)
 
+    def test_v21_keeps_charm_selection_and_requires_old_pt_recipe(self):
+        analysis = self.analysis
+        analysis["version"] = "2.1.0"
+        analysis["profiles"].append({
+            "id": "rectangle", "trigger_pt": {"operator": ">=", "value": 1.0},
+            "associate_pt": {"operator": ">=", "value": 0.15}, "relative_pt": None})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "analysis.json"
+            path.write_text(json.dumps(analysis))
+            with self.assertRaisesRegex(ValueError, "projection recipes"):
+                model.checked_analysis(path)
+            analysis["projection_recipes"][1] = "G9_direct_primary_selected_strict_pt0p15_eta4"
+            path.write_text(json.dumps(analysis, indent=3))
+            self.assertEqual(model.checked_analysis(path),
+                             (analysis, hashlib.sha256(path.read_bytes()).hexdigest()))
+            analysis["profiles"].pop()
+            path.write_text(json.dumps(analysis))
+            with self.assertRaisesRegex(ValueError, "requires aligned rectangular profiles"):
+                model.checked_analysis(path)
+
+    def test_estimator_activity_and_storage_policies_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "analysis.json"
+            for section, field, invalid, error in (
+                    ("estimator_policy", "variance_dof", 10, "estimator policy"),
+                    ("estimator_policy", "phase_a_t9_two_sided_quantile", 2.2621571628541, "estimator policy"),
+                    ("estimator_policy", "bias_correction", 0, "estimator policy"),
+                    ("estimator_policy", "display_label", "", "estimator policy"),
+                    ("activity_policy", "tie_rule", "upper", "activity policy"),
+                    ("compact_storage", "pooled_copy", 0, "compact-storage"),
+                    ("compact_storage", "compression", {"algorithm": "ZSTD", "level": 3}, "compact-storage"),
+                    ("compact_domain_registries", "origin_ids", [], "compact-domain")):
+                changed = copy.deepcopy(self.analysis)
+                changed[section][field] = invalid
+                path.write_text(json.dumps(changed))
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, error):
+                    model.checked_analysis(path)
+
     def test_axisless_offedge_diagonal_and_strict_release_refuse(self):
         for minima in ((1.1, 0.5), (2.5, 0.15 + 1e-10)):
             request = copy.deepcopy(self.analysis)

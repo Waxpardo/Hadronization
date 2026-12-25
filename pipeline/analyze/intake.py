@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from pipeline.analyze.selection import activity_window
-from pipeline.dataset import ROOT, sha as digest, unique_mapping
+from pipeline.files import ROOT, sha as digest, unique_mapping
 
 
 def plan(document, raw, requested):

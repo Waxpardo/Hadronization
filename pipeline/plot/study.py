@@ -8,7 +8,7 @@ import re
 import tempfile
 import textwrap
 
-from pipeline.dataset import ROOT, sha as digest, unique_mapping
+from pipeline.files import ROOT, sha as digest, unique_mapping
 
 from pipeline.reduce.balance.observables import class_bounds
 from pipeline.analyze.selection import CLASSES, RECIPES, selection
@@ -132,8 +132,8 @@ def catalogue(directory, record, *, tunes=None, profiles=None, pages=None, refer
                     elif slug != ('overview' if overlay else 'a-full-balance'):
                         continue
                 aligned = [views[tune][slug][1] for tune in group]
-                if any([(p.title, p.axis, p.labels) for p in other] !=
-                       [(p.title, p.axis, p.labels) for p in panels] for other in aligned[1:]):
+                if any([(p.table, p.title, p.axis, p.labels) for p in other] !=
+                       [(p.table, p.title, p.axis, p.labels) for p in panels] for other in aligned[1:]):
                     raise ValueError(f'inconsistent panel domain for {stem}')
                 seen.add(stem)
                 yield Page(stem, title, profile, group, reference if overlay else None, document, aligned)
@@ -143,7 +143,7 @@ def catalogue(directory, record, *, tunes=None, profiles=None, pages=None, refer
         raise ValueError('no study pages selected')
 
 
-def contrast(a, b, *, projection=False, ratio=False, activity=False):
+def contrast(a, b, *, projection=False, ratio=False, table=None):
     """Use the same independent-tune operations and denominator screens as the CSVs."""
     if not projection or (not ratio and ('delete_one' not in a or 'delete_one' not in b)):
         from pipeline.reduce.balance.compare import _difference
@@ -151,11 +151,7 @@ def contrast(a, b, *, projection=False, ratio=False, activity=False):
         defaults = dict(uncertainty_status='UNKNOWN', reasons='', support_status='')
         return _difference({**defaults, **a}, {**defaults, **b})
     from pipeline.reduce.balance import projection_compare as pc
-    left, right = pc._series(a), pc._series(b)
-    if ratio and activity:
-        right = pc._reference_ratio(right)
-    center, se, status, _ = pc._comparison(left, right, pc.ratio if ratio else pc._difference,
-                                            pc._screen(b) if ratio else None)
+    center, se, status, _ = pc.contrast(table, a, b, pc.ratio if ratio else pc._difference)
     return dict(center=center, standard_error=se, center_status='AVAILABLE' if status.startswith('AVAILABLE')
                 else next((r['center_status'] for r in (a, b) if r['center_status'] != 'AVAILABLE'), 'AVAILABLE'),
                 uncertainty_status=status, support_status=a['support_status'],
@@ -166,7 +162,7 @@ def _aligned(page, index):
     """Only a multiplicity histogram has implicit numerical zeros beyond its last bin."""
     panels = [row[index] for row in page.panels]
     points = [p.points for p in panels]
-    if panels[0].axis == 'Charged-primary count' and len({len(pts) for pts in points}) > 1:
+    if panels[0].table == 'multiplicity' and len({len(pts) for pts in points}) > 1:
         from pipeline.reduce.balance.projections import estimate, complements, ZERO
         bins = sorted(set().union(*points))
         points = []
@@ -228,7 +224,7 @@ def _classes(page):
 def _plot_panel(page, index, axes, styles):
     panel = page.panels[0][index]
     series = _aligned(page, index)
-    activity = panel.axis == 'activity'
+    activity = panel.table == 'baryon_meson' or (panel.table is None and not panel.labels)
     labels, xlabel = _classes(page) if activity else (panel.labels, panel.axis)
     axes[0].set_title(f'{chr(97+index)})  {panel.title}', loc='left', fontsize=8.7, pad=6)
     for level, ax in enumerate(axes):
@@ -242,7 +238,7 @@ def _plot_panel(page, index, axes, styles):
             if level:
                 ref = series[page.tunes.index(page.reference)]
                 points = {x: contrast(row, ref[x], projection=page.profile is None,
-                                      ratio=level == 2, activity=activity) for x, row in points.items()}
+                                      ratio=level == 2, table=panel.table) for x, row in points.items()}
             defined |= any(row['center'] is not None for row in points.values())
             offset = (j - (len(series)-1)/2)*.72/len(series) if labels else 0
             draw(ax, ((len(CLASSES)-x if activity and x else x, r) for x, r in points.items()),

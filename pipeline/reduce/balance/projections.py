@@ -14,7 +14,7 @@ from pipeline.reduce.family import CATALOG_SHA256
 from .estimator import K, Series, ratio, result
 from .sample import boundaries, boundary_reasons, classify, fixed_edges
 from pipeline.analyze.selection import check_recipes, Selection, read_header
-from pipeline.dataset import ROOT, sha as digest
+from pipeline.files import ROOT, sha as digest
 
 HEADER = ['tune', 'block', 'kind', 'trigger', 'associate', 'bin', 'count']
 CONFIG = json.loads((ROOT/'config/analysis.json').read_text())
@@ -113,7 +113,7 @@ def reduce_tune(cells, cuts=None, windows=Selection()):
     if not sum(exposure) or any(total(k) != exposure for k in windows.marginals):
         raise ValueError('activity marginals disagree or exposure missing')
     events = {(b, i): v[b-1] for (k, _, _, i), v in cells.items()
-              if k == windows.field[4:] for b in BLOCKS if v[b-1]}
+              if k == windows.marginal for b in BLOCKS if v[b-1]}
     for (kind, t, _, i), values in cells.items():
         for b, n in zip(BLOCKS, values):
             if n and (not exposure[b-1] or

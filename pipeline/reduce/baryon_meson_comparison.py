@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from pipeline.query import support as query_support
 from . import archive_v4, family_products, projection as p
 
 
@@ -94,8 +95,8 @@ def _classification(catalog_meta, catalog, signed):
 def read_parent_binding(path, expected_root_sha, expected_value_sha):
     """Authenticate the immutable parent while reading only its binding row."""
     path = Path(path).absolute()
-    p._reducer().reject_symlink_components(path, "baryon/meson parent ROOT")
-    p._reducer().regular_file(path, "baryon/meson parent ROOT")
+    query_support.reject_symlink_components(path, "baryon/meson parent ROOT")
+    query_support.regular_file(path, "baryon/meson parent ROOT")
     p.validate(expected_root_sha, "Digest", "parent ROOT SHA-256")
     p.validate(expected_value_sha, "Digest", "parent value SHA-256")
     if p.file_digest(path) != expected_root_sha:
@@ -511,7 +512,7 @@ def csv_bytes(value):
 
 def write(value, output):
     output = Path(output).absolute()
-    p._reducer().reject_symlink_components(output, "baryon/meson comparison output")
+    query_support.reject_symlink_components(output, "baryon/meson comparison output")
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -554,8 +555,8 @@ def read(path, expected_sha, *, historical_derivation_sha=None):
     derivation_sha = historical_derivation_sha or SOURCE_SHA256
     p.validate(derivation_sha, 'Digest', 'companion derivation source pin')
     path = Path(path).absolute()
-    p._reducer().reject_symlink_components(path, "baryon/meson comparison ROOT")
-    p._reducer().regular_file(path, "baryon/meson comparison ROOT")
+    query_support.reject_symlink_components(path, "baryon/meson comparison ROOT")
+    query_support.regular_file(path, "baryon/meson comparison ROOT")
     p.validate(expected_sha, "Digest", "baryon/meson comparison SHA-256")
     if p.file_digest(path) != expected_sha:
         raise ValueError("baryon/meson comparison physical SHA-256 differs")

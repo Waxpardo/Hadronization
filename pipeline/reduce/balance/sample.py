@@ -10,7 +10,7 @@ from .controls import BLOCKS, HEADER, PROFILES, TRIGGERS, _catalog, _evaluate
 from .estimator import K, Series, T9_TWO_SIDED_95
 from .observables import displayed_channels
 from pipeline.analyze.selection import check_recipes, Selection, read_header
-from pipeline.dataset import ROOT, sha as digest
+from pipeline.files import ROOT, sha as digest
 
 
 def boundaries(events, omit):

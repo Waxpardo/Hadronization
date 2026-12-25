@@ -12,10 +12,12 @@ Open the [PDFs](data/results/figures/pdfs/), [PNGs](data/results/figures/pngs/),
 | --- | --- | --- |
 | Saved figures or numbers | `./hadronization results list` | [Inspect and render](docs/quickstart.md) |
 | Accepted raw files, complete paper | `./hadronization run --replay --raw "$RAW" --check` | [Rebuild the reference campaign](docs/reproducibility.md#rebuild-from-accepted-raw-files) |
-| Original query and merged files | `./hadronization run --replay --help` | [Reproduce all 91 figures](docs/reproducibility.md) |
+| Original query workspaces, support shards and merged files | `./hadronization run --replay --check` | [Check retained inputs](docs/reproducibility.md#reproduce-from-retained-merged-data) |
 | Other raw or analyzed samples | `./hadronization run --help` | [Compare tunes and η selections](docs/studies.md) |
 | Campaign stages | `./hadronization analyze --help` | [Analysis, query, merge, reduction and plotting](docs/workflow.md) |
 | New PYTHIA sample | `./hadronization sample run --help` | [Experimental generation and downstream stages](docs/independent-samples.md) |
+
+Both replay checks inventory the selected inputs. A sparse download or a metadata check alone leaves the bulk inputs outstanding. After a full replay, check `replay.json` in the output directory for numerical and figure comparisons.
 
 For a configured site, run `source ./setup.sh` before analysis. Use [installation](docs/installation.md) for runtime checks and [input locations](docs/usage.md) for external files.
 
@@ -33,8 +35,8 @@ Choose a fresh destination outside the checkout. The following example needs the
 
 ```sh
 WORK=$(mktemp -d)
-./hadronization doctor --task render
-./hadronization plot render --page G9_421_pt --page balancing.trigger-ratio-charm --output "$WORK/figures"
+./hadronization doctor --task figures
+./hadronization plot render --page balancing.trigger-ratio-charm --output "$WORK/figures"
 ```
 
 Copy the printed manifest digest into the verification command.
@@ -43,17 +45,24 @@ Copy the printed manifest digest into the verification command.
 ./hadronization plot verify "$WORK/figures" --figure-sha "<printed SHA-256>"
 ```
 
+To include a ROOT page, allow time for the full numerical archive to load and validate. Use the new digest when verifying this destination.
+
+```sh
+./hadronization doctor --task render
+./hadronization plot render --page G9_421_pt --page balancing.trigger-ratio-charm --output "$WORK/mixed"
+```
+
 Omit `--page` for the full set. Use `./hadronization results inspect --tree points --rows 1` to inspect ROOT values.
 
 ## Analyse another sample
 
-Use equal accepted event counts per tune. Set `RAW`, `MANIFEST`, its trusted digest `SHA` and the reference tune `BASELINE` as in the [study guide](docs/studies.md). For jackknife errors supply ten equal, independent blocks per tune.
+Use equal accepted event counts per tune. Set `RAW`, `INPUTS`, its trusted digest `INPUT_SHA` and the reference tune `BASELINE` as in the [study guide](docs/studies.md). For jackknife errors supply ten equal, independent blocks per tune.
 
 ```sh
 WORK=$(mktemp -d)
 ./hadronization doctor --task study
 ./hadronization doctor --task figures
-./hadronization run --raw "$RAW" --manifest "$MANIFEST" --sha256 "$SHA" \
+./hadronization run --raw "$RAW" --manifest "$INPUTS" --sha256 "$INPUT_SHA" \
   --reference "$BASELINE" --trigger-eta all --associate-eta all --activity-eta 4 \
   --output "$WORK/study" --figures "$WORK/study-figures"
 ```

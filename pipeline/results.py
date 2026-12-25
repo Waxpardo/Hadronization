@@ -9,14 +9,25 @@ import re
 import sys
 import uuid
 
+from pipeline.files import ROOT, read_json, sha
 from pipeline.locations import location
-from pipeline.dataset import (PARENTS, ROOT, accepted_receipt, accepted_revision,
-                              artifact_path, check_digest, read_definition, read_json,
-                              require_inventory, sample_path, sha)
+from pipeline.dataset import (PARENTS, accepted_receipt, accepted_revision,
+                              artifact_path, check_digest, read_definition,
+                              require_inventory, sample_path)
 
 
 ACCEPTED_SHA256 = "7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e"
 PUBLISHED_SHA256 = "fac37c10ce4261c193d95c428cf1eaf0947ed7cac0140b01785f4ce23ae06410"
+# The accepted release fixes both membership and order. New recipes in PLOTS
+# are selectable by name without becoming part of the default paper render.
+PAPER_PAGES = tuple('balancing.' + name + '.pdf' for name in (
+    'integrated', 'displayed', 'coverage', 'composition', 'baryon-evolution',
+    'trigger-activity', 'trigger-ratio-charm', 'trigger-ratio-beauty',
+    'trigger-selected-charm', 'trigger-selected-beauty', 'closure-evolution',
+    'deficit-evolution', 'displayed-evolution', 'coverage-evolution', 'meson-evolution',
+    'partner-fractions', 'channels-charm-mesons', 'channels-charm-baryons',
+    'channels-beauty-mesons', 'channels-beauty-baryons',
+))
 PACKAGE_SCHEMA = "hadronization_portable_collaboration_package_v2"
 INDEPENDENT_PACKAGE_SCHEMA = "hadronization_independent_results_package_v1"
 TRIGGER_COMPARISON = "balancing.trigger_comparison"
@@ -88,9 +99,12 @@ class SavedResults:
                     _, filename, role, _ = line.split("\t", 3)
                     roles.setdefault(role, []).append(filename)
         figures = read_json(self.file("figures/manifest.json"))
+        if self.manifest_sha == PUBLISHED_SHA256:
+            if (figures.get("balance", {}).get("pages") != list(PAPER_PAGES)
+                    or sum(map(len, roles.values())) != 71):
+                raise ValueError("published paper page domain differs")
         if "balance" in figures:
-            # The independently pinned archive owns its historical page domain.
-            # A later plotting recipe may legitimately add or retire a page.
+            # Other pinned packages describe their own page domain.
             bind = figures["balance"]
             names = [p for group in roles.values() for p in group] + bind["pages"]
             pairs = {(r["pdf"], r["png"]) for r in figures["image_pairs"]}
@@ -108,10 +122,10 @@ class SavedResults:
         """List shipped images by default, or current recipes for a new render."""
         roles = self.roles()
         if live:
-            from pipeline.plot.balance import ROLE, select_pages
+            from pipeline.plot.balance import ROLE, PAGES, select_pages
             if ROLE in roles:
                 roots = {p for role, names in roles.items() if role != ROLE for p in names}
-                pages = list(select_pages())
+                pages = list(select_pages(PAGES))
                 if any(p in roots or Path(p).stem in roles for p in pages):
                     raise ValueError("balance recipe conflicts with a saved page or role")
                 roles[ROLE] = pages

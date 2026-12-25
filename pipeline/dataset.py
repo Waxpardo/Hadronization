@@ -13,7 +13,8 @@ import uuid
 from types import SimpleNamespace
 
 
-ROOT = Path(__file__).resolve().parents[1]
+from pipeline.files import ROOT, read_json, sha, unique_mapping
+
 SCHEMA = "hadronization_independent_sample_v1"
 SCHEMA_V2 = "hadronization_independent_sample_v2"
 DEFAULT_JOB_EVENTS = 250_000
@@ -60,27 +61,6 @@ HISTORICAL_SEEDS = (
 
 def canonical(value):
     return (json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
-
-
-def sha(path):
-    result = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            result.update(chunk)
-    return result.hexdigest()
-
-
-def unique_mapping(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON key: " + key)
-        result[key] = value
-    return result
-
-
-def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_mapping)
 
 
 def checked_int(value, low, high, label):
@@ -333,6 +313,8 @@ def make_definition(directory, targets, cap, label, seed_start, generation_polic
     for ordinal, row in enumerate(publication_tunes()):
         if row["name"] not in targets:
             continue
+        if ordinal > 2:
+            raise ValueError("independent queries support registered tune ordinals 0–2 only")
         count = targets[row["name"]]
         checked_int(job_count(count, cap), 1, MAX_JOBS_PER_TUNE,
                     f"{row['name']} logical jobs (increase --events-per-job)")

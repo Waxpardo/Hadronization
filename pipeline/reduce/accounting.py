@@ -8,6 +8,7 @@ from collections import Counter,defaultdict
 import json
 from pathlib import Path
 
+from pipeline.query import support as query_support
 from . import projection as p
 
 SCHEMA='hadronization_campaign_attempt_accounting_v1'
@@ -16,8 +17,8 @@ SCHEMA='hadronization_campaign_attempt_accounting_v1'
 def checked(path,expected_sha256,label):
     path=Path(path)
     p.validate(expected_sha256,'Digest',label+' SHA-256')
-    p._reducer().reject_symlink_components(path,label)
-    p._reducer().regular_file(path,label)
+    query_support.reject_symlink_components(path,label)
+    query_support.regular_file(path,label)
     if p.file_digest(path)!=expected_sha256:
         raise ValueError(label+' differs from trusted physical digest')
     return path
@@ -29,7 +30,7 @@ def inventory(campaign_path,campaign_sha256,manifest_path,manifest_sha256,
     campaign_path=checked(campaign_path,campaign_sha256,'campaign descriptor')
     manifest_path=checked(manifest_path,manifest_sha256,'accepted raw manifest')
     attempts_path=checked(attempts_path,attempts_sha256,'attempt ledger')
-    analyzer=p._reducer().analyzer_module()
+    analyzer=query_support.analyzer_module()
     campaign=json.loads(campaign_path.read_text(encoding='utf-8'))
     adapter=analyzer.campaign_adapter(campaign)
     manifest=analyzer.load_manifest(manifest_path,campaign,adapter)
@@ -74,7 +75,7 @@ def inventory(campaign_path,campaign_sha256,manifest_path,manifest_sha256,
 
 def write(report,path):
     path=Path(path).absolute()
-    p._reducer().reject_symlink_components(path,'accounting report')
+    query_support.reject_symlink_components(path,'accounting report')
     if path.exists() or path.is_symlink():raise FileExistsError(path)
     path.parent.mkdir(parents=True,exist_ok=True)
     with path.open('x',encoding='ascii',newline='\n') as stream:

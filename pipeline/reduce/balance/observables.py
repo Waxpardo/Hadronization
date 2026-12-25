@@ -2,8 +2,10 @@
 import gzip
 import hashlib
 import json
+from types import MappingProxyType
 from typing import NamedTuple
 
+from pipeline.files import ROOT, unique_mapping
 from .estimator import ratio_support, with_support
 
 
@@ -16,19 +18,31 @@ class GroupMetric(NamedTuple):
 
 # A zero OS−SS sum can still have support. The domain specifies which
 # populated partners count for each trigger-level estimate.
-GROUPS = {
+V1_GROUPS = MappingProxyType({
     'total': GroupMetric('A', 'balancing.closure', 'all', 'S'),
     'epsilon': GroupMetric('A', 'balancing.closure', 'all', 'epsilon'),
     'displayed_sum': GroupMetric('B', 'balancing.coverage', 'displayed', 'shown'),
     'displayed_fraction': GroupMetric('B', 'balancing.coverage', 'displayed', 'coverage'),
     'baryon_fraction': GroupMetric('C', 'balancing.fractions', 'baryon', 'baryon'),
     'meson_fraction': GroupMetric('C', 'balancing.fractions', 'meson', 'meson'),
-}
+})
+# Extend the study catalogue here. The paper and existing studies keep v1.
+GROUPS = dict(V1_GROUPS)
 # Partner field -> study table and signed-point / paper alias.
-PARTNERS = {'yield': ('common', 'Y'), 'fraction': ('C', 'b')}
+PARTNERS = MappingProxyType({'yield': ('common', 'Y'), 'fraction': ('C', 'b')})
 TRIGGER_METRICS = ('K_raw', 'K_corrected', 'K_raw_over_C')
 SECTORS = {'charm': (4122, 421), 'beauty': (5122, 521)}
 TRIGGERS = tuple(pdg for baryon, meson in SECTORS.values() for pdg in (meson, baryon))
+
+
+def study_groups(document):
+    """Select additional trigger metrics only when the producer declares them."""
+    extra = document.get('additional_group_metrics', [])
+    available = GROUPS.keys() - V1_GROUPS.keys()
+    if (not isinstance(extra, list) or any(not isinstance(k, str) for k in extra)
+            or len(set(extra)) != len(extra) or not set(extra) <= available):
+        raise ValueError('unknown, duplicate or invalid additional group metric')
+    return {**V1_GROUPS, **{k: GROUPS[k] for k in extra}}
 
 
 def displayed_channels(recipe):
@@ -49,21 +63,61 @@ def class_bounds(edges, cls):
 
 CHANNELS = 'balancing.channels'
 RATIOS = 'balancing.trigger_ratios'
-ROLES = (*dict.fromkeys(metric.role for metric in GROUPS.values()), CHANNELS, RATIOS)
-QUANTITIES = {*GROUPS, *(alias for _, alias in PARTNERS.values()), 'C', *TRIGGER_METRICS}
+ROLES = (*dict.fromkeys(metric.role for metric in V1_GROUPS.values()), CHANNELS, RATIOS)
+QUANTITIES = {*V1_GROUPS, *(alias for _, alias in PARTNERS.values()), 'C', *TRIGGER_METRICS}
 INPUT = 'figures/balance.json.gz'
+
+
+def paper_groups(data):
+    """Check the v1 signed identities before indexing or filtering any estimates."""
+    from .catalog import TUNES, catalog
+    if (data.get('schema'), data.get('mode')) != ('hadronization_epjc_balance_v1', 'full_flavour'):
+        raise ValueError('expected a full-flavour balance')
+    states, partners = catalog(ROOT/'config/heavy-catalog.json')
+    expected = {(c, t, u) for c in range(12) for t in TRIGGERS for u in TUNES}
+    groups = {}
+    for group in data['observables']:
+        key = group['class_id'], group['trigger_pdg'], group['tune']
+        c, t, _ = key
+        if type(c) is not int or type(t) is not int or key not in expected or key in groups:
+            raise ValueError(f'invalid or duplicate paper group for {key}')
+        missing = V1_GROUPS.keys() - group.keys()
+        if missing:
+            raise ValueError(f'missing paper metrics {sorted(missing)} for {key}')
+        species = group['species']
+        ids = [row['associate_pdg'] for row in species]
+        if (any(type(p) is not int for p in ids) or len(ids) != len(set(ids))
+                or set(ids) != partners[t].keys() or any(not PARTNERS.keys() <= r.keys() for r in species)):
+            raise ValueError(f'paper partner domain or metrics differ for {key}')
+        groups[key] = group
+    if groups.keys() != expected:
+        raise ValueError('missing paper groups')
+    remaining = {(c, u, sector, p, -p if sector == 'beauty' else p)
+                 for c in range(12) for u in TUNES for sector, (b, _) in SECTORS.items()
+                 for p in partners[b]}
+    for row in data['comparisons']:
+        cls, bp, mp = row['class_id'], row['baryon_associate_pdg'], row['meson_associate_pdg']
+        key = cls, row['tune'], row['sector'], bp, mp
+        if (any(type(i) is not int for i in (cls, bp, mp)) or key not in remaining
+                or not {'C', *TRIGGER_METRICS} <= row.keys()):
+            raise ValueError(f'invalid or duplicate paper comparison or missing metric for {key}')
+        remaining.remove(key)
+    if remaining:
+        raise ValueError('missing paper comparisons')
+    return states, groups
 
 
 def records(saved):
     """Yield each quantity once, including both signs of the beauty comparison."""
     with gzip.open(saved.file(INPUT), 'rt') as stream:
-        data = json.load(stream)
+        data = json.load(stream, object_pairs_hook=unique_mapping)
     if data['source']['root_sha256'] != saved.manifest['files']['numerical/numerics.root']['sha256']:
         raise ValueError('balance and numerical parents differ')
+    _, groups = paper_groups(data)
     support = {}
-    for group in data['observables']:
+    for group in groups.values():
         key = group['tune'], group['class_id'], group['trigger_pdg']
-        for field, metric in GROUPS.items():
+        for field, metric in V1_GROUPS.items():
             yield key, metric.role, field, {}, group[field]
         for row in group['species']:
             pdg, state = row['associate_pdg'], row['support_status']

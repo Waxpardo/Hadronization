@@ -11,7 +11,7 @@ import json
 import math
 from pathlib import Path
 
-from pipeline.query import collection
+from pipeline.query import collection, model, support
 from pipeline.reduce import native
 
 
@@ -219,7 +219,6 @@ def _fine_cells(source, catalog, requested_pdg=None):
 
 
 def build_inventory(index_path, index_sha256, *, requested_pdg=None):
-    model = collection.q.model
     analysis_path = ROOT_DIR / "config/analysis-all-origin.json"
     analysis, analysis_sha = model.checked_analysis(analysis_path)
     binding = analysis["retained_heavy_catalog"]
@@ -320,7 +319,7 @@ def main():
     args = parser.parse_args()
     payload = build_inventory(args.index, args.index_sha256,
                               requested_pdg=args.pdg)
-    collection.r.atomic_json(args.output, payload, exclusive=True)
+    support.atomic_json(args.output, payload, exclusive=True)
     print("FINE_INVENTORY=" + str(args.output))
 
 

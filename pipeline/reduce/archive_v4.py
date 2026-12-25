@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from pipeline.query import support as query_support
 from . import projection as p, typed_nodes
 
 SCHEMA='hadronization_self_contained_typed_root_v4'
@@ -426,7 +427,7 @@ def write(value,output):
         if p.digest(recovered)!=p.digest(value):
             raise ValueError('v4 ROOT cold reconstruction differs')
         os.link(temporary,output)
-        p._reducer().fsync_directory(output.parent)
+        query_support.fsync_directory(output.parent)
     finally:
         if os.path.exists(temporary):os.unlink(temporary)
     return dict(schema=schema,path=str(output),root_sha256=root_sha,

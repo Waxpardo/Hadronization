@@ -4,27 +4,24 @@ import argparse
 from pathlib import Path
 import sys
 import tempfile
-import time
 
-try:
-    from . import collection as c
-except ImportError:
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("query_collection", Path(__file__).with_name("collection.py"))
-    c = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(c)
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from pipeline.query import collection, support
+from pipeline.query.publication import publish_directory
 
 
 def _digest(hist):
-    return c.cell_digest(c._cells(hist))
+    return collection.cell_digest(collection._cells(hist))
 
 
 def _native():
-    return c._native_merge()
+    return collection._native_merge()
 
 
 def _empty_like(hist, name):
-    return c._empty_like(hist, name)
+    return collection._empty_like(hist, name)
 
 
 def _component_name(family, block, part):
@@ -34,20 +31,20 @@ def _component_name(family, block, part):
 def _write_component(target, hist):
     # Fixed buffer preflight throws before ROOT can overflow; no giant clone.
     try:
-        _native().SerializedSize(hist, c.MAX_SPARSE_OBJECT_BYTES - 65536)
+        _native().SerializedSize(hist, collection.MAX_SPARSE_OBJECT_BYTES - 65536)
     except Exception as error:
         raise ValueError("sparse component serialization bound: " + str(error)) from error
     target.cd()
     if hist.Write(hist.GetName()) <= 0:
         raise ValueError("cannot write merged sparse object")
     size = target.GetKey(hist.GetName()).GetObjlen()
-    if size > c.MAX_SPARSE_OBJECT_BYTES:
+    if size > collection.MAX_SPARSE_OBJECT_BYTES:
         raise ValueError("merged sparse serialization exceeded bound")
     return size
 
 
 def merge(index_path, expected_sha256, output):
-    index = c.read(index_path, expected_sha256)
+    index = collection.read(index_path, expected_sha256)
     if index["layout"] != "SHARDED":
         raise ValueError("physical merge requires a sharded collection")
     output = Path(output).absolute()
@@ -55,9 +52,8 @@ def merge(index_path, expected_sha256, output):
         raise ValueError("merged collection destination already exists")
     output.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix="."+output.name+".stage-", dir=str(output.parent)))
-    ROOT = c._root()
-    layout = c.layout_for_index(index)
-    started = time.monotonic()
+    ROOT = collection._root()
+    layout = collection.layout_for_index(index)
     partitions = []
     native = _native()
     publication_started = False
@@ -70,7 +66,7 @@ def merge(index_path, expected_sha256, output):
             family_digests = {}
             objects = {}
             try:
-                for family in c.FAMILIES:
+                for family in collection.FAMILIES:
                     objects[family] = []
                     merged = None
                     baseline = None
@@ -108,25 +104,25 @@ def merge(index_path, expected_sha256, output):
                         if not source or source.IsZombie():
                             raise ValueError("cannot open merge source")
                         try:
-                            hist = c.read_sparse(source, "sparse_"+family)
-                            signature = c._geometry(hist, layout["sparse"][family])
+                            hist = collection.read_sparse(source, "sparse_"+family)
+                            signature = collection._geometry(hist, layout["sparse"][family])
                             if baseline is not None and baseline != signature:
                                 raise ValueError("merge geometry/dictionary differs")
                             baseline = signature
                             if merged is None:
                                 merged = [_empty_like(hist, _component_name(family, block, 0))
                                           for block in range(1, index["block_count"] + 1)]
-                            counts = c.member_entry_counts(native, source, family, shard["members"],
+                            counts = collection.member_entry_counts(native, source, family, shard["members"],
                                                            ordinal, index["block_count"], layout)
-                            if any(count > c.MAX_COMPONENT_FILLS for count in counts):
+                            if any(count > collection.MAX_COMPONENT_FILLS for count in counts):
                                 raise ValueError("single source exceeds sparse component fill bound")
-                            if any(old + count > c.MAX_COMPONENT_FILLS
+                            if any(old + count > collection.MAX_COMPONENT_FILLS
                                    for old, count in zip(entries, counts)):
                                 for block in range(1, index["block_count"] + 1):
                                     flush(block)
                             native.Accumulate(hist, merged, ordinal)
                             for block, count in enumerate(counts, 1):
-                                if any(m["tune_ordinal"] == ordinal and block in c.member_blocks(m)
+                                if any(m["tune_ordinal"] == ordinal and block in collection.member_blocks(m)
                                        for m in shard["members"]):
                                     entries[block-1] += int(count)
                                     sources[block-1].append(shard["ordinal"])
@@ -145,50 +141,48 @@ def merge(index_path, expected_sha256, output):
             if not source or source.IsZombie():
                 raise ValueError("cannot reopen merged sparse ROOT")
             try:
-                for family in c.FAMILIES:
-                    family_digests[family] = c.cell_digest(c.family_cells(
+                for family in collection.FAMILIES:
+                    family_digests[family] = collection.cell_digest(collection.family_cells(
                         source, family, {"sparse_objects": objects}))
             finally:
                 source.Close()
-            part = {"tune": tune, "families": list(c.FAMILIES),
-                    "root": c._fact(root_path), "cell_digests": family_digests,
+            part = {"tune": tune, "families": list(collection.FAMILIES),
+                    "root": collection._fact(root_path), "cell_digests": family_digests,
                     "sparse_objects": objects}
             # Use the same component-aware verifier as cold collection readers.
             check = dict(index, shards=[], partitions=[part])
-            c._verify_sparse_roots(check, layout)
+            collection._verify_sparse_roots(check, layout)
             partitions.append(part)
         merged_index = dict(index)
         merged_index["layout"] = "MERGED"
         merged_index["partitions"] = partitions
-        merged_index["merge_elapsed_seconds"] = time.monotonic() - started
         # File locators change on publication; scientific identity does not.
         for part in partitions:
             part["root"]["path"] = str(output / Path(part["root"]["path"]).name)
-        merged_index.pop("merge_elapsed_seconds")
-        stored_index = c.portable_index(merged_index, output / "index.json")
-        c.r.atomic_json(stage / "index.json", stored_index, exclusive=True)
-        independent = index["schema"] == c.INDEPENDENT_SCHEMA
+        stored_index = collection.portable_index(merged_index, output / "index.json")
+        support.atomic_json(stage / "index.json", stored_index, exclusive=True)
+        independent = index["schema"] == collection.INDEPENDENT_SCHEMA
         parent_path = Path(index_path).absolute()
         if independent:
             parent_path = parent_path.relative_to(output.parent)
-        receipt = {"schema": c.INDEPENDENT_MERGE_SCHEMA if independent else c.MERGE_SCHEMA,
+        receipt = {"schema": collection.INDEPENDENT_MERGE_SCHEMA if independent else collection.MERGE_SCHEMA,
                    "parent_index_path": str(parent_path),
                    "parent_index_sha256": expected_sha256,
-                   "merged_index_sha256": c.r.sha_file(stage / "index.json"),
+                   "merged_index_sha256": support.sha_file(stage / "index.json"),
                    "scientific_identity_sha256": index["scientific_identity_sha256"],
-                   "expected_sources_sha256": c.r.sha_bytes(
-                       c.r.canonical(index["sources"]).encode("ascii")),
+                   "expected_sources_sha256": support.sha_bytes(
+                       support.canonical(index["sources"]).encode("ascii")),
                    "partitions": stored_index["partitions"]}
-        c.r.atomic_json(stage / "merge-receipt.json", receipt, exclusive=True)
+        support.atomic_json(stage / "merge-receipt.json", receipt, exclusive=True)
         for path in stage.iterdir():
-            c.r.fsync_file(path)
-        c.r.fsync_directory(stage)
+            support.fsync_file(path)
+        support.fsync_directory(stage)
         publication_started = True
-        c.q.publish_directory(stage, output)
-        c.r.fsync_directory(output.parent)
-        c.verify_merge_lineage(output / "index.json", c.r.sha_file(output / "index.json"),
+        publish_directory(stage, output)
+        support.fsync_directory(output.parent)
+        collection.verify_merge_lineage(output / "index.json", support.sha_file(output / "index.json"),
                                output / "merge-receipt.json",
-                               c.r.sha_file(output / "merge-receipt.json"),
+                               support.sha_file(output / "merge-receipt.json"),
                                verification_output=output / "merge-verification.json")
         return output / "index.json"
     finally:
@@ -214,18 +208,18 @@ def main():
         if args.command == "build":
             path = merge(args.index, args.expected_index_sha256, args.output)
             print("MERGED_COLLECTION_INDEX="+str(path))
-            print("MERGED_COLLECTION_SHA256="+c.r.sha_file(path))
+            print("MERGED_COLLECTION_SHA256="+support.sha_file(path))
             print("MERGE_LINEAGE="+str(path.parent / "merge-receipt.json"))
-            print("MERGE_LINEAGE_SHA256="+c.r.sha_file(path.parent / "merge-receipt.json"))
+            print("MERGE_LINEAGE_SHA256="+support.sha_file(path.parent / "merge-receipt.json"))
             print("MERGE_VERIFICATION="+str(path.parent / "merge-verification.json"))
             print("MERGE_VERIFICATION_SHA256="+
-                  c.r.sha_file(path.parent / "merge-verification.json"))
+                  support.sha_file(path.parent / "merge-verification.json"))
         else:
-            index = c.read(args.index, args.expected_index_sha256,
+            index = collection.read(args.index, args.expected_index_sha256,
                            verify_roots=False)
             if index["layout"] != "MERGED":
                 raise ValueError("collection is not physically merged")
-            c.verify_merge_lineage(args.index, args.expected_index_sha256,
+            collection.verify_merge_lineage(args.index, args.expected_index_sha256,
                                    args.merge_receipt,
                                    args.merge_receipt_sha256,
                                    verification_output=args.verification_output)
@@ -233,7 +227,7 @@ def main():
             if args.verification_output is not None:
                 print("MERGE_VERIFICATION="+str(args.verification_output.absolute()))
                 print("MERGE_VERIFICATION_SHA256="+
-                      c.r.sha_file(args.verification_output.absolute()))
+                      support.sha_file(args.verification_output.absolute()))
     except (OSError, ValueError, KeyError, TypeError) as error:
         print("ERROR: "+str(error), file=sys.stderr)
         return 2

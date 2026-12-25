@@ -7,29 +7,20 @@ natural keys to transport rows; it does not evaluate observable formulas.
 """
 import hashlib
 import heapq
-import importlib.util
 import json
 import math
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 
-ROOT=Path(__file__).resolve().parents[2]
+from pipeline.query import collection, model
+from pipeline.reduce import family_products, native as n, projection as p
 
-def _load(name,path):
-    spec=importlib.util.spec_from_file_location(name,ROOT/path)
-    module=importlib.util.module_from_spec(spec)
-    sys.modules[name]=module
-    spec.loader.exec_module(module)
-    return module
+ROOT = Path(__file__).resolve().parents[2]
 
-p=_load('native_runner_projection','pipeline/reduce/projection.py')
-n=_load('native_runner_primitives','pipeline/reduce/native.py')
-family_products=_load('native_runner_family_products','pipeline/reduce/family_products.py')
 
 def sha(path):
     return p.file_digest(path)
@@ -690,9 +681,9 @@ def run_diagnostic(index_path,index_sha256,analysis_path,analysis_sha256,
     started=time.perf_counter()
     work=Path(work).absolute();work.mkdir(parents=True,exist_ok=True)
     if collection_api is None:
-        collection_api=(source.api if source is not None else
-            _load('native_runner_collection','pipeline/query/collection.py'))
-    if model_api is None:model_api=_load('native_runner_model','pipeline/query/model.py')
+        collection_api = source.api if source is not None else collection
+    if model_api is None:
+        model_api = model
     if source is None:
         source=n.NativeCollection(index_path,index_sha256,collection_api)
     elif (source.index_path != Path(index_path).absolute() or

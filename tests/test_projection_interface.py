@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 
+from pipeline.query import model as query_model, support as query_support
 from helpers import ROOT
 
 
@@ -44,9 +45,9 @@ class ProjectionInterfaceContract(unittest.TestCase):
             trigger_pdgs=[411,4122,521,5122],
             baryon_meson_trigger_pdgs=[411,521],
             signed_pdgs=[p for values in self.analysis['pair_query_registry']['associate_pdgs'].values() for p in values])
-        unused, pairs = self.p._query_model().state_registry(self.analysis)
+        unused, pairs = query_model.state_registry(self.analysis)
         h = 'a' * 64
-        lineage = dict(lossless_contract={'registries_sha256': self.p._reducer().analyzer_module().REGISTRIES_DIGEST},
+        lineage = dict(lossless_contract={'registries_sha256': query_support.analyzer_module().REGISTRIES_DIGEST},
             block_assignment={'count': 10}, campaign={'id': 'TEST', 'descriptor_sha256': h},
             accepted_manifest={'sha256': h}, analysis_plan={'sha256': h}, shard_map={'sha256': h},
             shards=[{'receipt_scientific_identity_sha256': h}], sources=[])
@@ -81,7 +82,7 @@ class ProjectionInterfaceContract(unittest.TestCase):
         self.assertTrue({5212,-5212,5312,-5312,5322,-5322} <=
                         {p['associate_pdg'] for p in pairs})
         # Frozen input eligibility remains readable without restricting the new scope.
-        self.assertTrue(any(abs(p['associate_pdg'])==5212 for p in self.p._query_model().state_registry(self.analysis)[1]))
+        self.assertTrue(any(abs(p['associate_pdg'])==5212 for p in query_model.state_registry(self.analysis)[1]))
         density=[o for o in value['observables'] if o['quantity']=='dphi_density_per_trigger']
         self.assertTrue(density)
         self.assertTrue(all(o['output_units']=='per_trigger_per_radian' for o in density))
@@ -511,7 +512,7 @@ class ProjectionInterfaceContract(unittest.TestCase):
             self.presentation['selection_definitions']['profiles'] = copy.deepcopy(self.analysis['profiles'])
         self.selection['profile_id'] = self.analysis['profiles'][profile_index]['id']
         req, value, unused = self.result_fixture()
-        model = self.p._query_model()
+        model = query_model
         plans = model.primitive_routes(self.analysis, self.analysis, 'aligned_sparse')
         names = ['sparse:activity', 'sparse:pairs', 'sparse:triggers'] + [
             'tree:' + name for name in ('events', 'sources', 'source_blocks', 'event_ranges',
@@ -597,7 +598,7 @@ class ProjectionInterfaceContract(unittest.TestCase):
     def test_source_dto_and_plot_phase_a_policy_parity(self):
         spec = importlib.util.spec_from_file_location('policy_plot', ROOT / 'pipeline/plot/run.py')
         plot = importlib.util.module_from_spec(spec); spec.loader.exec_module(plot)
-        model = self.p._query_model()
+        model = query_model
         inclusive = copy.deepcopy(self.analysis['profiles'][0])
         ordered = dict(id='ordered_minima',trigger_pt=dict(operator='>=',value=1.0),
                        associate_pt=dict(operator='>=',value=.15),relative_pt=None)

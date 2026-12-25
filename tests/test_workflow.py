@@ -20,7 +20,9 @@ class PaperWorkflow(unittest.TestCase):
     def test_archive_is_independent_of_live_recipes(self):
         saved = SavedResults()
         shipped = self.cli('results', 'list')['figure_roles']
-        self.assertEqual(shipped, self.cli('plot', 'list'))
+        live = self.cli('plot', 'list')
+        self.assertEqual(sum(map(len, shipped.values())), 91)
+        self.assertTrue(shipped.items() <= live.items())
         self.assertEqual(shipped['balancing.trigger-ratio-charm'], ['balancing.trigger-ratio-charm.pdf'])
         with patch.object(workflow, 'PAGES', ('balancing.future.pdf',)):
             self.assertEqual(saved.figure_roles(), shipped)

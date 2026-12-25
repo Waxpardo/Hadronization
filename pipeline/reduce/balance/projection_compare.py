@@ -10,7 +10,7 @@ from .estimator import K, Series, ratio, variance
 from .observables import class_bounds
 from .projections import AXES, RATIOS, REFERENCES, SPECTRA, ZERO, complements, estimate
 from pipeline.analyze.selection import selection
-from pipeline.dataset import ROOT
+from pipeline.files import ROOT
 
 IDENTITIES = {
     'multiplicity': ('activity', 'bin'),
@@ -96,27 +96,40 @@ def _comparison(a, b, operation, screen=None):
     return value, se, 'AVAILABLE' if se else 'AVAILABLE_ZERO_DISPERSION', '|'.join(reasons)
 
 
+def contrast(table, a, b, operation):
+    """Apply the saved table's denominator policy in both figures and CSVs."""
+    left, right = _series(a), _series(b)
+    if table == 'baryon_meson' and operation is ratio:
+        right = _reference_ratio(right)
+    return _comparison(left, right, operation, _screen(b) if operation is ratio else None)
+
+
+def index_table(table, rows, windows):
+    """Require one row per declared projection identity, including empty bins."""
+    fields = IDENTITIES[table]
+    indexed = {}
+    for row in rows:
+        key = tuple(row[f] for f in fields)
+        types = (str if f in ('activity', 'axis', 'component', 'quantity') else int for f in fields)
+        if any(type(value) is not typ for value,typ in zip(key,types)):
+            raise ValueError('invalid projection identity type')
+        if key in indexed:
+            raise ValueError('duplicate projection identity')
+        indexed[key] = row
+    expected = DOMAIN.get(table)
+    if table == 'spectra' and windows.eta_flow:
+        expected = expected | {(p,'eta',i) for p in SPECTRA for i in (100,101)}
+    if expected is not None and indexed.keys() != expected:
+        raise ValueError('inconsistent '+table+' domain')
+    return indexed
+
+
+
 def _index(data, size, windows):
     blocks = data['block_events']
     if len(blocks) != K or any(type(n) is not int or n < 0 for n in blocks) or sum(blocks) != size:
         raise ValueError('invalid projection block exposures')
-    by_table = {}
-    for table, fields in IDENTITIES.items():
-        indexed = {}
-        for row in data[table]:
-            key = tuple(row[f] for f in fields)
-            types = (str if f in ('activity', 'axis', 'component', 'quantity') else int for f in fields)
-            if any(type(value) is not typ for value,typ in zip(key,types)):
-                raise ValueError('invalid projection identity type')
-            if key in indexed:
-                raise ValueError('duplicate projection identity')
-            indexed[key] = row
-        expected = DOMAIN.get(table)
-        if table == 'spectra' and windows.eta_flow:
-            expected = expected | {(p,'eta',i) for p in SPECTRA for i in (100,101)}
-        if expected is not None and indexed.keys() != expected:
-            raise ValueError('inconsistent '+table+' domain')
-        by_table[table] = indexed
+    by_table = {table: index_table(table, data[table], windows) for table in IDENTITIES}
     hist = by_table['multiplicity']
     expected_activity = {'a15_'+k for k in windows.marginals}
     if {k[0] for k in hist} != expected_activity:
@@ -166,18 +179,14 @@ def export(document, reference, path):
                     for key in sorted(ref[table].keys() | current[table].keys()):
                         a = current[table].get(key, zero)
                         b = ref[table].get(key, ref_zero)
-                        left, right = _series(a), _series(b)
                         row = dict(zip(fields,key), tune=name, reference=reference, table=table,
-                                   tune_center=left.center, reference_center=right.center,
+                                   tune_center=a['center'], reference_center=b['center'],
                                    tune_support=a['support_status'], reference_support=b['support_status'],
-                                   tune_center_status=left.center_status, reference_center_status=right.center_status,
-                                   tune_uncertainty_status=left.uncertainty_status,
-                                   reference_uncertainty_status=right.uncertainty_status)
+                                   tune_center_status=a['center_status'], reference_center_status=b['center_status'],
+                                   tune_uncertainty_status=a['uncertainty_status'],
+                                   reference_uncertainty_status=b['uncertainty_status'])
                         for label, operation in [('difference', _difference), ('ratio', ratio)]:
-                            ref_value = (_reference_ratio(right) if table == 'baryon_meson'
-                                         and operation is ratio else right)
-                            values = _comparison(left, ref_value, operation,
-                                                 _screen(b) if operation is ratio else None)
+                            values = contrast(table, a, b, operation)
                             row.update(zip((label, label+'_se', label+'_status', label+'_reasons'), values))
                         if 'class_id' in row:
                             for prefix, label in (('', name), ('reference_', reference)):

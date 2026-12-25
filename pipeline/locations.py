@@ -6,151 +6,200 @@ import re
 from pathlib import Path
 import sys
 
-from pipeline.dataset import sha as _sha
+from pipeline.files import ROOT, read_json, sha as _sha
 
-ROOT=Path(__file__).resolve().parents[1]
-SCHEMA='hadronization_locations_v1'
-METADATA_ANCHORS={'data/bulk-storage.json':'b423130aa716a0226b75b64c3d6365d21458f60d2de4e89bc9dbec0c529d3195',
-                  'data/campaign.json':'abb02e9317ed18360e518fb02a7aa2976c3e4179665c7f3357e91290a6652cb8',
-                  'data/attempts.csv':'c550fffb652d0ff71945ee128cfc8fe475d9b1d64433454e9073fd2076c5d8d9'}
-DEFAULTS={'results':'data/results','raw':'data/raw','analyzed':'data/analyzed/HF_RUN3_V1',
-          'query_bulk':'data/query','merged':'data/merged-root','scratch':'scratch'}
-EXTRA={'historical_bundle'}
+SCHEMA = 'hadronization_locations_v1'
+METADATA_ANCHORS = {
+    'data/bulk-storage.json': 'b423130aa716a0226b75b64c3d6365d21458f60d2de4e89bc9dbec0c529d3195',
+    'data/campaign.json': 'abb02e9317ed18360e518fb02a7aa2976c3e4179665c7f3357e91290a6652cb8',
+    'data/attempts.csv': 'c550fffb652d0ff71945ee128cfc8fe475d9b1d64433454e9073fd2076c5d8d9',
+}
+DEFAULTS = {
+    'results': 'data/results',
+    'raw': 'data/raw',
+    'analyzed': 'data/analyzed/HF_RUN3_V1',
+    'query_bulk': 'data/query',
+    'merged': 'data/merged-root',
+    'scratch': 'scratch',
+}
+EXTRA = {'historical_bundle'}
 
 
 def registry(root=ROOT):
-    explicit='HADRONIZATION_LOCATIONS' in os.environ
-    path=Path(os.environ.get('HADRONIZATION_LOCATIONS',str(root/'config/locations.local.json')))
-    if not path.is_absolute():path=root/path
-    if path.is_symlink():raise ValueError('locations registry must be a regular file')
-    if not path.exists():
-        if explicit:raise ValueError('explicit locations registry is missing: '+str(path))
-        return {'schema':SCHEMA,'locations':{}}
-    if not path.is_file():raise ValueError('locations registry must be a regular file')
-    def unique(pairs):
-        value={}
-        for k,v in pairs:
-            if k in value:raise ValueError('duplicate locations registry key: '+k)
-            value[k]=v
-        return value
-    value=json.loads(path.read_text(encoding='utf-8'),object_pairs_hook=unique)
-    if not isinstance(value,dict) or set(value)!={'schema','locations'} or value['schema']!=SCHEMA or not isinstance(value['locations'],dict) or set(value['locations'])-(set(DEFAULTS)|EXTRA):raise ValueError('locations registry schema differs')
-    for key,item in value['locations'].items():
-        if not isinstance(item,str) or not item.strip() or '\0' in item or '://' in item:raise ValueError('invalid location: '+key)
+    override = os.environ.get('HADRONIZATION_LOCATIONS')
+    path = root / (override if override is not None else 'config/locations.local.json')
+    if not path.is_symlink() and not path.exists():
+        if override is not None:
+            raise ValueError(f'explicit locations registry is missing: {path}')
+        return {'schema': SCHEMA, 'locations': {}}
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('locations registry must be a regular file')
+    value = read_json(path)
+    if (not isinstance(value, dict) or set(value) != {'schema', 'locations'}
+            or value['schema'] != SCHEMA or not isinstance(value['locations'], dict)
+            or set(value['locations']) - (set(DEFAULTS) | EXTRA)):
+        raise ValueError('locations registry schema differs')
+    for key, name in value['locations'].items():
+        if not isinstance(name, str) or not name.strip() or '\0' in name or '://' in name:
+            raise ValueError('invalid location: ' + key)
     return value
 
 
-def location(name,root=ROOT):
-    if name not in DEFAULTS and name not in EXTRA:raise ValueError('unknown location: '+name)
-    value=registry(root)['locations'].get(name,DEFAULTS.get(name))
-    if value is None:return None
-    path=Path(value).expanduser()
-    return path if path.is_absolute() else root/path
+def _resolve(name, base, overrides):
+    if name not in DEFAULTS and name not in EXTRA:
+        raise ValueError('unknown location: ' + name)
+    value = overrides.get(name, DEFAULTS.get(name))
+    return None if value is None else base / Path(value).expanduser()
+
+
+def location(name, root=ROOT):
+    return _resolve(name, root, registry(root)['locations'])
 
 
 def _safe_relative(name):
-    p=Path(name)
-    if p.is_absolute() or '..' in p.parts or p.as_posix()!=name or name in ('','.'):raise ValueError('unsafe retained member path')
-    return p
+    path = Path(name)
+    if path.is_absolute() or '..' in path.parts or path.as_posix() != name or name in ('', '.'):
+        raise ValueError('unsafe retained member path')
+    return path
 
 
 def _metadata(root):
-    for name,pin in METADATA_ANCHORS.items():
-        if _sha(root/_safe_relative(name))!=pin:raise ValueError('retained metadata differs: '+name)
-    contract=json.loads((root/'data/bulk-storage.json').read_text());pins=contract['inventory_pins']
-    for name,pin in pins.items():
-        path=root/_safe_relative(name)
-        if _sha(path)!=pin:raise ValueError('retained metadata differs: '+name)
+    def verify(pins):
+        for name, pin in pins.items():
+            if _sha(root / _safe_relative(name)) != pin:
+                raise ValueError('retained metadata differs: ' + name)
+
+    verify(METADATA_ANCHORS)
+    contract = read_json(root / 'data/bulk-storage.json')
+    verify(contract['inventory_pins'])
     return contract
 
 
 def _verify_execution_attestations(saved):
-    """Check the exact external reducer inputs recorded by the pinned package."""
-    package=json.loads(saved.file('numerical/package-manifest.json').read_text())
+    package = read_json(saved.file('numerical/package-manifest.json'))
     return verify_records(package['execution_attestation'])
+
+
+def _verified_input(path, pin, label):
+    if not path.is_absolute() or not isinstance(pin, str) or not re.fullmatch('[0-9a-f]{64}', pin):
+        raise ValueError('invalid ' + label)
+    if not path.is_file() or _sha(path) != pin:
+        raise ValueError(f'missing or changed {label}: {path}')
 
 
 def verify_records(records):
     """Bind every input and the sharded parent before invoking the reducer."""
-    required={'collection_index','expected_sources','site_work','collector_closure','merge_receipt','merge_verification'}
-    if not isinstance(records,list) or len(records)!=len(required):raise ValueError('execution attestation domain differs')
-    by_role={}
+    roles = {'collection_index', 'expected_sources', 'site_work', 'collector_closure',
+             'merge_receipt', 'merge_verification'}
+    if not isinstance(records, list) or len(records) != len(roles):
+        raise ValueError('execution attestation domain differs')
+    by_role = {}
     for item in records:
-        if not isinstance(item,dict) or item.get('role') not in required or item['role'] in by_role:raise ValueError('execution attestation role differs')
-        path=Path(item['locator']);pin=item['sha256']
-        if not path.is_absolute() or not isinstance(pin,str) or not re.fullmatch(r'[0-9a-f]{64}',pin):raise ValueError('invalid execution attestation')
-        if not path.is_file() or _sha(path)!=pin:raise ValueError('missing or changed execution attestation: '+str(path))
-        by_role[item['role']]=item
-    if set(by_role)!=required:raise ValueError('execution attestation domain differs')
-    receipt=json.loads(Path(by_role['merge_receipt']['locator']).read_text())
-    parent=Path(receipt['parent_index_path']);pin=receipt['parent_index_sha256']
-    if (not parent.is_absolute() or not isinstance(pin,str) or not re.fullmatch(r'[0-9a-f]{64}',pin)
-            or receipt['merged_index_sha256']!=by_role['collection_index']['sha256']):raise ValueError('merge parent binding differs')
-    if not parent.is_file() or _sha(parent)!=pin:raise ValueError('missing or changed merge parent index: '+str(parent))
-    return {'attestations':len(by_role),'parent_index':str(parent),'parent_index_sha256':pin}
+        if not isinstance(item, dict) or item.get('role') not in roles or item['role'] in by_role:
+            raise ValueError('execution attestation role differs')
+        _verified_input(Path(item['locator']), item['sha256'], 'execution attestation')
+        by_role[item['role']] = item
+    receipt = read_json(Path(by_role['merge_receipt']['locator']))
+    if receipt['merged_index_sha256'] != by_role['collection_index']['sha256']:
+        raise ValueError('merge parent binding differs')
+    parent = Path(receipt['parent_index_path'])
+    pin = receipt['parent_index_sha256']
+    _verified_input(parent, pin, 'merge parent index')
+    return dict(attestations=len(by_role), parent_index=str(parent), parent_index_sha256=pin)
 
 
-def _verify_inputs(root,full_hash):
-    contract=_metadata(root);raw=location('raw',root);analyzed=location('analyzed',root);query=location('query_bulk',root);merged=location('merged',root)
+def _workspace_path(shard):
+    original = Path(shard['workspace_manifest']['path'])
+    parts = original.parts
+    if (not original.is_absolute() or '..' in parts or len(parts) < 4
+            or type(shard.get('ordinal')) is not int or parts[-4] != f"shard-{shard['ordinal']:04d}"
+            or not re.fullmatch(r'attempt-[0-9]+', parts[-3])
+            or parts[-2:] != ('workspace', 'manifest.json')):
+        raise ValueError('query source index locator differs')
+    return Path(*parts[-4:])
+
+
+def _verify_inputs(root, full_hash):
     from pipeline.results import SavedResults
-    admission=_verify_execution_attestations(SavedResults('published'))
-    ai=json.loads((root/'data/analyzed-inventory.json').read_text());index=json.loads((root/'data/merged/index.json').read_text())
-    counts={'raw':0,'analyzed':0,'analyzed_receipts':0,'query_workspaces':0,'query_members':0,'merged':0};total=0
-    def check(path,record,label):
+
+    contract = _metadata(root)
+    overrides = registry(root)['locations']
+    paths = {key: _resolve(key, root, overrides) for key in DEFAULTS}
+    admission = _verify_execution_attestations(SavedResults('published'))
+    analysis = read_json(root / 'data/analyzed-inventory.json')
+    index = read_json(root / 'data/merged/index.json')
+    counts = dict(raw=0, analyzed=0, analyzed_receipts=0, query_workspaces=0, query_members=0, merged=0)
+    total = 0
+
+    def check(path, record, kind, *, manifest=False):
         nonlocal total
-        if not path.is_file() or path.stat().st_size!=record['bytes']:raise ValueError('missing or wrong-size '+label+': '+str(path))
-        if full_hash and _sha(path)!=record['sha256']:raise ValueError('checksum differs '+label+': '+str(path))
-        total+=record['bytes']
-    with (root/'data/raw_manifest.jsonl').open() as stream:
+        if not path.is_file() or path.stat().st_size != record['bytes']:
+            raise ValueError(f'missing or wrong-size {kind}: {path}')
+        if (full_hash or manifest) and _sha(path) != record['sha256']:
+            raise ValueError(f'checksum differs {kind}: {path}')
+        total += record['bytes']
+        counts[kind] += 1
+
+    with (root / 'data/raw_manifest.jsonl').open() as stream:
         for line in stream:
-            item=json.loads(line);check(raw/_safe_relative(item['raw_storage_key']),{'bytes':item['bytes'],'sha256':item['raw_sha256']},'raw');counts['raw']+=1
-    for item in ai['files']:
-        for key,counter in (('root','analyzed'),('receipt','analyzed_receipts')):
-            rec=item[key];check(analyzed/_safe_relative(rec['name']),rec,'analyzed '+key);counts[counter]+=1
+            item = json.loads(line)
+            check(paths['raw'] / _safe_relative(item['raw_storage_key']),
+                  dict(bytes=item['bytes'], sha256=item['raw_sha256']), 'raw')
+    for item in analysis['files']:
+        for field, kind in (('root', 'analyzed'), ('receipt', 'analyzed_receipts')):
+            record = item[field]
+            check(paths['analyzed'] / _safe_relative(record['name']), record, kind)
     for shard in index['shards']:
-        original=Path(shard['workspace_manifest']['path'])
-        parts=original.parts
-        if (not original.is_absolute() or '..' in parts or len(parts)<4 or type(shard.get('ordinal')) is not int
-                or parts[-4]!=f"shard-{shard['ordinal']:04d}" or not re.fullmatch(r'attempt-[0-9]+',parts[-3])
-                or parts[-2:]!=('workspace','manifest.json')):raise ValueError('query source index locator differs')
-        rel=Path(*parts[-4:])
-        manifest=query/rel;record=shard['workspace_manifest'];check(manifest,record,'query workspace manifest')
-        # The small workspace manifest is always hashed before using its members.
-        if _sha(manifest)!=record['sha256']:raise ValueError('query workspace manifest digest differs')
-        doc=json.loads(manifest.read_text());seen=set()
-        for item in doc['artifacts']:
-            name=item['path'];relative=_safe_relative(name)
-            if name in seen:raise ValueError('duplicate query workspace member')
-            seen.add(name);check(manifest.parent/relative,item,'query member');counts['query_members']+=1
-        counts['query_workspaces']+=1
+        manifest = paths['query_bulk'] / _workspace_path(shard)
+        check(manifest, shard['workspace_manifest'], 'query_workspaces', manifest=True)
+        seen = set()
+        for item in read_json(manifest)['artifacts']:
+            relative = _safe_relative(item['path'])
+            if relative in seen:
+                raise ValueError('duplicate query workspace member')
+            seen.add(relative)
+            check(manifest.parent / relative, item, 'query_members')
     for part in index['partitions']:
-        rec=part['root'];check(merged/Path(rec['path']).name,rec,'merged');counts['merged']+=1
-    expected=contract['planes']
-    if counts['raw']!=expected['raw']['root_files'] or counts['analyzed']!=expected['analyzed']['root_files'] or counts['query_workspaces']!=expected['query']['root_files'] or counts['merged']!=expected['merged']['root_files']:
-        raise ValueError('retained input counts differ')
-    return {'scope':'sha256_all_members' if full_hash else 'presence_size_and_query_manifest_hashes', 'counts':counts,'declared_member_bytes':total,'bulk_root_hashes_verified':bool(full_hash),'execution_admission':admission}
+        record = part['root']
+        check(paths['merged'] / Path(record['path']).name, record, 'merged')
+
+    for plane in ('raw', 'analyzed', 'query', 'merged'):
+        key = 'query_workspaces' if plane == 'query' else plane
+        if counts[key] != contract['planes'][plane]['root_files']:
+            raise ValueError('retained input counts differ')
+    scope = 'sha256_all_members' if full_hash else 'presence_size_and_query_manifest_hashes'
+    return dict(scope=scope, counts=counts, declared_member_bytes=total,
+                bulk_root_hashes_verified=bool(full_hash), execution_admission=admission)
 
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(prog='hadronization data',description='Inspect retained current-sample locations and identities.')
-    commands=parser.add_subparsers(dest='command',required=True)
-    commands.add_parser('inspect',help='show current locations and independent identity pins')
-    verify=commands.add_parser('verify',help='verify retained results, metadata or input presence')
-    verify.add_argument('--scope',choices=('results','metadata','inputs'),default='results')
-    verify.add_argument('--hash-inputs',action='store_true',help='also read and SHA-256 every large input; potentially very slow')
-    args=parser.parse_args(argv)
+    parser = argparse.ArgumentParser(prog='hadronization data', description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('inspect', help='show current locations and independent identity pins')
+    verify = commands.add_parser('verify', help='verify retained results, metadata or input presence')
+    verify.add_argument('--scope', choices=('results', 'metadata', 'inputs'), default='results')
+    verify.add_argument('--hash-inputs', action='store_true', help='also hash large inputs (slow)')
+    args = parser.parse_args(argv)
     try:
-        if args.command=='inspect':
-            contract=_metadata(ROOT)
-            result={'schema':'hadronization_retained_locations_report_v1','locations':{k:str(location(k)) if location(k) else None for k in sorted(set(DEFAULTS)|EXTRA)},'campaign':contract['campaign'],'inventory_pins':contract['inventory_pins'],'identity_policy':'locations do not change pinned scientific content'}
-        elif args.scope=='results':
-            if args.hash_inputs:raise ValueError('--hash-inputs applies only to inputs')
-            from pipeline.results import SavedResults,PUBLISHED_SHA256
-            saved=SavedResults('published');result={'scope':'exact_results_member_sha256','manifest_sha256':PUBLISHED_SHA256,'verified_files':saved.verify_bytes()}
-        elif args.scope=='metadata':
-            if args.hash_inputs:raise ValueError('--hash-inputs applies only to inputs')
-            result={'scope':'pinned_retained_metadata_sha256','pins':_metadata(ROOT)['inventory_pins']}
-        else:result=_verify_inputs(ROOT,args.hash_inputs)
-        print(json.dumps(result,indent=2,sort_keys=True));return 0
-    except (OSError,ValueError,TypeError,KeyError,json.JSONDecodeError) as error:
-        print('ERROR: '+str(error),file=sys.stderr);return 2
+        if args.command == 'inspect':
+            contract = _metadata(ROOT)
+            paths = registry()['locations']
+            resolved = {k: _resolve(k, ROOT, paths) for k in sorted(set(DEFAULTS) | EXTRA)}
+            result = dict(schema='hadronization_retained_locations_report_v1', locations=resolved,
+                          campaign=contract['campaign'], inventory_pins=contract['inventory_pins'],
+                          identity_policy='locations do not change pinned scientific content')
+        elif args.scope == 'inputs':
+            result = _verify_inputs(ROOT, args.hash_inputs)
+        elif args.hash_inputs:
+            raise ValueError('--hash-inputs applies only to inputs')
+        elif args.scope == 'metadata':
+            result = dict(scope='pinned_retained_metadata_sha256', pins=_metadata(ROOT)['inventory_pins'])
+        else:
+            from pipeline.results import SavedResults, PUBLISHED_SHA256
+            result = dict(scope='exact_results_member_sha256', manifest_sha256=PUBLISHED_SHA256,
+                          verified_files=SavedResults('published').verify_bytes())
+        print(json.dumps(result, indent=2, sort_keys=True, default=str))
+        return 0
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print('ERROR: ' + str(error), file=sys.stderr)
+        return 2

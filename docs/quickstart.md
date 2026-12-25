@@ -60,6 +60,14 @@ numerical content and the original canvases with a compatible renderer.
 Set `FIGURE_SHA` to the digest printed after rendering. Use the same input package when verifying. ROOT pages need a compiler, ROOT and PyROOT. The signed-count pages use Matplotlib. Ghostscript and Poppler check the final PDFs and their matched 300 dpi PNGs.
 
 ```sh
+./hadronization doctor --task figures
+./hadronization plot render --page balancing.trigger-ratio-charm --output "$WORK/ratio"
+./hadronization plot verify "$WORK/ratio" --figure-sha "$FIGURE_SHA"
+```
+
+To combine both kinds of pages, allow time for ROOT validation. Update `FIGURE_SHA` with the digest of the new render before verifying.
+
+```sh
 ./hadronization doctor --task render
 ./hadronization plot render --page multiplicity.composite --page balancing.trigger-ratio-charm \
   --output "$WORK/selected"

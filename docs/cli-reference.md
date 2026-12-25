@@ -4,6 +4,8 @@
 
 Run commands from a Git checkout. `./hadronization` dispatches to the stage parsers below. `--help` and `-h` print usage and exit without starting scientific work. Parser defaults are relative to the repository unless stated otherwise.
 
+Use `./hadronization run --help` for tune studies and `./hadronization run --replay --help` for the reference analysis. `--check` reports checkout state along with the inventory. A source export can check inputs. A fresh or resumed raw replay requires a clean committed checkout.
+
 Options marked **required** need an explicit value. A boolean flag takes no value. Repeatable options append one value per occurrence. Lists consume one or more values. Every SHA option requires the independent expected digest of the named object.
 
 A read-only command can still import Python modules. Python can create bytecode caches unless `PYTHONDONTWRITEBYTECODE=1`. A cache-mutating verifier preserves its scientific inputs. The [workflow](workflow.md) supplies ordered operational examples and prerequisites.

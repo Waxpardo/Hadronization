@@ -13,6 +13,8 @@ import tempfile
 from types import SimpleNamespace
 
 from pipeline.query import collection as collection_api
+from pipeline.query import support as query_support
+from pipeline.query.publication import publish_directory
 from . import accounting, archive, archive_v4, family_products, native, native_runner
 from . import native_v4, native_v4_result, projection as p
 
@@ -25,8 +27,8 @@ PACKAGE_SCHEMA = 'hadronization_public_v4_portable_package_v1'
 
 def _json(path, expected_sha, label):
     path = Path(path).absolute()
-    p._reducer().reject_symlink_components(path, label)
-    p._reducer().regular_file(path, label)
+    query_support.reject_symlink_components(path, label)
+    query_support.regular_file(path, label)
     p.validate(expected_sha, 'Digest', label + ' SHA-256')
     if p.file_digest(path) != expected_sha:
         raise ValueError(label + ' differs from independently pinned SHA-256')
@@ -40,8 +42,8 @@ def _analysis_path(path, expected_sha):
     p.validate(expected_sha, 'Digest', 'requested analysis SHA-256')
     candidates = (LEGACY_ANALYSIS, ANALYSIS)
     for candidate in candidates:
-        p._reducer().reject_symlink_components(candidate, 'shipped analysis')
-        p._reducer().regular_file(candidate, 'shipped analysis')
+        query_support.reject_symlink_components(candidate, 'shipped analysis')
+        query_support.regular_file(candidate, 'shipped analysis')
     matches = [candidate for candidate in candidates
                if p.file_digest(candidate) == expected_sha]
     if len(matches) != 1:
@@ -98,8 +100,8 @@ def _package_file(package, name, fact):
             any(part in ('', '.', '..') for part in Path(name).parts)):
         raise ValueError('portable package has an unsafe required locator')
     path = package / name
-    p._reducer().reject_symlink_components(path, 'portable package artifact')
-    p._reducer().regular_file(path, 'portable package artifact')
+    query_support.reject_symlink_components(path, 'portable package artifact')
+    query_support.regular_file(path, 'portable package artifact')
     if (set(fact) != {'sha256', 'bytes'} or type(fact['bytes']) is not int or
             fact['bytes'] < 0 or path.stat().st_size != fact['bytes'] or
             p.file_digest(path) != fact['sha256']):
@@ -109,7 +111,7 @@ def _package_file(package, name, fact):
 
 def _real_directory(path, label):
     path = Path(path).absolute()
-    p._reducer().reject_symlink_components(path, label)
+    query_support.reject_symlink_components(path, label)
     if not path.is_dir() or path.is_symlink():
         raise ValueError(label + ' must be an existing nonsymlink directory')
     return path
@@ -479,7 +481,7 @@ def run_independent(directory, definition, revision):
         _write(prepared/'numerical-report.json',report)
         root.rename(prepared/'numerics.root')
         products.rename(prepared/'family-products')
-        collection_api.q.publish_directory(prepared,output)
+        publish_directory(prepared, output)
     return {path.relative_to(directory).as_posix():dataset.sha(path)
             for path in output.rglob('*') if path.is_file()}
 
@@ -489,7 +491,7 @@ def run(args):
     os.environ['TMPDIR'] = str(work_root)
     tempfile.tempdir = None
     output = Path(args.output_dir).absolute()
-    p._reducer().reject_symlink_components(output, 'v4 output directory')
+    query_support.reject_symlink_components(output, 'v4 output directory')
     _real_directory(output.parent, 'v4 output parent')
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -729,8 +731,8 @@ def _verify(args):
         raise ValueError('public v4 observed build/receipt differs')
     if not portable:
         binary = Path(ledger['build_receipt']['binary_path'])
-        p._reducer().reject_symlink_components(binary, 'v4 native binary')
-        p._reducer().regular_file(binary, 'v4 native binary')
+        query_support.reject_symlink_components(binary, 'v4 native binary')
+        query_support.regular_file(binary, 'v4 native binary')
         if p.file_digest(binary) != ledger['build_receipt']['binary_sha256']:
             raise ValueError('public v4 observed binary differs')
         _verify_source_snapshot(ledger)

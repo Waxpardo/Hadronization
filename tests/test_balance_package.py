@@ -1,23 +1,29 @@
 import gzip
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from pipeline.plot import balance as workflow
-from pipeline.plot.balance import INPUT, PAGES, ROLE, TABLES, digest
+from pipeline.plot.balance import INPUT, PAPER_PAGES, ROLE, TABLES, digest
 from pipeline.plot import run as plot
+from pipeline.reduce.balance import observables
 from pipeline.results import SavedResults
 
 
 class BalanceFigures(unittest.TestCase):
+    def test_archived_page_list_needs_no_live_renderer(self):
+        with patch.dict(sys.modules, {"pipeline.plot.balance": None}):
+            self.assertEqual(SavedResults().roles()[ROLE], list(PAPER_PAGES))
+
     def test_bound_companion_and_table_tampering(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ('pdfs', 'pngs', 'tables'):
                 (root/name).mkdir()
-            for page in PAGES:
+            for page in PAPER_PAGES:
                 (root/'pdfs'/page).write_bytes(b'pdf')
                 (root/'pngs'/Path(page).with_suffix('.png')).write_bytes(b'png')
             source = dict(root_sha256='physical', numerical_package_manifest_sha256='numerical',
@@ -30,6 +36,10 @@ class BalanceFigures(unittest.TestCase):
             with patch.object(workflow, 'table_rows', return_value=tables), \
                     patch.object(workflow, 'standardized', return_value=tables['standardized']):
                 workflow.verify_members(root, record, 'physical', 'numerical')
+                for pages in (record['pages'][1:], record['pages'][1:]+[record['pages'][1]],
+                              record['pages'][1:]+['balancing.new.pdf']):
+                    with self.assertRaisesRegex(ValueError, 'binding differs'):
+                        workflow.verify_members(root, dict(record, pages=pages), 'physical', archived=True)
                 with self.assertRaisesRegex(ValueError, 'collection pins differ'):
                     workflow.verify_members(root, record, 'physical', collection_sha='new-merge')
                 with patch.object(workflow, 'source_pins', return_value={'presentation': 'changed'}):
@@ -50,14 +60,25 @@ class BalanceFigures(unittest.TestCase):
         saved = SavedResults()
         info = json.loads(saved.file('figures/manifest.json').read_bytes())
         archived = saved.roles()[ROLE]
-        self.assertEqual(archived, list(PAGES))
-        self.assertEqual(len(info['image_pairs']), 71+len(PAGES))
+        self.assertEqual(archived, list(PAPER_PAGES))
+        self.assertEqual(len(info['image_pairs']), 91)
         self.assertEqual(archived, info['balance']['pages'])
         self.assertNotIn('balance', saved.plot_inputs(['multiplicity.composite']))
         self.assertEqual(digest(saved.plot_inputs([ROLE])['balance']), info['balance']['sha256'])
-        workflow.verify_members(saved.directory/'figures', info['balance'],
-                                info['numerics_root']['sha256'], saved.manifest['numerical_manifest_sha256'],
-                                archived=True)
+        future = 'balancing.new.pdf'
+        metric = observables.GroupMetric('A', 'balancing.new', 'all', 'new')
+        with patch.object(workflow, 'PAGES', (*workflow.PAGES, future)), \
+                patch.dict(observables.GROUPS, new=metric):
+            self.assertEqual(workflow.select_pages(), PAPER_PAGES)
+            self.assertEqual(workflow.select_pages([future]), (future,))
+            self.assertIn('balancing.new', saved.figure_roles(live=True))
+            self.assertNotIn('balancing.new', saved.figure_roles())
+            self.assertEqual(sum(map(len, saved.roles().values())), 91)
+            self.assertNotIn('new', {r[2] for r in observables.records(saved)})
+            # Rebuild and compare all six tables with the shipped CSV bytes.
+            workflow.verify_members(saved.directory/'figures', info['balance'],
+                                    info['numerics_root']['sha256'], saved.manifest['numerical_manifest_sha256'],
+                                    archived=True)
         with self.assertRaisesRegex(ValueError, 'binding differs'):
             workflow.verify_members(saved.directory/'figures', info['balance'],
                                     info['numerics_root']['sha256'])
@@ -73,3 +94,20 @@ class BalanceFigures(unittest.TestCase):
         for name, fact in accepted['files'].items():
             if name != 'figures/manifest.json':
                 self.assertEqual(saved.manifest['files'][name], fact)
+
+    @unittest.skipUnless((workflow.ROOT/'data/results/manifest.json').is_file(), 'no shipped data')
+    def test_same_size_substitutions_do_not_satisfy_the_paper_domain(self):
+        with gzip.open(SavedResults().file('figures/'+INPUT)) as stream:
+            data = json.load(stream)
+        group, *others = data['observables']
+        different = dict(group, future=group['total'])
+        del different['total']
+        species = group['species']
+        duplicate = dict(group, species=[species[1], *species[1:]])
+        comparisons = data['comparisons']
+        for altered in (dict(data, observables=[different, *others]),
+                        dict(data, observables=[duplicate, *others]),
+                        dict(data, observables=[others[0], *others]),
+                        dict(data, comparisons=[comparisons[1], *comparisons[1:]])):
+            with self.assertRaises(ValueError):
+                workflow.table_rows(altered)

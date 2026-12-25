@@ -5,22 +5,19 @@ import json
 from pathlib import Path
 import tempfile
 
+from pipeline.files import ROOT, checkout_state, read_json, sha as digest
 from pipeline.locations import verify_records
-from pipeline.results import SavedResults
+from pipeline.results import PAPER_PAGES, SavedResults
 from pipeline.study import stage
-from pipeline.plot.balance import ROOT, INPUT, PAGES, TABLES, build, digest, verify
+from pipeline.plot.balance import INPUT, TABLES, build, verify
 
 KEYS = ('campaign_state', 'source_ledger_status', 'scientific_request_sha256',
         'science_content_sha256', 'class_boundary_deletions', 'points',
         'covariance_groups', 'support_diagnostic_receipts', 'collection_index_sha256')
 
 
-def load(path):
-    return json.loads(path.read_bytes())
-
-
 def check_numerical(expected, directory):
-    actual = load(directory / 'report.json')
+    actual = read_json(directory / 'report.json')
     different = [key for key in KEYS if expected[key] != actual[key]]
     if different:
         raise ValueError('numerical replay differs in ' + ', '.join(different))
@@ -31,13 +28,13 @@ def check_numerical(expected, directory):
 
 def check_figures(old, new, *, require_balance=False):
     def pages(path):
-        info = load(path/'manifest.json')
+        info = read_json(path/'manifest.json')
         rows = info['image_pairs']
         result = {(r['pdf'], r['png']): r for r in rows}
         if info['state'] != 'COMPLETE' or len(result) != len(rows):
             raise ValueError('incomplete historical page domain')
         if 'balance' in info:
-            if (path == new or require_balance) and info['balance']['pages'] != list(PAGES):
+            if info['balance']['pages'] != list(PAPER_PAGES):
                 raise ValueError('unexpected balance page domain')
             for name in info['balance']['pages']:
                 key = 'pdfs/'+name, 'pngs/'+Path(name).stem+'.png'
@@ -66,7 +63,7 @@ def check_comparisons(published, fresh):
     from pipeline.reduce import baryon_meson_comparison, trigger_comparison
 
     def read(folder, name):
-        manifest = load(folder / 'manifest.json')
+        manifest = read_json(folder / 'manifest.json')
         path = folder / (name + '-comparison.root')
         if name == 'trigger':
             return trigger_comparison.read(path, manifest['trigger_comparison']['sha256'])
@@ -106,7 +103,7 @@ def check_balance(published, fresh):
 def render_verified(numerical, report, published_figures, plot_config, work, figures, balance=None):
     """Build both comparison inputs from the same verified reduction as the other figures."""
     from pipeline.reduce.projection import digest as recipe_digest
-    accepted = load(published_figures / 'manifest.json')
+    accepted = read_json(published_figures / 'manifest.json')
     parent = ['--numerics-root', numerical/'numerics.root',
               '--expected-root-sha256', report['root']['root_sha256'],
               '--expected-value-sha256', report['root']['value_sha256']]
@@ -117,7 +114,7 @@ def render_verified(numerical, report, published_figures, plot_config, work, fig
                                  ('baryon-meson', 'compare-baryon-meson', families)]:
         recipe = ROOT / 'config' / (name+'-comparison.json')
         key = name.replace('-', '_') + '_comparison'
-        if recipe_digest(load(recipe)) != accepted[key]['recipe_sha256']:
+        if recipe_digest(read_json(recipe)) != accepted[key]['recipe_sha256']:
             raise ValueError('published recipe differs for ' + name)
         output = work / (name+'-comparison.root')
         stage('reduce', command, *parent, *extra, '--recipe', recipe,
@@ -132,7 +129,7 @@ def render_verified(numerical, report, published_figures, plot_config, work, fig
 
 def check_population(published, fresh):
     """Compare pre-estimator populations, including events with no partner."""
-    before, after = (load(folder/'native-run-receipt.json') for folder in (published, fresh))
+    before, after = (read_json(folder/'native-run-receipt.json') for folder in (published, fresh))
     for field in ('analyzed_source_scientific_content_digests', 'lineage_selected_members_sha256',
                   'event_block_moments', 'raw_origin_closure_diagnostics'):
         if before[field] != after[field]:
@@ -166,23 +163,22 @@ def reproduce(args):
     saved = SavedResults('published')
     saved.verify_bytes()
     rebuilt = args.raw is not None or args.rebuilt is not None
-    if rebuilt and not args.check:
-        from pipeline.reduce.public_v4 import _git
-        if not (ROOT/'.git').exists() or _git('status', '--porcelain'):
-            raise ValueError('a raw rebuild requires a clean committed checkout')
+    state = checkout_state(ROOT)
+    if rebuilt and not args.check and state != 'clean':
+        raise ValueError(f'a raw rebuild requires a clean committed checkout (found {state})')
     if args.raw:
         from pipeline.rebuild import check_raw, rebuild
         if args.check:
-            print(json.dumps(check_raw(args.raw), indent=2))
+            print(json.dumps(dict(check_raw(args.raw), checkout=state), indent=2))
             return
         pins = []
     else:
         if args.rebuilt:
             if args.rebuilt.is_symlink() or digest(args.rebuilt) != args.rebuilt_sha:
                 raise ValueError('rebuilt execution record differs from its trusted digest')
-            pins = load(args.rebuilt)
+            pins = read_json(args.rebuilt)
         else:
-            pins = load(saved.file('numerical/package-manifest.json'))['execution_attestation']
+            pins = read_json(saved.file('numerical/package-manifest.json'))['execution_attestation']
         summary = verify_records(pins)
         if rebuilt:
             work_record = next(r for r in pins if r['role'] == 'site_work')
@@ -190,8 +186,8 @@ def reproduce(args):
             checked_work(Path(work_record['locator']).parent, work_record['sha256'])
         if args.check:
             index = next(r for r in pins if r['role'] == 'collection_index')
-            summary.update(check_support(load(Path(index['locator']))))
-            print(json.dumps(dict(summary, inputs=pins), indent=2))
+            summary.update(check_support(read_json(Path(index['locator']))))
+            print(json.dumps(dict(summary, inputs=pins, checkout=state), indent=2))
             return
     out = args.output.absolute()
     protected = [ROOT, *(Path(r['locator']).parent for r in pins)]
@@ -208,7 +204,7 @@ def reproduce(args):
         verify_records(pins)
         print('Rebuilt execution SHA256', digest(out/'rebuild/execution-attestation.json'), flush=True)
     merge = next(r for r in pins if r['role'] == 'collection_index')
-    expected = load(saved.file('numerical/report.json'))
+    expected = read_json(saved.file('numerical/report.json'))
     if rebuilt:
         # Only the physical index is new. All published scientific pins stay fixed.
         expected['collection_index_sha256'] = merge['sha256']
@@ -233,7 +229,7 @@ def reproduce(args):
               '--package-manifest-sha', nsha)
         report = check_numerical(expected, numerical)
         if rebuilt:
-            if load(numerical/'admission-closure.json')['qualification'] != 'RAW_REBUILD_VERIFIED':
+            if read_json(numerical/'admission-closure.json')['qualification'] != 'RAW_REBUILD_VERIFIED':
                 raise ValueError('expected independently verified raw rebuild')
             check_population(saved.directory/'numerical', numerical)
         for p in (saved.directory/'numerical/exports').iterdir():
@@ -264,7 +260,7 @@ def reproduce(args):
         receipt = dict(verified_package_sha256=psha, numerical_sha256=nsha, balance_sha256=bsha,
                        science_content_sha256=report['science_content_sha256'], points=report['points'],
                        identical_drawing_plans=71, byte_identical_images=images,
-                       balance_image_pairs=0 if args.compute_only else len(PAGES),
+                       balance_image_pairs=0 if args.compute_only else len(PAPER_PAGES),
                        balance_matches_archive=None if args.compute_only else True)
         if rebuilt:
             receipt.update(input_mode='raw_rebuild', collection_index_sha256=merge['sha256'])
@@ -276,6 +272,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='hadronization reference')
     sub = parser.add_subparsers(dest='action', required=True)
     replay = sub.add_parser('reproduce', prog='hadronization run --replay',
+                            help='rebuild the reference analysis from raw or retained inputs',
                             description='Reproduce the paper from the retained campaign or --raw files. '
                                         'Use --check to inspect input availability first.')
     inputs = replay.add_mutually_exclusive_group()
@@ -299,7 +296,7 @@ def main(argv=None):
     draw.add_argument('--page', action='append', help='exact PDF page name or stem, repeatable')
     for command in (replay, run, draw):
         command.add_argument('--output', type=Path, required=command is not replay)
-    check = sub.add_parser('verify')
+    check = sub.add_parser('verify', help='verify the rendered balance package')
     check.add_argument('directory', type=Path)
     check.add_argument('--manifest-sha', required=True)
     args = parser.parse_args(argv)

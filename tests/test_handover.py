@@ -82,6 +82,18 @@ class IndependentSample(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "init pin"):
                     dataset.read_definition(path.parent, pin)
 
+    def test_fourth_registered_tune_fails_before_seed_reservation(self):
+        tunes = dataset.publication_tunes()
+        extra = dict(tunes[0], name="FOURTH")
+        with tempfile.TemporaryDirectory() as directory:
+            sample = Path(directory) / "sample"
+            with patch.object(dataset, "publication_tunes", return_value=[*tunes, extra]), \
+                    patch.object(dataset, "reserve_seeds") as reserve:
+                with self.assertRaisesRegex(ValueError, "tune ordinals"):
+                    dataset.make_definition(sample, {"FOURTH": 10}, 10, "fixture", None)
+                reserve.assert_not_called()
+            self.assertFalse(sample.exists())
+
     def test_definition_aliases_and_unequal_targets(self):
         self.assertEqual(len(dataset.targets_for(None, 42, None)), 3)
         self.assertEqual(dataset.targets_for(["Close Packing"], 42, None), {"CLOSEPACKING": 42})

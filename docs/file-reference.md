@@ -8,7 +8,7 @@ Use [architecture](architecture.md) to trace one plotted point or extend a study
 | --- | --- |
 | [hadronization](../hadronization) | Command dispatch, aliases, environment checks, tests and cleanup. Follow `run` to `study run` and `run --replay` to `reference reproduce`. |
 | [setup.sh](../setup.sh) and [generate/runtime.py](../pipeline/generate/runtime.py) | Shell setup and runtime resolution for builders and workers. |
-| [pipeline/locations.py](../pipeline/locations.py) and [provenance/current.json](../provenance/current.json) | Resolve local data paths and check independent inventory identities. `./hadronization data inspect` prints the active locations. |
+| [pipeline/files.py](../pipeline/files.py) supplies checkout state, file digests and duplicate-key checks. [pipeline/locations.py](../pipeline/locations.py) and [provenance/current.json](../provenance/current.json) | Resolve local data paths and check independent inventory identities. `./hadronization data inspect` prints the active locations. |
 | [pipeline/dataset.py](../pipeline/dataset.py) | Plan independent samples and validate receipts through generation, analysis, query, merge, reduction, plotting and packaging. |
 | [pipeline/results.py](../pipeline/results.py) and [pipeline/release.py](../pipeline/release.py) | Open saved results, list roles, export points and covariance keys, build packages and check their exact membership. |
 
@@ -57,7 +57,7 @@ See [trace a run](architecture.md#trace-a-run-from-events-to-one-page) for a wor
 
 | Stage | Implementation |
 | --- | --- |
-| Orchestrate | [study.py](../pipeline/study.py) handles tune studies. [replay.py](../pipeline/replay.py) checks the reference campaign. |
+| Orchestrate | [study.py](../pipeline/study.py) handles tune studies. [replay.py](../pipeline/replay.py) checks the reference campaign. [rebuild.py](../pipeline/rebuild.py) reconstructs the accepted raw sample through the verified merge. |
 | Count | [analyze/selection.py](../pipeline/analyze/selection.py) defines the windows. `analyze/scan.py` runs `acceptance.cpp` to accumulate signed block counts and optional projections. |
 | Recover reference counts | In [reduce/balance](../pipeline/reduce/balance), `published.py`, `extract_mixed.py` and `catalog.py` recover signed species yields including mixed charm–beauty channels. |
 | Estimate | In the same directory, `sample.py` assigns classes, `analysis.py` calculates observables and `estimator.py` evaluates correlated deletions. `observables.py` defines fields and point exports. |
@@ -96,6 +96,7 @@ Start in [pipeline/plot/cli.py](../pipeline/plot/cli.py). The saved-package rout
 
 Run `python3 -B -m unittest discover -s tests -p 'test_study_plot.py'` for a focused module. Use `git ls-files -- 'tests/test_*.py'` for the full set and see [installation](installation.md) for runtime requirements.
 
+* [Rebuild tests](../tests/test_rebuild.py) exercise input identity, shard order and the synthetic merge.
 * [Study tests](../tests/test_tune_study.py) cover the portable study contract. `test_intake.py`, `test_selection.py`, `test_projections.py`, `test_projection_compare.py` and `test_study_plot.py` isolate its stages.
 * `test_balance_*.py` covers the signed estimator, analysis, controls, comparisons, presentation and replay. `tests/balance_*.py` contains separate accounting, oracle and parity checks.
 * `test_query*.py`, `test_all_origin_repair.py`, `test_nonzero_chain_fixture.py` and `test_statistics_*.py` exercise pair completeness, origins, sparse storage and numerical reduction.

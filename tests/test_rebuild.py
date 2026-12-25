@@ -141,6 +141,17 @@ class RawRebuild(unittest.TestCase):
             facts = {item['role']: (Path(item['locator']), item['sha256']) for item in result}
             collection.verify_merge_verification(*facts['collection_index'], *facts['merge_receipt'],
                                                  *facts['merge_verification'])
+
+            # A merge retry must reuse the authenticated collection in place.
+            preserved = self.base / 'previous-merge'
+            preserved.mkdir()
+            for name in ('merged', 'closure.json', 'execution-attestation.json'):
+                (self.out / name).rename(preserved / name)
+            pins = rebuild.merge_queries(self.out, facts['site_work'][1], closure['parent_index_sha256'])
+            self.assertEqual(pins, support.json_file(self.out / 'execution-attestation.json'))
+            self.assertEqual(closure, support.json_file(self.out / 'closure.json'))
+            retry = support.json_file(self.out / 'merged/index.json')
+            self.assertEqual(index['scientific_identity_sha256'], retry['scientific_identity_sha256'])
         # A fixture must never be admissible under the real reference controls.
         with self.assertRaises(ValueError):
             rebuild.verify_rebuild(work, closure, index, closure['parent_index_sha256'],

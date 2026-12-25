@@ -52,7 +52,28 @@ The check reads the campaign metadata and checks all file sizes. Analysis verifi
 
 `--jobs` limits parallel shard analysis, query construction and independent query verification. Collection preserves shard order. The physical merge runs separately on one CPU and verifies each block against its source shards.
 
-For separate batch allocations, keep the checkout and data at the same absolute paths. In [pipeline/rebuild.py](../pipeline/rebuild.py), pass the query digests in shard order to `collect_queries(output, work_sha, query_pins, jobs=jobs)`. Save its returned digest with the work digest and supply both to `merge_queries(output, work_sha, parent_sha)`. A failed merge can reuse the verified collection. Preserve any partial merge for inspection before retrying in a fresh merge destination.
+### Resume a batch merge
+
+Keep the checkout, rebuild directory and inputs at their original absolute paths. When splitting [rebuild.py](../pipeline/rebuild.py) over allocations, retain the plan digest, ordered shard receipts, acquisition digest, work digest from `prepare_queries` and ordered query digests. Save the digest returned by `collect_queries(output, work_sha, query_pins, jobs=jobs)` separately. It authenticates `sharded.json`.
+
+After collection succeeds, a failed merge can reuse the verified collection. Wait for the original workers to stop. Preserve any incomplete `merged/`, `.merged.stage-*`, `closure.json` and `execution-attestation.json` together outside the rebuild directory. Leave all other inputs in place. If a completed attestation and its trusted digest already exist, skip directly to `--rebuilt` below.
+
+Run from the same committed checkout with `REBUILD` set to the absolute rebuild directory (normally `$NEW_RUN/rebuild`). Set `WORK_SHA` and `PARENT_SHA` to the recorded work and collection digests. If either is missing, re-establish the inputs from a trusted earlier stage.
+
+```sh
+python3 -B - "$REBUILD" "$WORK_SHA" "$PARENT_SHA" <<'PYTHON'
+from pathlib import Path
+import sys
+from pipeline import rebuild
+from pipeline.files import sha
+
+output = Path(sys.argv[1])
+rebuild.merge_queries(output, sys.argv[2], sys.argv[3])
+print(sha(output / "execution-attestation.json"))
+PYTHON
+```
+
+Save the printed execution digest independently. The fixed merge destination is `$REBUILD/merged`.
 
 The rebuild uses the analysis-time campaign descriptor in `data/accepted/campaign.json`. It reconstructs the pinned 323-shard plan and verifies its digest before binding local paths. The serialized historical paths contribute to the scientific request identity. No file is opened through those paths. Rebuilt inputs have their own physical hashes and the qualification `RAW_REBUILD_VERIFIED`. Only the original site records can establish historical site admission.
 

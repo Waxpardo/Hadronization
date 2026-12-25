@@ -732,7 +732,7 @@ int main(int argc,char** argv){
         self.assertEqual(float(values[6]), len(accepted))
 
     def test_prepared_pack_refuses_fallback_and_mismatch(self):
-        receipt_sha = self.query.reduce.sha_file(self.fixture.receipt)
+        receipt_sha = self.query.support.sha_file(self.fixture.receipt)
         output = self.base / "query-from-prepared-pack"
         environment = self.fixture.environment.copy()
         environment["CXX"] = "/definitely/not/a/compiler"
@@ -778,7 +778,7 @@ int main(int argc,char** argv){
         self.assertIn("prepared query executable/build receipt identity", refused.stderr)
 
     def test_public_prepared_build_creates_absent_work_root_and_retains_failure(self):
-        receipt_sha = self.query.reduce.sha_file(self.fixture.receipt)
+        receipt_sha = self.query.support.sha_file(self.fixture.receipt)
         success_work = self.base / "absent-query-work-success"
         success_output = self.base / "absent-work-query-output"
         self.assertFalse(success_work.exists())
@@ -805,7 +805,7 @@ int main(int argc,char** argv){
         mutant["body"]["pdgs"].remove(omitted)
         mutant["body_sha256"] = self.query.payload_sha(mutant["body"])
         dictionary = self.base / "failure-retention-dictionary.json"
-        dictionary.write_text(self.query.reduce.canonical(mutant))
+        dictionary.write_text(self.query.support.canonical(mutant))
         failure_work = self.base / "absent-query-work-failure"
         failure_output = self.base / "retained-failure-query-output"
         command[command.index("--dictionary") + 1] = str(dictionary)
@@ -860,13 +860,13 @@ int main(int argc,char** argv){
         for source, source_id in zip(parent["sources"], source_ids):
             source["source_id"] = source_id
         parent["storage_identity_sha256"] = self.query.payload_sha(parent["storage_identity"])
-        (directory / "metadata.json").write_text(self.query.reduce.canonical(metadata))
+        (directory / "metadata.json").write_text(self.query.support.canonical(metadata))
         manifest = json.loads((directory / "manifest.json").read_text())
         for artifact in manifest["artifacts"]:
             if artifact["path"] == "metadata.json":
                 artifact["bytes"] = (directory / "metadata.json").stat().st_size
-                artifact["sha256"] = self.query.reduce.sha_file(directory / "metadata.json")
-        (directory / "manifest.json").write_text(self.query.reduce.canonical(manifest))
+                artifact["sha256"] = self.query.support.sha_file(directory / "metadata.json")
+        (directory / "manifest.json").write_text(self.query.support.canonical(manifest))
         result = self.cli("verify", "--workspace", directory, "--prepared-pack", self.prepared_pack)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("independent scientific content binding", result.stderr)
@@ -877,11 +877,11 @@ int main(int argc,char** argv){
                 layout = json.loads((ROOT / "config/query.json").read_text())
                 del layout["trees"][family]
                 layout_path = self.base / ("incomplete-layout-" + family + ".json")
-                layout_path.write_text(self.query.reduce.canonical(layout))
+                layout_path.write_text(self.query.support.canonical(layout))
                 output = self.base / ("incomplete-layout-output-" + family)
                 result = self.cli(
                     "build", "--input", self.fixture.shard, "--receipt", self.fixture.receipt,
-                    "--accepted-receipt-sha256", self.query.reduce.sha_file(self.fixture.receipt),
+                    "--accepted-receipt-sha256", self.query.support.sha_file(self.fixture.receipt),
                     "--dictionary", self.dictionary, "--layout", layout_path,
                     "--prepared-pack", self.prepared_pack, "--output", output)
                 self.assertNotEqual(result.returncode, 0)
@@ -1273,7 +1273,7 @@ int main(int argc,char** argv) {
                 for item in manifest["artifacts"]:
                     if item["path"] == "query.root":
                         item["bytes"] = (directory / "query.root").stat().st_size
-                        item["sha256"] = self.query.reduce.sha_file(directory / "query.root")
+                        item["sha256"] = self.query.support.sha_file(directory / "query.root")
                 (directory / "manifest.json").write_text(json.dumps(manifest))
                 result = self.cli("verify", "--workspace", directory)
                 self.assertNotEqual(result.returncode, 0)
@@ -1296,7 +1296,7 @@ int main(int argc,char** argv) {
         manifest = json.loads((directory / "manifest.json").read_text())
         for artifact in manifest["artifacts"]:
             path = directory / artifact["path"]
-            artifact["bytes"], artifact["sha256"] = path.stat().st_size, self.query.reduce.sha_file(path)
+            artifact["bytes"], artifact["sha256"] = path.stat().st_size, self.query.support.sha_file(path)
         (directory / "manifest.json").write_text(json.dumps(manifest))
         result = self.cli("verify", "--workspace", directory)
         self.assertNotEqual(result.returncode, 0)
@@ -1315,7 +1315,7 @@ int main(int argc,char** argv) {
         metadata = json.loads((directory / "metadata.json").read_text())
         metadata["query_content_digests"] = json.loads(claims["CONTENT_DIGESTS"])
         metadata["query_content_sha256"] = claims["SCIENTIFIC_CONTENT_SHA256"]
-        (directory / "metadata.json").write_text(self.query.reduce.canonical(metadata))
+        (directory / "metadata.json").write_text(self.query.support.canonical(metadata))
         spec = self.query.layout_spec(json.loads((directory / "analysis.json").read_text()),
                                      json.loads((directory / "layout.json").read_text()),
                                      metadata["input_receipt"]["binding"],
@@ -1331,7 +1331,7 @@ int main(int argc,char** argv) {
         manifest = json.loads((directory / "manifest.json").read_text())
         for artifact in manifest["artifacts"]:
             path = directory / artifact["path"]
-            artifact["bytes"], artifact["sha256"] = path.stat().st_size, self.query.reduce.sha_file(path)
+            artifact["bytes"], artifact["sha256"] = path.stat().st_size, self.query.support.sha_file(path)
         (directory / "manifest.json").write_text(json.dumps(manifest))
         manifest["scientific_content_sha256"] = metadata["query_content_sha256"]
         (directory / "manifest.json").write_text(json.dumps(manifest))
@@ -1344,7 +1344,7 @@ int main(int argc,char** argv) {
         metadata["query_build"]["binary_sha256"] = "0" * 64
         metadata["execution_attestation"] = self.query.execution_attestation(metadata)
         metadata["execution_attestation_sha256"] = self.query.payload_sha(metadata["execution_attestation"])
-        (provenance / "metadata.json").write_text(self.query.reduce.canonical(metadata))
+        (provenance / "metadata.json").write_text(self.query.support.canonical(metadata))
         (provenance / "query.tsv").write_text(self.query.layout_spec(
             json.loads((provenance / "analysis.json").read_text()),
             json.loads((provenance / "layout.json").read_text()),
@@ -1359,7 +1359,7 @@ int main(int argc,char** argv) {
         manifest = json.loads((provenance / "manifest.json").read_text())
         for artifact in manifest["artifacts"]:
             path = provenance / artifact["path"]
-            artifact["bytes"], artifact["sha256"] = path.stat().st_size, self.query.reduce.sha_file(path)
+            artifact["bytes"], artifact["sha256"] = path.stat().st_size, self.query.support.sha_file(path)
         (provenance / "manifest.json").write_text(json.dumps(manifest))
         result = self.cli("verify", "--workspace", provenance)
         self.assertEqual(result.returncode, 0, result.stderr)

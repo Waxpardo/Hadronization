@@ -38,7 +38,7 @@ The historical cluster query route checks ROOT 6.30.01, GCC 14.2.0, PYTHIA 8.317
 
 Local code has Darwin and Linux publication paths. This does not establish support for every ROOT, compiler or filesystem version. The site resolver checks an exact ROOT version only when `ROOT_VERSION` is set. Always run the commands below on the intended machine.
 
-Run `./hadronization doctor --task inspect` for PyROOT, `--task figures` for Matplotlib figure pairs, `--task render` for the full saved-result renderer, or `--task study` for a raw or analyzed scan. These workflows and checks work from a source export. Bare `doctor` and `--task reference` check Git identity. Paper replay also requires the [retained campaign inputs](reproducibility.md#reproduce-from-retained-merged-data).
+Run `./hadronization doctor --task inspect` for PyROOT, `--task figures` for Matplotlib figure pairs, `--task render` for the full saved-result renderer, or `--task study` for a raw or analyzed scan. These workflows and checks work from a source export. Bare `doctor` and `--task reference` check Git identity. Reference diagnostics show whether the checkout is clean. Choose [accepted raw files](reproducibility.md#rebuild-from-accepted-raw-files) or [retained campaign inputs](reproducibility.md#reproduce-from-retained-merged-data) for replay.
 
 ROOT and PyROOT must belong to the same installation. A working `root-config` does not prove that Python can import ROOT. The generator additionally checks PYTHIA headers, library, XML data and configuration flags.
 
@@ -110,5 +110,13 @@ python3 pipeline/generate/study_contract.py check
 ```
 
 `verify` runs Python unittest discovery under `tests/`. Tests compile C++ and create temporary synthetic ROOT products when their dependencies exist. Some tests skip without ROOT, PYTHIA, Linux facilities or separately configured fixture collections. Read skipped cases and the final exit status. A successful reduced environment run does not certify an unavailable production runtime.
+
+Start with one focused module, then run the full suite in the target runtime.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_tune_study.py'
+```
+
+Substitute `test_selection.py` for η cuts, `test_query_model.py` for configuration, `test_projection_interface.py` for request and covariance checks, `test_study_plot.py` for views, or `test_rebuild.py` for raw reconstruction. Run the [independent numerical checks](reproducibility.md) separately. Discovery selects only `test_*.py`.
 
 The [file reference](file-reference.md#tests) identifies the test modules. The [reproducibility guide](reproducibility.md) describes a fresh-cache check and a small synthetic chain.

@@ -9,9 +9,9 @@ import subprocess
 import sys
 import tempfile
 
-from pipeline.dataset import sha
-from pipeline.query.run import publish_directory
-from pipeline.results import ACCEPTED_SHA256, PUBLISHED_SHA256, SavedResults
+from pipeline.files import read_json, sha
+from pipeline.query.publication import publish_directory
+from pipeline.results import ACCEPTED_SHA256, PAPER_PAGES, PUBLISHED_SHA256, SavedResults
 from pipeline.plot.run import (FIGURE_SCHEMA, IMAGE_LAYOUT, image_pair_records,
                                relative_artifact_name, render_artifacts,
                                reject_symlink_components, verify_nested_fileset,
@@ -24,7 +24,7 @@ SCHEMA = "hadronization_portable_collaboration_package_v2"
 def read_pinned(path, expected):
     if sha(path) != expected:
         raise ValueError("package input manifest differs from independent pin")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return read_json(path)
 
 
 def fact(path):
@@ -75,13 +75,12 @@ def file_map(numerical, figures, numerical_manifest, figures_manifest,
                 for name, digest in source_hashes.items())):
         raise ValueError("figure source differs from current package source")
     if "balance" in figures_manifest:
-        from pipeline.plot.balance import verify_members, PAGES
+        from pipeline.plot.balance import verify_members
         verify_members(figures, figures_manifest["balance"], numerical_manifest["root_sha256"],
                        sha(numerical/"package-manifest.json"), archived=archived,
                        collection_sha=report["collection_index_sha256"])
-        required = figures_manifest["balance"]["pages"] if archived else PAGES
-        if (not required or set(required) != set(figures_manifest["balance"]["pages"])
-                or not set(required).issubset({Path(r["pdf"]).name for r in figures_manifest["image_pairs"]})):
+        if (figures_manifest["balance"]["pages"] != list(PAPER_PAGES)
+                or not set(PAPER_PAGES).issubset({Path(r["pdf"]).name for r in figures_manifest["image_pairs"]})):
             raise ValueError("incomplete full-flavour figure set")
     elif (figures/"balance.json.gz").exists():
         raise ValueError("unbound full-flavour input")

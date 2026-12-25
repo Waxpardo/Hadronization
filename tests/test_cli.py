@@ -1,4 +1,7 @@
 import os
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
 import importlib.util
 import json
 from pathlib import Path
@@ -31,6 +34,27 @@ class CliContract(unittest.TestCase):
             self.assertIn(command, help_result.stdout)
         for entry in ("results list or plot list", "Raw or analyzed tune samples", "run --replay --help"):
             self.assertIn(entry, help_result.stdout)
+
+    def test_run_help_preserves_invoked_command(self):
+        for command in (["run"], ["study", "run"]):
+            result = self.run_cli(*command, "--help")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("usage: hadronization " + " ".join(command), result.stdout)
+
+    def test_raw_inventory_reports_checkout_and_execution_requires_clean(self):
+        from pipeline import replay
+        from pipeline.files import checkout_state
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(checkout_state(Path(directory)), "source export")
+            args = ["reproduce", "--raw", directory]
+            with patch.object(replay, "SavedResults"), patch("pipeline.rebuild.check_raw", return_value={}):
+                for state in ("clean", "dirty", "source export", "unavailable"):
+                    with patch.object(replay, "checkout_state", return_value=state), redirect_stdout(StringIO()) as out:
+                        replay.main(args + ["--check"])
+                        self.assertEqual(json.loads(out.getvalue())["checkout"], state)
+                        if state != "clean":
+                            with self.assertRaisesRegex(ValueError, "clean committed checkout"):
+                                replay.main(args + ["--output", str(Path(directory) / "out")])
 
     def test_task_doctor_in_source_export_without_git(self):
         with tempfile.TemporaryDirectory() as directory:

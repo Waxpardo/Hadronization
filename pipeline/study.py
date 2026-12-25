@@ -1,5 +1,7 @@
 """Run equal-exposure heavy-flavour analyses from authenticated samples."""
 import argparse
+from collections import Counter
+import csv
 import json
 import platform
 import shutil
@@ -8,10 +10,10 @@ import subprocess
 import sys
 import tempfile
 
-from pipeline.analyze.selection import Selection, options, selection, check_recipes, RECIPES
+from pipeline.analyze.selection import Selection, options, selection, check_recipes, read_header, RECIPES
 from pipeline.reduce.balance.sample import analyse, fixed_edges
 from pipeline.reduce.balance.compare import write_csv
-from pipeline.dataset import ROOT, sha as digest, unique_mapping
+from pipeline.files import ROOT, sha as digest, unique_mapping
 from pipeline.plot.cli import page_option, study_filters, study_views, render_study
 from pipeline.reduce.balance.controls import PROFILES
 
@@ -20,16 +22,20 @@ SCHEMA = 'hadronization_tune_study_v2'
 
 def provenance():
     # Limit numerical identity to the intake, scan, reductions and contrast exports.
+    check_recipes()
     sources = [ROOT/'pipeline'/path for path in (
-        'dataset.py', 'generate/physics.hpp', 'generate/study_contract.hpp',
+        'query/model.py', 'query/support.py', 'generate/independent.py', 'generate/submit.py',
+        'dataset.py', 'files.py', 'generate/physics.hpp', 'generate/study_contract.hpp',
         'analyze/intake.py', 'analyze/intake.cpp', 'reduce/projection.py',
         'reduce/baryon_meson_comparison.py', 'reduce/family.py', 'study.py',
         'analyze/acceptance.cpp', 'analyze/selection.py', 'analyze/scan.py',
         *(f'reduce/balance/{name}.py' for name in ('analysis', 'compare', 'controls', 'estimator',
             'projections', 'projection_compare', 'sample', 'catalog', 'observables')))]
+    sources.extend(ROOT/'config'/name for name in (
+        'study.json', 'heavy-catalog.json', 'heavy-hadron-classification.json'))
     return dict(python=platform.python_version(),
                 root=subprocess.check_output(['root-config','--version'],text=True).strip(),
-                recipes=RECIPES,
+                recipes=RECIPES.copy(),
                 sources={str(p.relative_to(ROOT)):digest(p) for p in sources})
 
 
@@ -145,8 +151,52 @@ def stage(*args):
                    check=True, cwd=ROOT)
 
 
-def cross_check(balance, projections):
+def check_scan(counts, sidecar, windows):
+    """Compare original blocks before the projection export drops trigger deletions."""
+    from pipeline.reduce.balance import projections, sample
+
+    def rows(path, header):
+        with path.open(encoding='utf8', newline='') as stream:
+            reader = csv.reader(stream, delimiter='\t', quoting=csv.QUOTE_NONE)
+            if read_header(reader, header) != windows:
+                raise ValueError(f'{path.name} windows differ from request')
+            yield from reader
+
+    # Profile 0 always shares both cuts. The fine registry assigns mixed
+    # charm/beauty states to beauty, whereas balance also counts them for charm.
+    shared = {(t, sign*a) for t, pdgs in projections.DOMAINS.items()
+              for a in pdgs for sign in (-1, 1)}
+    expected = Counter()
+    activity = Counter()
+    for tune, block, profile, nch, trigger, associate, count in rows(counts, sample.HEADER):
+        if profile != '0':
+            continue
+        b, t, a, n = map(int, (block, trigger, associate, count))
+        if t and (not a or (t, a) in shared):
+            expected[tune, b, t, a] += n
+        # Event counts (t = a = 0) and signed P8 pairs retain the selected Nch bin.
+        if t == a == 0 or a in projections.RATIO_SPECIES.get(t, ()):
+            activity[tune, b, t, a, int(nch)] += n
+
+    actual = Counter()
+    marginal = windows.marginal
+    for tune, block, kind, trigger, associate, bin_id, count in rows(sidecar, projections.HEADER):
+        if kind in ('trigger', 'fine_pair'):
+            actual[tune, int(block), int(trigger), int(associate)] += int(count)
+        elif kind in (marginal, 'ratio_pair'):
+            key = tune, int(block), int(trigger), int(associate), int(bin_id)
+            if activity.pop(key, 0) != int(count):
+                raise ValueError(f'projection and balance {kind} activity differs for {key}')
+    if any(activity.values()):
+        raise ValueError('projection missing event or signed pair activity counts')
+    if actual != expected:
+        raise ValueError('projection and balance signed pair or trigger blocks differ')
+    return actual
+
+
+def cross_check(balance, projections, scan_counts):
     """Join independent projection and signed-count paths at common observables."""
+    windows = selection(projections)
     if set(projections['tunes']) != set(balance['tunes']):
         raise ValueError('projection tune domain differs')
     for tune, data in balance['tunes'].items():
@@ -159,28 +209,48 @@ def cross_check(balance, projections):
                 raise ValueError(f'{tune} projection {field} differs')
         if sum(data['block_events']) != balance['events_per_tune']:
             raise ValueError('wrong block exposure')
-        if balance['acceptance'] != selection(projections).name():
+        if balance['acceptance'] != windows.name():
             continue
-        by_channel = {(p['trigger_pdg'], p['associate_pdg']): p['blocks_os_ss_trigger']
-                      for p in data['partners'] if p['class_id'] == 0}
-        angular = {}
-        for point in other['correlations']:
-            if not point['os_associate'] or point['component'] != 'OS_MINUS_SS':
-                continue
-            key = point['trigger'], point['os_associate']
-            if point['denominator'] != sum(b[2] for b in by_channel[key]):
-                raise ValueError(f'{tune} inconsistent angular exposure for {key}')
-            angular[key] = angular.get(key, 0) + point['numerator']
-        if not angular:
-            raise ValueError('missing identified angular projections')
-        for key, net in angular.items():
-            if net != sum(os - ss for os, ss, _ in by_channel[key]):
-                raise ValueError(f'{tune} integrated angular yield differs for {key}')
+        check_channels(tune, data['partners'], other['correlations'], scan_counts, windows)
+
+
+def check_channels(tune, partners, correlations, scan_counts, windows):
+    """Integrate each identified angular component at the center and every deletion."""
+    from pipeline.reduce.balance.projection_compare import index_table
+    from pipeline.reduce.balance.projections import BLOCKS, DOMAINS, complements
+
+    by_channel = {}
+    for row in partners:
+        t, a = row['trigger_pdg'], row['associate_pdg']
+        if row['class_id'] or a not in DOMAINS[t]:
+            continue
+        blocks = row['blocks_os_ss_trigger']
+        expected = [[scan_counts[tune, b, t, p] for p in (a, -a, 0)] for b in BLOCKS]
+        if (t, a) in by_channel or blocks != expected:
+            raise ValueError(f'{tune} signed pair or trigger blocks differ for {(t, a)}')
+        by_channel[t, a] = blocks
+    if by_channel.keys() != {(t, a) for t, pdgs in DOMAINS.items() for a in pdgs}:
+        raise ValueError(f'{tune} missing signed balance channel')
+
+    angular = {}
+    for (t, a, component, _), point in index_table('correlations', correlations, windows).items():
+        if not a:  # The summed angular and full-flavour domains differ.
+            continue
+        if point['denominator'] != sum(b[2] for b in by_channel[t, a]):
+            raise ValueError(f'{tune} inconsistent angular exposure for {(t, a)}')
+        counts = (point['numerator'], *point['numerator_delete_one'])
+        if len(counts) != 1 + len(BLOCKS):
+            raise ValueError(f'{tune} incomplete angular deletions for {(t, a, component)}')
+        angular.setdefault((t, a, component), []).append(counts)
+    for (t, a, component), bins in angular.items():
+        os, ss, _ = zip(*by_channel[t, a])
+        values = {'OS': os, 'SS': ss, 'OS_MINUS_SS': tuple(o-s for o, s in zip(os, ss))}
+        if tuple(map(sum, zip(*bins))) != complements(values[component]):
+            raise ValueError(f'{tune} integrated angular {component} differs for {(t, a)}')
 
 
 def inputs(args, windows):
     dest = args.output.absolute()
-    check_recipes()
     if args.fixed_nch is not None:
         fixed_edges(args.fixed_nch)
     source = (args.raw or args.analyzed).resolve(strict=True)
@@ -254,6 +324,7 @@ def reduce_counts(args, windows, work, product, tunes, size):
     projection_pin = None
     if not args.balance_only:
         projection_pin = digest(sidecar)
+        scan_counts = check_scan(counts, sidecar, windows)
         stage('projections', '--input', sidecar, '--sha256', projection_pin,
               '--output', product / 'projections.json',
               *(['--fixed-nch', *args.fixed_nch] if args.fixed_nch else []))
@@ -273,7 +344,7 @@ def reduce_counts(args, windows, work, product, tunes, size):
                           file=sys.stderr)
         check_windows(balance, windows, profile)
         if not args.balance_only:
-            cross_check(balance, projections)
+            cross_check(balance, projections, scan_counts)
         balance['counts_sha256'] = count_pin
         with parent.open('x') as stream:
             json.dump(balance, stream, separators=(',', ':'), allow_nan=False)
@@ -285,6 +356,7 @@ def reduce_counts(args, windows, work, product, tunes, size):
 def run(args):
     dest = args.output.absolute()
     windows = Selection.from_args(args)
+    software = provenance()
     source, definition = inputs(args, windows)
     print('Study selection', json.dumps(dict(
         projections=None if args.balance_only else windows.metadata(),
@@ -298,7 +370,7 @@ def run(args):
         tunes, size = info['tunes'], info['expected_events_per_tune']
         count_pin, projection_pin = reduce_counts(args, windows, work, product, tunes, size)
         record = dict(
-            schema=SCHEMA, software=provenance(), files=inventory(product),
+            schema=SCHEMA, software=software, files=inventory(product),
             input_sha256=input_pin, analyzed_sha256=analyzed_pin,
             counts_sha256=count_pin, projection_counts_sha256=projection_pin,
             tunes=tunes, events_per_tune=size, reference=args.reference,
@@ -309,16 +381,18 @@ def run(args):
         target.write_text(json.dumps(record, indent=2, sort_keys=True))
         pin = digest(target)
         record = verify(product, pin)
+        if provenance() != software:
+            raise ValueError('study numerical dependencies changed during execution')
         product.rename(dest)
         print('Verified study manifest SHA256', pin, flush=True)
     if args.figures is not None:
         render_study(dest, record, pin, args.figures, pages=args.page, all_pages=True, legacy=True)
 
 
-def main(argv=None):
+def main(argv=None, *, run_prog='hadronization study run'):
     parser = argparse.ArgumentParser(prog='hadronization study', description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    run_cmd = sub.add_parser('run', help='build a portable study from a raw or analyzed sample',
+    run_cmd = sub.add_parser('run', prog=run_prog, help='build a portable study from a raw or analyzed sample',
         description='Compare equal accepted event counts per tune. Use ten equal blocks for errors.',
         epilog='For the reference campaign use ./hadronization run --replay --help.')
     options(run_cmd)

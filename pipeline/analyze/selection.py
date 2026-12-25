@@ -57,12 +57,17 @@ class Selection:
         return cls(args.trigger_eta, args.associate_eta, args.activity_eta)
 
     @property
-    def field(self):
+    def marginal(self):
+        """Activity histogram name shared with the projection scanner."""
         if self.activity == 'all':
-            return 'a15_all'
+            return 'all'
         if isinstance(self.activity, tuple):
-            return 'a15_custom'
-        return 'a15_eta'+str(self.activity)
+            return 'custom'
+        return f'eta{self.activity}'
+
+    @property
+    def field(self):
+        return 'a15_' + self.marginal
 
     @property
     def activity_label(self):
@@ -70,7 +75,7 @@ class Selection:
 
     @property
     def marginals(self):
-        return tuple(dict.fromkeys(('eta1', 'eta4', self.field[4:])))
+        return tuple(dict.fromkeys(('eta1', 'eta4', self.marginal)))
 
     @property
     def estimator(self):
@@ -139,7 +144,7 @@ RECIPES = {
 
 
 def check_recipes():
-    from pipeline.dataset import ROOT, sha as digest
+    from pipeline.files import ROOT, sha as digest
     for name, expected in RECIPES.items():
         if digest(ROOT/'config'/name) != expected:
             raise ValueError(f'{name} does not match the compiled observable definitions')
