@@ -11,14 +11,15 @@ import tempfile
 
 from pipeline.files import read_json, sha
 from pipeline.query.publication import publish_directory
-from pipeline.results import ACCEPTED_SHA256, PAPER_PAGES, PUBLISHED_SHA256, SavedResults
-from pipeline.plot.run import (FIGURE_SCHEMA, IMAGE_LAYOUT, image_pair_records,
+from pipeline.results import (ACCEPTED_SHA256, PACKAGE_SCHEMA as SCHEMA, PAPER_PAGES,
+                              PUBLISHED_SHA256, SavedResults, guard_write_destinations)
+from pipeline.plot.run import (FIGURE_SCHEMA, IMAGE_LAYOUT, RENDERER_WORK,
+                               VERIFIER_ATTESTATIONS, image_pair_records,
                                relative_artifact_name, render_artifacts,
                                reject_symlink_components, verify_nested_fileset,
                                verify_png_export)
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = "hadronization_portable_collaboration_package_v2"
 
 
 def read_pinned(path, expected):
@@ -140,9 +141,13 @@ def verify(package, manifest_sha, work_dir):
     package = package.resolve(strict=True)
     if any(path.is_symlink() for path in package.rglob("*")):
         raise ValueError("collaboration package contains a symlink")
-    manifest = read_pinned(package / "manifest.json", manifest_sha)
-    if manifest.get("schema") != SCHEMA or not isinstance(manifest.get("files"), dict):
-        raise ValueError("collaboration package schema differs")
+    saved = SavedResults(package, manifest_sha)
+    manifest = saved.manifest
+    # Historical packages skip the live renderer and use no plot scratch.
+    archived = manifest_sha in (ACCEPTED_SHA256, PUBLISHED_SHA256)
+    if not archived:
+        saved.guard_write_destinations(work_dir, work_dir / RENDERER_WORK,
+                                      work_dir / VERIFIER_ATTESTATIONS)
     try:
         verify_nested_fileset(package, list(manifest["files"]) + ["manifest.json"],
                               "collaboration package")
@@ -155,8 +160,7 @@ def verify(package, manifest_sha, work_dir):
     figures = package / "figures"
     numeric_manifest = read_pinned(numerical / "package-manifest.json",
                                    manifest["files"]["numerical/package-manifest.json"]["sha256"])
-    figure_manifest = read_pinned(figures / "manifest.json",
-                                  manifest["files"]["figures/manifest.json"]["sha256"])
+    figure_manifest = saved.figure_manifest()
     config = manifest.get("plot_config")
     if (not isinstance(config, dict) or set(config) != {"path", "sha256"} or
             not isinstance(config["path"], str) or
@@ -165,9 +169,6 @@ def verify(package, manifest_sha, work_dir):
             config["sha256"] != manifest["files"][config["path"]]["sha256"]):
         raise ValueError("collaboration selected plot config locator/pin differs")
     selected_config = package / config["path"]
-    # A pinned historical render cannot honestly claim a current-source replay.
-    # Only exact approved package identities are eligible for the archive check.
-    archived = manifest_sha in (ACCEPTED_SHA256, PUBLISHED_SHA256)
     expected_names = file_map(numerical, figures, numeric_manifest, figure_manifest,
                               selected_config, config["path"], archived=archived)
     if set(expected_names) != set(manifest["files"]):
@@ -199,7 +200,7 @@ def verify(package, manifest_sha, work_dir):
             "--family-manifest-sha256",
             baryon_meson["family_manifest_sha256"]])
     if archived:
-        check_archive(SavedResults(package, manifest_sha))
+        check_archive(saved)
         commands.pop()  # The live renderer requires its own original build.
     for command in commands:
         result = subprocess.run(command, capture_output=True, text=True)
@@ -215,6 +216,9 @@ def verify(package, manifest_sha, work_dir):
 
 def build(numerical, numerical_sha, figures, figures_sha, output, plot_config=None):
     reject_symlink_components(output, "collaboration output")
+    output = output.resolve()
+    for source in (numerical, figures):
+        guard_write_destinations(source, output)
     if output.exists():
         raise ValueError("collaboration package path already exists")
     numeric_manifest = read_pinned(numerical / "package-manifest.json", numerical_sha)
@@ -249,7 +253,7 @@ def build(numerical, numerical_sha, figures, figures_sha, output, plot_config=No
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="hadronization package", description=__doc__)
     subs = parser.add_subparsers(dest="command", required=True)
     make = subs.add_parser("build")
     make.add_argument("--numerical", type=Path, required=True)

@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from pipeline import dataset, results
+from test_release import minimal_package
 from pipeline.analyze import run as analyze
 from pipeline.generate import independent
 from pipeline.generate import independent_condor
@@ -81,6 +82,22 @@ class IndependentSample(unittest.TestCase):
                 path.write_bytes(dataset.canonical(source))
                 with self.assertRaisesRegex(ValueError, "init pin"):
                     dataset.read_definition(path.parent, pin)
+
+    def test_changed_inputs_cannot_reserve_sample_seeds(self):
+        tune = dataset.publication_tunes()[0]
+        original = dataset.sha
+        with tempfile.TemporaryDirectory() as directory:
+            sample = Path(directory) / "sample"
+            for changed in (tune["card"], "config/study.json"):
+                def working_hash(path):
+                    return "0" * 64 if path == dataset.ROOT / changed else original(path)
+
+                with self.subTest(changed=changed), patch.object(dataset, "sha", working_hash), \
+                        patch.object(dataset, "reserve_seeds") as reserve:
+                    with self.assertRaisesRegex(ValueError, "commit changes"):
+                        dataset.make_definition(sample, {tune["name"]: 10}, 10, "test", None)
+                    reserve.assert_not_called()
+                    self.assertFalse(sample.exists())
 
     def test_fourth_registered_tune_fails_before_seed_reservation(self):
         tunes = dataset.publication_tunes()
@@ -270,11 +287,8 @@ class SavedResultSelection(unittest.TestCase):
                 with self.subTest(command=command):
                     area = Path(tmp).resolve() / command
                     package = area / "package"
-                    package.mkdir(parents=True)
-                    manifest = package / "manifest.json"
-                    manifest.write_bytes(dataset.canonical({
-                        "schema": results.PACKAGE_SCHEMA, "state": "EXACT_PORTABLE_FILESET", "files": {}}))
-                    pin = dataset.sha(manifest)
+                    pin = minimal_package(package)
+                    before = set(package.rglob("*"))
                     saved = results.SavedResults(package, pin)
                     args = plot.parser().parse_args([
                         command, "--results", str(package), "--result-manifest-sha256", pin,
@@ -287,7 +301,7 @@ class SavedResultSelection(unittest.TestCase):
                             patch("pipeline.reduce.archive.read"):
                         plot.resolve_cold_inputs(args, verify=command == "verify-render-cold")
                         plot.cold_numerics(args)
-                    self.assertEqual(set(package.iterdir()), {manifest})
+                    self.assertEqual(set(package.rglob("*")), before)
                     self.assertEqual(args.work_dir, area / "work")
                     self.assertTrue(args.work_dir.is_dir())
 
@@ -296,11 +310,7 @@ class SavedResultSelection(unittest.TestCase):
             base = Path(tmp)
             work = base / "work"
             package = work / "bin"
-            package.mkdir(parents=True)
-            manifest = package / "manifest.json"
-            manifest.write_bytes(dataset.canonical({
-                "schema": results.PACKAGE_SCHEMA, "state": "EXACT_PORTABLE_FILESET", "files": {}}))
-            pin = dataset.sha(manifest)
+            pin = minimal_package(package)
             alias = base / "alias"
             alias.symlink_to(package, target_is_directory=True)
             saved = results.SavedResults(package, pin)
@@ -323,7 +333,7 @@ class SavedResultSelection(unittest.TestCase):
                     result = subprocess.run([*cli, *arguments], cwd=package, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn("inside protected results package", result.stderr)
-                    self.assertEqual(saved.verify_bytes(), 0)
+                    self.assertEqual(saved.verify_bytes(), 2)
                     self.assertEqual(set(base.iterdir()), {work, alias})
 
     def test_independent_plot_roles_exclude_an_absent_reference(self):

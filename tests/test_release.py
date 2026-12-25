@@ -11,6 +11,43 @@ from unittest import mock
 from pipeline import release
 
 
+def minimal_package(directory, extra_files=(), presentation="TEST_ONLY_SYNTHETIC"):
+    """Pin both nested manifests without requiring a renderer or numerical runtime."""
+    numerical = directory / "numerical/package-manifest.json"
+    figures = directory / "figures/manifest.json"
+    for path in (numerical, figures):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    numerical.write_text("{}")
+    figures.write_text(json.dumps({"presentation_state": presentation}))
+    names = ["numerical/package-manifest.json", "figures/manifest.json", *extra_files]
+    manifest = directory / "manifest.json"
+    manifest.write_text(json.dumps({
+        "schema": release.SCHEMA, "state": "EXACT_PORTABLE_FILESET",
+        "presentation_state": presentation, "numerical_manifest_sha256": release.sha(numerical),
+        "figure_manifest_sha256": release.sha(figures),
+        "files": {name: release.fact(directory / name) for name in names}}))
+    return release.sha(manifest)
+
+
+class PackageMetadata(unittest.TestCase):
+    def test_resealed_contradictions_rejected_by_both_readers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary) / "package"
+            pin = minimal_package(package)
+            self.assertEqual(release.SavedResults(package, pin).verify_bytes(), 2)
+            path = package / "manifest.json"
+            original = json.loads(path.read_text())
+            for key in ("state", "figure_manifest_sha256", "numerical_manifest_sha256",
+                        "presentation_state"):
+                with self.subTest(key=key):
+                    path.write_text(json.dumps({**original, key: "0" * 64}))
+                    pin = release.sha(path)
+                    with self.assertRaisesRegex(ValueError, key):
+                        release.SavedResults(package, pin).verify_bytes()
+                    with self.assertRaisesRegex(ValueError, key):
+                        release.verify(package, pin, package.parent / "work")
+
+
 @unittest.skipUnless(all(shutil.which(x) for x in ('gs', 'pdfinfo')),
                      'Ghostscript and Poppler required')
 class PortableAssemblyBoundary(unittest.TestCase):
@@ -53,6 +90,21 @@ class PortableAssemblyBoundary(unittest.TestCase):
             "presentation_state": "TEST_ONLY_SYNTHETIC", "files": artifacts,
             "filesystem_set": sorted([p['name'] for p in artifacts] + ['manifest.json'])}))
         return numerical, figures, numeric_manifest, figure_manifest
+
+    def test_build_protects_both_inputs_before_making_directories(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            numerical, figures, numeric_pin, figure_pin = self._fixture(base, release.ROOT / "config/plot.json")
+            for source in (numerical, figures):
+                alias = base / (source.name + "-alias")
+                alias.symlink_to(source, target_is_directory=True)
+                before = set(source.rglob("*"))
+                for output in (source / "new/package", alias / "new/package"):
+                    with self.subTest(output=output):
+                        with self.assertRaisesRegex(ValueError, "protected|symlink"):
+                            release.build(numerical, release.sha(numeric_pin), figures,
+                                          release.sha(figure_pin), output)
+                        self.assertEqual(set(source.rglob("*")), before)
 
     def test_selected_nondefault_config_is_packaged_and_bound(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -169,7 +221,7 @@ class PortableAssemblyBoundary(unittest.TestCase):
             base = Path(temporary)
             config = release.ROOT / 'config/plot.json'
             numerical, figures, numeric_pin, figure_pin = self._fixture(base, config)
-            output = base / 'package'
+            output = base / 'bin'
             digest = release.build(numerical, release.sha(numeric_pin), figures,
                                    release.sha(figure_pin), output, config)
             actual_run = subprocess.run
@@ -179,9 +231,18 @@ class PortableAssemblyBoundary(unittest.TestCase):
                 calls.append(command)
                 return subprocess.CompletedProcess(command, 0, '', '')
             with mock.patch.object(release.subprocess, 'run', side_effect=authority):
-                result = release.verify(output, digest, base / 'work')
-            self.assertEqual(result['status'], 'PORTABLE_SCIENCE_AND_FIGURES_VERIFIED')
-            self.assertEqual(len(calls), 2)
+                alias = base / 'alias'
+                alias.symlink_to(output, target_is_directory=True)
+                before = set(output.rglob('*'))
+                for work in (output, output / 'new/work', alias / 'new/work', base):
+                    with self.subTest(work=work), self.assertRaisesRegex(ValueError, 'protected'):
+                        release.verify(output, digest, work)
+                    self.assertEqual(set(output.rglob('*')), before)
+                self.assertEqual(calls, [])
+                for _ in range(2):
+                    result = release.verify(output, digest, base / 'work')
+                    self.assertEqual(result['status'], 'PORTABLE_SCIENCE_AND_FIGURES_VERIFIED')
+            self.assertEqual(len(calls), 4)
             self.assertIn('verify-render-cold', calls[1])
             for name in ('figures/pngs/fixture.png', 'figures/pdfs/fixture.pdf'):
                 path = output / name; original = path.read_bytes()

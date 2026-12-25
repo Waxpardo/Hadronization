@@ -39,6 +39,18 @@ FAMILY_MEMBERS = {"families.root", "grouping-recipe.json", "paper-fine.root", "s
 RESULT_PIN_HELP = "trusted SHA-256 of a package manifest or a sample reduce receipt"
 
 
+def guard_write_destinations(directory, *destinations):
+    """Keep output and scratch outside a protected package or source tree."""
+    directory = directory.resolve(strict=True)
+    for destination in destinations:
+        resolved = destination.resolve()
+        # Also catch differently spelled ancestors on case-insensitive filesystems.
+        if any(parent == directory or parent.is_dir() and parent.samefile(directory)
+               for parent in (resolved, *resolved.parents)):
+            raise ValueError(f"write destination {destination} is inside protected results package "
+                             f"{directory}; use an external output or work directory")
+
+
 class SavedResults:
     """A results directory and its independently supplied package manifest pin."""
 
@@ -59,9 +71,23 @@ class SavedResults:
         if sha(locator) != self.manifest_sha:
             raise ValueError(f"saved-result manifest differs from its pin: {locator}")
         self.manifest = read_json(locator)
-        if (self.manifest["schema"] != PACKAGE_SCHEMA or
-                self.manifest["state"] != "EXACT_PORTABLE_FILESET"):
-            raise ValueError("source is not a complete portable results package")
+        files = self.manifest.get("files")
+        if self.manifest.get("schema") != PACKAGE_SCHEMA or not isinstance(files, dict):
+            raise ValueError("collaboration package schema differs")
+        if self.manifest.get("state") != "EXACT_PORTABLE_FILESET":
+            raise ValueError("collaboration package state differs")
+        for key, name in (("numerical_manifest_sha256", "numerical/package-manifest.json"),
+                          ("figure_manifest_sha256", "figures/manifest.json")):
+            if name not in files or self.manifest.get(key) != files[name]["sha256"]:
+                raise ValueError(f"collaboration package {key} differs from {name}")
+
+    def figure_manifest(self):
+        figures = read_json(self.file("figures/manifest.json"))
+        if self.manifest["schema"] == PACKAGE_SCHEMA and (
+                "presentation_state" not in figures or
+                self.manifest.get("presentation_state") != figures["presentation_state"]):
+            raise ValueError("collaboration package presentation_state differs from figures")
+        return figures
 
     def file(self, name):
         record = self.manifest["files"].get(name)
@@ -98,7 +124,7 @@ class SavedResults:
                 if line.startswith("PAGE\t"):
                     _, filename, role, _ = line.split("\t", 3)
                     roles.setdefault(role, []).append(filename)
-        figures = read_json(self.file("figures/manifest.json"))
+        figures = self.figure_manifest()
         if self.manifest_sha == PUBLISHED_SHA256:
             if (figures.get("balance", {}).get("pages") != list(PAPER_PAGES)
                     or sum(map(len, roles.values())) != 71):
@@ -146,25 +172,20 @@ class SavedResults:
         if actual != names | {"manifest.json"}:
             raise ValueError("result package file set differs from its pinned manifest")
         for name in sorted(names):
-            self.file(name)
+            if name == "figures/manifest.json" and self.manifest["schema"] == PACKAGE_SCHEMA:
+                self.figure_manifest()
+            else:
+                self.file(name)
         return len(names)
 
     def guard_write_destinations(self, *destinations):
         """Protect an authenticated portable input from command output and scratch."""
-        if not self.package_backed:
-            return
-        for destination in destinations:
-            resolved = destination.resolve()
-            # On a case-insensitive filesystem an ancestor may spell the same
-            # directory differently. Compare the existing directories as well.
-            if any(parent == self.directory or parent.is_dir() and parent.samefile(self.directory)
-                   for parent in (resolved, *resolved.parents)):
-                raise ValueError(f"write destination {destination} is inside protected results package "
-                                 f"{self.directory}; use an external output or work directory")
+        if self.package_backed:
+            guard_write_destinations(self.directory, *destinations)
 
     def plot_inputs(self, roles, verification=False):
         root, root_sha, value_sha = self.numerical()
-        figures = read_json(self.file("figures/manifest.json"))
+        figures = self.figure_manifest()
         args = {
             "numerics_root": root, "expected_root_sha256": root_sha,
             "expected_value_sha256": value_sha,
@@ -391,7 +412,7 @@ class IndependentPackageResults(IndependentResults):
         count = super().verify_bytes()
         self.numerical_report()
         self.family_inputs()
-        figures = read_json(self.file("figures/manifest.json"))
+        figures = self.figure_manifest()
         files = self.manifest["files"]
         expected_figures = {"figures/manifest.json"}
         for fact in figures["files"]:

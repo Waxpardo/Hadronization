@@ -26,6 +26,8 @@ runtime and disk space separately.
 
 `--from-definition targets.json` accepts per-tune targets, for example
 `{"events_per_tune":{"MONASH":1000000,"JUNCTIONS":750001}}`.
+Commit the selected tune cards and stage configurations before `sample init`.
+It checks these files against the recorded commit before reserving seeds.
 The immutable definition and its SHA-256 pin describe the reserved sample.
 The sample can move as a directory. Keep the init pin in your lab record.
 Pass it as `--definition-sha256` when reopening a copied sample.

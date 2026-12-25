@@ -300,6 +300,26 @@ def write_new(path, content):
         os.fsync(stream.fileno())
 
 
+def _local_git(*args):
+    """Read only local, unreplaced objects from the recorded revision."""
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(ROOT), *args],
+                          capture_output=True, env=dict(os.environ, GIT_NO_LAZY_FETCH="1"))
+
+
+def revision_blobs(commit, names):
+    check_digest(commit, "revision source commit", 40)
+    kind = _local_git("cat-file", "-t", commit)
+    if kind.returncode or kind.stdout != b"commit\n":
+        raise ValueError(f"revision source commit is unavailable locally: {commit}")
+    blobs = {}
+    for name in names:
+        result = _local_git("cat-file", "blob", f"{commit}:{name}")
+        if result.returncode:
+            raise ValueError(f"revision source blob is unavailable locally: {commit}:{name}")
+        blobs[name] = result.stdout
+    return blobs
+
+
 def make_definition(directory, targets, cap, label, seed_start, generation_policy=None):
     if generation_policy is not None:
         checked_generation_policy(generation_policy)
@@ -326,6 +346,11 @@ def make_definition(directory, targets, cap, label, seed_start, generation_polic
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
     config_sha = {name: sha(ROOT / name)
                   for name in sorted({item for names in STAGE_CONFIGS.values() for item in names})}
+    # A reserved sample must be reproducible from its recorded commit.
+    inputs = {**config_sha, **{row["card"]: row["card_sha256"] for row in tunes}}
+    for name, contents in revision_blobs(source_commit, inputs).items():
+        if hashlib.sha256(contents).hexdigest() != inputs[name]:
+            raise ValueError(f"commit changes to {name} before reserving sample seeds")
     if os.path.lexists(directory):
         raise ValueError(f"sample destination already exists: {directory}")
     if not directory.parent.is_dir():
@@ -889,32 +914,12 @@ def run_reduce(directory, definition, revision):
     return run_independent(directory, definition, revision)
 
 
-def _plot_git(*args):
-    """Read only local, unreplaced objects from the authorized plot revision."""
-    return subprocess.run(["git", "--no-replace-objects", "-C", str(ROOT), *args],
-                          capture_output=True, env=dict(os.environ, GIT_NO_LAZY_FETCH="1"))
-
-
-def plot_revision_blobs(commit, names):
-    check_digest(commit, "plot revision source commit", 40)
-    kind = _plot_git("cat-file", "-t", commit)
-    if kind.returncode or kind.stdout != b"commit\n":
-        raise ValueError(f"plot revision source commit is unavailable locally: {commit}")
-    blobs = {}
-    for name in names:
-        result = _plot_git("cat-file", "blob", f"{commit}:{name}")
-        if result.returncode:
-            raise ValueError(f"plot revision source blob is unavailable locally: {commit}:{name}")
-        blobs[name] = result.stdout
-    return blobs
-
-
 def verify_figure_sources(manifest, payload_schema, roles, revision):
     from pipeline.plot import run
 
     commit = revision["source_commit"]
     check_digest(commit, "plot revision source commit", 40)
-    tree = _plot_git("ls-tree", "-z", "--name-only", commit, "pipeline/plot/")
+    tree = _local_git("ls-tree", "-z", "--name-only", commit, "pipeline/plot/")
     if tree.returncode:
         raise ValueError(f"plot revision source tree is unavailable locally: {commit}")
     companions = {run.COMPANION_ROLES[role] for role in roles if role in run.COMPANION_ROLES}
@@ -923,7 +928,7 @@ def verify_figure_sources(manifest, payload_schema, roles, revision):
     if not isinstance(pins, dict) or set(pins) != set(names):
         raise ValueError("figure drawing source inventory differs from the accepted scope")
     recipes = {f"config/{field.replace('_', '-')}.json" for field in companions}
-    blobs = plot_revision_blobs(commit, [*names, *sorted(recipes)])
+    blobs = revision_blobs(commit, [*names, *sorted(recipes)])
     for name in names:
         if hashlib.sha256(blobs[name]).hexdigest() != pins[name]:
             raise ValueError(f"figure drawing source SHA-256 differs from the authorized plot revision: {name}")
