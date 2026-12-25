@@ -3,6 +3,20 @@ import unittest
 from pipeline.reduce.balance.estimator import Series, combine, ratio, variance, closure
 
 class JointEstimator(unittest.TestCase):
+    def test_ordered_signed_deletions(self):
+        from pipeline.reduce.balance.estimator import difference, independent_comparison, result
+
+        leaves = (-5, -4, -3, -2, -1, 1, 2, 3, 4, 5)
+        signed = Series.from_result(result(Series(0, leaves)))
+        reference = Series(-2, (-2,) * 10)
+        self.assertEqual(difference(signed, reference).leaves, tuple(x + 2 for x in leaves))
+        self.assertEqual(ratio(signed, reference).leaves, tuple(x / -2 for x in leaves))
+        center, se, status, reasons = independent_comparison(signed, reference, ratio)
+        self.assertEqual((center, status, reasons), (0, 'AVAILABLE', ()))
+        self.assertAlmostEqual(se, math.sqrt(.9 * sum(x*x for x in leaves)) / 2)
+        with self.assertRaisesRegex(ValueError, 'missing center or deletion'):
+            Series.from_result(dict(result(signed), delete_one=[None, *leaves[1:]]))
+
     def test_signed_sum_and_joint_ratio(self):
         a=Series(2., tuple(2+i/100 for i in range(10)))
         b=Series(-1., tuple(-1-i/300 for i in range(10)))

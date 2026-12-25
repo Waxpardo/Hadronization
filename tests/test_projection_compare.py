@@ -9,7 +9,7 @@ import unittest
 
 from pipeline.reduce.balance import projection_compare as comparison
 from pipeline.reduce.balance import projections
-from pipeline.reduce.balance.estimator import Series, ratio
+from pipeline.reduce.balance.estimator import Series, difference, independent_comparison, ratio
 
 
 class ProjectionCompareTests(unittest.TestCase):
@@ -53,24 +53,24 @@ class ProjectionCompareTests(unittest.TestCase):
 
         def jk(values):
             return .9*sum((x-statistics.mean(values))**2 for x in values)
-        val,se,status,_ = comparison._comparison(a,b,ratio)
+        val,se,status,_ = independent_comparison(a, b, ratio)
         self.assertEqual((val,status),(2.,'AVAILABLE'))
         self.assertAlmostEqual(se,math.sqrt(jk([x/2. for x in a.leaves]) +
                                            jk([4./y for y in b.leaves])))
         # Pairing these leaves would give the constant ratio 2.
-        val,se,status,_ = comparison._comparison(a,b,comparison._difference)
+        val,se,status,_ = independent_comparison(a, b, difference)
         self.assertEqual((val,status),(2.,'AVAILABLE'))
         self.assertAlmostEqual(se,math.sqrt(jk(a.leaves) + jk(b.leaves)))
         held = Series(2.,b.leaves,uncertainty_status='WITHHELD_INPUT',reasons=('MOVING_CLASS_BOUNDARY',))
-        v,se,status,reasons = comparison._comparison(a,held,ratio)
+        v,se,status,reasons = independent_comparison(a, held, ratio)
         self.assertEqual((v,se,status),(2.,None,'WITHHELD_UNCERTAINTY'))
         self.assertIn('MOVING_CLASS_BOUNDARY',reasons)
         flip = Series(2.,(-1.,)+(2.,)*9)
-        _,se,_,reasons = comparison._comparison(a,flip,ratio)
+        _,se,_,reasons = independent_comparison(a, flip, ratio)
         self.assertIsNone(se)
         self.assertIn('LEAVE_DENOMINATOR_SIGN_CHANGE',reasons)
         zero = Series(0.,(0.,)*10)
-        self.assertEqual(comparison._comparison(a,zero,ratio)[:3],(None,None,'POOLED_DENOMINATOR_ZERO'))
+        self.assertEqual(independent_comparison(a, zero, ratio)[:3],(None,None,'POOLED_DENOMINATOR_ZERO'))
 
     def test_reference_net_controls_ratio_precision(self):
         # One block dominates the net reference signal. The normalized
@@ -78,7 +78,7 @@ class ProjectionCompareTests(unittest.TestCase):
         a = Series(4., (4.,)*10)
         b = Series(2., (2.,)*10)
         ref = comparison._screen(dict(numerator=10, numerator_delete_one=[1]+[10]*8+[9]))
-        value,se,status,why = comparison._comparison(a,b,ratio,ref)
+        value,se,status,why = independent_comparison(a, b, ratio, screen=ref)
         self.assertEqual((value,se,status),(2.,None,'WITHHELD_UNCERTAINTY'))
         self.assertIn('DENOMINATOR_STATISTICALLY_UNRESOLVED',why)
         unstable = Series(2., (2.,)*10, 'UNSTABLE_DENOMINATOR', 'WITHHELD_DENOMINATOR',
@@ -99,6 +99,10 @@ class ProjectionCompareTests(unittest.TestCase):
                    tunes={'reference':data(0),'test':data(3)})
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'comparisons.csv'
+            one = dict(doc, tunes={'reference': doc['tunes']['reference']})
+            with self.assertRaisesRegex(ValueError, 'at least two tunes'):
+                comparison.export(one, 'reference', path)
+            self.assertFalse(path.exists())
             comparison.export(doc,'reference',path)
             with path.open() as f:
                 rows = list(csv.DictReader(f))

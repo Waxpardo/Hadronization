@@ -1,12 +1,11 @@
 """Export tune-minus-reference and tune/reference projection estimates."""
 import csv
-import math
 import os
 from itertools import product
 from pathlib import Path
 import tempfile
 
-from .estimator import K, Series, ratio, variance
+from .estimator import K, Series, difference, independent_comparison, ratio
 from .observables import class_bounds
 from .projections import AXES, RATIOS, REFERENCES, SPECTRA, ZERO, complements, estimate
 from pipeline.analyze.selection import selection
@@ -37,24 +36,6 @@ FIELDS = ['tune', 'reference', 'table', *dict.fromkeys(x for v in IDENTITIES.val
           'ratio', 'ratio_se', 'ratio_status', 'ratio_reasons']
 
 
-def _series(row):
-    series = Series(row['center'], tuple(row['delete_one']), row['center_status'],
-                    row['uncertainty_status'], tuple(row['reasons']))
-    if series.uncertainty_status.startswith('AVAILABLE') and (
-            series.center is None or any(x is None for x in series.leaves)):
-        raise ValueError('available estimate has missing center or deletion')
-    return series
-
-
-def _difference(a, b):
-    def subtract(x, y):
-        return None if x is None or y is None else x-y
-    available = all(x.uncertainty_status.startswith('AVAILABLE') for x in (a,b))
-    return Series(subtract(a.center,b.center), tuple(map(subtract,a.leaves,b.leaves)),
-                  uncertainty_status='AVAILABLE' if available else 'WITHHELD_INPUT',
-                  reasons=a.reasons+b.reasons)
-
-
 def _screen(row):
     """Reference numerator of (A/M)/(B/N), kept on the additive count scale."""
     leaves = row.get('numerator_delete_one', ())
@@ -73,35 +54,14 @@ def _reference_ratio(b):
     return b
 
 
-def _comparison(a, b, operation, screen=None):
-    def frozen(s):
-        return Series(s.center, (s.center,)*K, s.center_status, s.uncertainty_status, s.reasons)
-    if operation is ratio and screen is not None:
-        # The source deletion keeps the reference fixed. The independent
-        # reference deletion tests its numerator as an additive count.
-        left = ratio(a, frozen(b), frozen(screen))
-        right = ratio(frozen(a), b, screen)
-    else:
-        left = operation(a, frozen(b))
-        right = operation(frozen(a), b)
-    reasons = sorted(set(a.reasons+b.reasons+left.reasons+right.reasons))
-    variances = (variance(left), variance(right))
-    value = left.center
-    if value is None:
-        status = 'POOLED_DENOMINATOR_ZERO' if right.center_status == 'POOLED_DENOMINATOR_ZERO' else 'UNAVAILABLE_INPUT'
-        return value, None, status, '|'.join(reasons)
-    if None in variances:
-        return value, None, 'WITHHELD_UNCERTAINTY', '|'.join(reasons)
-    se = math.sqrt(sum(variances))
-    return value, se, 'AVAILABLE' if se else 'AVAILABLE_ZERO_DISPERSION', '|'.join(reasons)
-
-
 def contrast(table, a, b, operation):
     """Apply the saved table's denominator policy in both figures and CSVs."""
-    left, right = _series(a), _series(b)
+    left, right = Series.from_result(a), Series.from_result(b)
     if table == 'baryon_meson' and operation is ratio:
         right = _reference_ratio(right)
-    return _comparison(left, right, operation, _screen(b) if operation is ratio else None)
+    screen = _screen(b) if operation is ratio else None
+    value, se, status, reasons = independent_comparison(left, right, operation, screen=screen)
+    return value, se, status, '|'.join(reasons)
 
 
 def index_table(table, rows, windows):
@@ -161,6 +121,8 @@ def export(document, reference, path):
     tunes, size = document['tunes'], document['events_per_tune']
     if reference not in tunes or type(size) is not int or size < 1:
         raise ValueError('invalid reference or exposure')
+    if len(tunes) < 2:
+        raise ValueError('projection comparison requires at least two tunes')
     windows = selection(document)
     ref, ref_zero = _index(tunes[reference], size, windows)
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
@@ -185,7 +147,7 @@ def export(document, reference, path):
                                    tune_center_status=a['center_status'], reference_center_status=b['center_status'],
                                    tune_uncertainty_status=a['uncertainty_status'],
                                    reference_uncertainty_status=b['uncertainty_status'])
-                        for label, operation in [('difference', _difference), ('ratio', ratio)]:
+                        for label, operation in [('difference', difference), ('ratio', ratio)]:
                             values = contrast(table, a, b, operation)
                             row.update(zip((label, label+'_se', label+'_status', label+'_reasons'), values))
                         if 'class_id' in row:

@@ -90,16 +90,28 @@ class CompareTests(unittest.TestCase):
         reordered = dict(self.balance, tunes=dict(reversed(list(self.balance['tunes'].items()))))
         self.assertEqual(rows, list(comparison_rows(reordered, reference='new-default')))
 
+    def test_excited_and_conjugate_channels(self):
+        from pipeline.plot.study_views import channel_groups
+        from pipeline.reduce.balance.observables import hadron_kind
+
+        for sign in (1, -1):
+            mesons = [sign * 421, sign * 10421]
+            baryons = [sign * 4122]
+            channels = mesons + baryons
+            self.assertEqual([hadron_kind(p) for p in channels], ['meson', 'meson', 'baryon'])
+            self.assertEqual(dict(channel_groups(channels)), dict(mesons=mesons, baryons=baryons))
+
     def test_empty_subsets_and_cancelling_pairs(self):
         # Only non-displayed mesons occur. The -415 channel has OS == SS.
         counts = ['\t'.join(HEADER)]
         for block in range(1, 11):
-            for t, p, n in ((0, 0, 10), (421, 0, 10), (421, -413, 10),
+            for t, p, n in ((0, 0, 10), (421, 0, 10), (421, -10421, 10),
                             (421, -415, 3), (421, 415, 3)):
                 counts.append(f'only\t{block}\t0\t1\t{t}\t{p}\t{n}')
         data = analyse(io.StringIO('\n'.join(counts)), ['only'], 100)
         rows = {(r['observable'], r['associate_pdg']): r for r in comparison_rows(data)
                 if r['class_id'] == 0 and r['trigger_pdg'] == 421}
+        self.assertEqual(rows['meson_fraction', None]['center'], 1)
         for field in ('total', 'epsilon', 'meson_fraction', 'charge_weighted_sum'):
             self.assertEqual(rows[field, None]['support_status'], 'POPULATED')
         for field in ('baryon_fraction', 'displayed_sum', 'displayed_fraction'):

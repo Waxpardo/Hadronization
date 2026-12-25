@@ -150,8 +150,9 @@ def contrast(a, b, *, projection=False, ratio=False, table=None):
         # Compact summaries may carry only centers and SEs. Never pair tune blocks.
         defaults = dict(uncertainty_status='UNKNOWN', reasons='', support_status='')
         return _difference({**defaults, **a}, {**defaults, **b})
-    from pipeline.reduce.balance import projection_compare as pc
-    center, se, status, _ = pc.contrast(table, a, b, pc.ratio if ratio else pc._difference)
+    from pipeline.reduce.balance import estimator, projection_compare
+    operation = estimator.ratio if ratio else estimator.difference
+    center, se, status, _ = projection_compare.contrast(table, a, b, operation)
     return dict(center=center, standard_error=se, center_status='AVAILABLE' if status.startswith('AVAILABLE')
                 else next((r['center_status'] for r in (a, b) if r['center_status'] != 'AVAILABLE'), 'AVAILABLE'),
                 uncertainty_status=status, support_status=a['support_status'],

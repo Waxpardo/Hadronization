@@ -7,7 +7,8 @@ from itertools import product
 import json
 from pathlib import Path
 
-from .analysis import TRIGGERS, _count_series, _observables, _stable_boundaries
+from .analysis import _count_series, _observables, _stable_boundaries
+from .observables import SECTORS, TRIGGERS
 from .estimator import K, Series, pair_support, ratio, ratio_support, result, with_support
 from .catalog import TUNES, catalog
 
@@ -167,7 +168,7 @@ def _evaluate(counts, reference, partners, states, *, series_for=None):
     for row in comparisons:
         key = tune, cls, sector = row['tune'], row['class_id'], row['sector']
         if key not in corrections:
-            bt, mt = (4122, 421) if sector == 'charm' else (5122, 521)
+            bt, mt = SECTORS[sector]
             support = ratio_support(total_support[tune, cls, bt], total_support[tune, cls, mt])
             corrections[key] = dict(tune=tune, class_id=cls, sector=sector, C=row['C'], **support)
     return {

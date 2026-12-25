@@ -3,12 +3,13 @@ import hashlib
 import json
 import math
 import re
-from .observables import V1_GROUPS, PARTNERS, SECTORS, TRIGGER_METRICS, paper_groups
+from .observables import V1_GROUPS, PARTNERS, SECTORS, TRIGGERS, TRIGGER_METRICS, paper_groups
 from pipeline.analyze.selection import CLASSES
 from .published import SCIENTIFIC_REQUEST, PUBLISHED_MERGE, RAW_REBUILD
 
-from .analysis import TRIGGERS, _count_series
-from .estimator import ratio_support, with_support, Series, T9_ONE_SIDED_95, T9_TWO_SIDED_95, ratio, result
+from .analysis import _count_series
+from .estimator import (Series, T9_ONE_SIDED_95, T9_TWO_SIDED_95, independent_comparison,
+                        ratio, ratio_support, result, with_support)
 from .catalog import CATALOG_PIN
 
 SCIENCE = {
@@ -139,12 +140,10 @@ def table_rows(data):
                 row = dict(**label, species=len(species), displayed_species=len(display))
                 for field, metric in V1_GROUPS.items():
                     row.update(values(metric.column, group[field]))
-                total = group['total']
-                template = Series(total['center'], tuple(total['delete_one']), total['center_status'],
-                                  total['uncertainty_status'], tuple(total['reasons']))
+                template = Series.from_result(group['total'])
                 den = [b[2] for b in species[0]['blocks_os_ss_trigger']]
                 mixed_species = [s for s in species if s['associate_pdg'] in mixed]
-                legacy = group['total'] if trigger in (521, 5122) else count_yield(
+                legacy = group['total'] if trigger in SECTORS['beauty'] else count_yield(
                     [s for s in species if s['associate_pdg'] not in mixed], den, template)
                 row.update(values('mixed', count_yield(mixed_species, den, template)))
                 row.update(values('published_sector_sum', legacy))
@@ -213,7 +212,6 @@ def table_rows(data):
 
 def activity_ratios(groups):
     """Lower panels use the same independent-tune deletions as projection ratios."""
-    from .projection_compare import _comparison, _series
     rows = []
     for cls in range(1, 12):
         for trigger in TRIGGERS:
@@ -223,8 +221,8 @@ def activity_ratios(groups):
                 row = dict(**labels(tune, cls), reference='Monash', trigger_pdg=trigger)
                 for field in ('epsilon', 'displayed_fraction', 'baryon_fraction'):
                     key = V1_GROUPS[field].column
-                    a, b = _series(obs[field]), _series(ref[field])
-                    v, se, status, _ = _comparison(a, b, ratio)
+                    a, b = Series.from_result(obs[field]), Series.from_result(ref[field])
+                    v, se, status, _ = independent_comparison(a, b, ratio)
                     if not status.startswith('AVAILABLE'):
                         raise ValueError(f'Unresolved activity contrast {row} {key}')
                     row[key], row[key+'_se'] = v, se

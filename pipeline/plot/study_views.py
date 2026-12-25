@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from pipeline.reduce.balance.compare import Identity, validated_estimates
-from pipeline.reduce.balance.observables import SECTORS, V1_GROUPS
+from pipeline.reduce.balance.observables import SECTORS, V1_GROUPS, hadron_kind
 from pipeline.analyze.selection import selection
 
 METRICS = (
@@ -167,8 +167,8 @@ def balance_views(document, tune):
 
 
 def channel_groups(channels):
-    for kind, baryons in (('mesons', False), ('baryons', True)):
-        yield kind, sorted((p for p in channels if (abs(p) >= 1000) == baryons), key=abs)
+    for kind in ('meson', 'baryon'):
+        yield kind + 's', sorted((p for p in channels if hadron_kind(p) == kind), key=abs)
 
 
 def projection_views(document, data):

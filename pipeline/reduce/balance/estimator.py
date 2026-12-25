@@ -1,7 +1,8 @@
 """Pure K=10 algebra for signed balancing yields and joint trigger ratios.
 
-Inputs are already admitted physical centers and *jointly indexed* delete-one
-estimates.  This module performs no file I/O and makes no ROOT assumptions.
+Within a tune, estimates share the same ordered delete-one groups. Across
+independent tunes, vary one sample at a time. This module performs no file
+I/O and makes no ROOT assumptions.
 """
 import math
 from dataclasses import dataclass
@@ -27,6 +28,16 @@ class Series:
         for x in (self.center, *self.leaves):
             if x is not None and not math.isfinite(x):
                 raise ValueError('nonfinite estimate')
+
+    @classmethod
+    def from_result(cls, row):
+        """Recover a saved estimate in its original deletion order."""
+        series = cls(row['center'], tuple(row['delete_one']), row['center_status'],
+                     row['uncertainty_status'], tuple(row['reasons']))
+        if series.uncertainty_status.startswith('AVAILABLE') and (
+                series.center is None or None in series.leaves):
+            raise ValueError('available estimate has missing center or deletion')
+        return series
 
 
 def _sum(values):
@@ -102,6 +113,43 @@ def variance(s):
         return 0.0
     mean = _sum(s.leaves) / K
     return _sum(((K-1)/K * (x-mean)) * (x-mean) for x in s.leaves)
+
+
+def difference(a, b):
+    """Subtract jointly indexed estimates, preserving unavailable deletions."""
+    def subtract(x, y):
+        return None if x is None or y is None else x - y
+
+    available = all(x.uncertainty_status.startswith('AVAILABLE') for x in (a, b))
+    return Series(subtract(a.center, b.center), tuple(map(subtract, a.leaves, b.leaves)),
+                  uncertainty_status='AVAILABLE' if available else 'WITHHELD_INPUT',
+                  reasons=a.reasons + b.reasons)
+
+
+def independent_comparison(a, b, operation, *, screen=None):
+    """Vary each tune separately and add its jackknife variance to the other's.
+
+    An optional additive denominator screen varies with the reference tune b.
+    """
+    def frozen(s):
+        return Series(s.center, (s.center,) * K, s.center_status, s.uncertainty_status, s.reasons)
+
+    if operation is ratio and screen is not None:
+        left = ratio(a, frozen(b), frozen(screen))
+        right = ratio(frozen(a), b, screen)
+    else:
+        left = operation(a, frozen(b))
+        right = operation(frozen(a), b)
+    reasons = tuple(sorted(set(a.reasons + b.reasons + left.reasons + right.reasons)))
+    if left.center is None:
+        status = ('POOLED_DENOMINATOR_ZERO' if right.center_status == 'POOLED_DENOMINATOR_ZERO'
+                  else 'UNAVAILABLE_INPUT')
+        return None, None, status, reasons
+    variances = variance(left), variance(right)
+    if None in variances:
+        return left.center, None, 'WITHHELD_UNCERTAINTY', reasons
+    se = math.sqrt(sum(variances))
+    return left.center, se, 'AVAILABLE' if se else 'AVAILABLE_ZERO_DISPERSION', reasons
 
 
 def result(s):

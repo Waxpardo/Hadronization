@@ -9,7 +9,7 @@ from .estimator import (
     K, Series, _sum, closure, combine, corrected_precision, count_precision, pair_support,
     ratio, ratio_support, result, with_support,
 )
-from .observables import SECTORS, TRIGGERS, displayed_channels
+from .observables import SECTORS, TRIGGERS, displayed_channels, hadron_kind
 from pipeline.analyze.selection import RECIPES
 from .catalog import CATALOG_PIN, TUNES, catalog, mixed_species, read_mixed
 
@@ -214,7 +214,7 @@ def _trigger_group(key, yields, counts, blocks, semantic_ids, triggers, display,
     for pdg in ids:
         if pdg not in catalog:
             raise ValueError('associate missing in catalog')
-        kind = 'baryon' if abs(pdg) // 1000 % 10 else 'meson'
+        kind = hadron_kind(pdg)
         kinds[kind].append(pdg)
         support[pdg] = pair_support(blocks[pdg])
         fractions[pdg] = ratio(counts[pdg], total_counts, total_counts)
@@ -238,7 +238,7 @@ def _trigger_group(key, yields, counts, blocks, semantic_ids, triggers, display,
     visible_support = subset_support(display)
     row = {
         'tune': tune, 'class_id': cls, 'trigger_pdg': trigger,
-        'sector': 'charm' if trigger in (421, 4122) else 'beauty',
+        'sector': 'charm' if trigger in SECTORS['charm'] else 'beauty',
         'state_count': len(ids), 'displayed_associate_pdgs': sorted(display),
         'total': with_support(result(total), full_support),
         'epsilon': with_support(closure(total), full_support),

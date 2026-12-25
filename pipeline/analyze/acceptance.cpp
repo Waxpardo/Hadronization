@@ -164,7 +164,7 @@ void count_event(Counts& counts, UInt_t tune, UInt_t block, int nch,
       increment(counts[{tune, block, profile, nch, trigger.pdg, 0}]);
       for (const auto& associate : particles) {
         if (associate.index == trigger.index || !associate.open ||
-            associate.status < 81 || associate.status > 89 ||
+            !Hadronization::IsDirectPrimaryStatus(associate.status) ||
             (profile == 0 && !cuts.associate.contains(associate.eta)))
           continue;
         increment(counts[{tune, block, profile, nch, trigger.pdg, associate.pdg}]);

@@ -35,6 +35,11 @@ SECTORS = {'charm': (4122, 421), 'beauty': (5122, 521)}
 TRIGGERS = tuple(pdg for baryon, meson in SECTORS.values() for pdg in (meson, baryon))
 
 
+def hadron_kind(pdg):
+    """In the heavy catalogue, a nonzero thousands digit identifies a baryon."""
+    return 'baryon' if abs(pdg) // 1000 % 10 else 'meson'
+
+
 def study_groups(document):
     """Select additional trigger metrics only when the producer declares them."""
     extra = document.get('additional_group_metrics', [])
