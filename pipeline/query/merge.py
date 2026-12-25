@@ -190,8 +190,8 @@ def merge(index_path, expected_sha256, output):
             print("MERGE_RETAINED_STAGE=" + str(stage), file=sys.stderr, flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="hadronization merge", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     create = commands.add_parser("build")
     create.add_argument("--index", type=Path, required=True)
@@ -203,7 +203,7 @@ def main():
     verify.add_argument("--merge-receipt", type=Path, required=True)
     verify.add_argument("--merge-receipt-sha256", required=True)
     verify.add_argument("--verification-output", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command == "build":
             path = merge(args.index, args.expected_index_sha256, args.output)
@@ -215,15 +215,11 @@ def main():
             print("MERGE_VERIFICATION_SHA256="+
                   support.sha_file(path.parent / "merge-verification.json"))
         else:
-            index = collection.read(args.index, args.expected_index_sha256,
-                           verify_roots=False)
-            if index["layout"] != "MERGED":
-                raise ValueError("collection is not physically merged")
-            collection.verify_merge_lineage(args.index, args.expected_index_sha256,
-                                   args.merge_receipt,
-                                   args.merge_receipt_sha256,
-                                   verification_output=args.verification_output)
-            print("MERGED_COLLECTION_VERIFIED="+index["scientific_identity_sha256"])
+            receipt = collection.verify_merge_lineage(
+                args.index, args.expected_index_sha256,
+                args.merge_receipt, args.merge_receipt_sha256,
+                verification_output=args.verification_output)
+            print("MERGED_COLLECTION_VERIFIED=" + receipt["scientific_identity_sha256"])
             if args.verification_output is not None:
                 print("MERGE_VERIFICATION="+str(args.verification_output.absolute()))
                 print("MERGE_VERIFICATION_SHA256="+

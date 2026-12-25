@@ -75,6 +75,17 @@ class AllOriginRepair(unittest.TestCase):
                 stream.write('PART_END\t2\n')
                 parts.append((start, end))
                 stream.write('END\n')
+            offsets = []
+            digest = hashlib.sha256()
+            rows = list(native._support_records(path, 3, offsets, digest))
+            self.assertEqual(offsets, parts)
+            self.assertEqual(digest.hexdigest(), hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertEqual(len(rows), 9)
+            key, value = native._support_cell(rows[0])
+            self.assertEqual(key, ('MONASH', 1, 0, 421, -421, -1, 25))
+            self.assertEqual(value['sumw2'], 4.)
+            with self.assertRaises(ValueError):
+                native._support_cell([*rows[0][:-2], 'nan', '0x1p0'])
             cell = native.AdditiveCell(5.,13.,2)
             pair = ('MONASH',1,0,421,-421,-1,25)
             trigger = ('MONASH',1,0,421)
@@ -102,6 +113,12 @@ class AllOriginRepair(unittest.TestCase):
                     scan_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                     cells=[],profile_pair_cells=[],profile_trigger_cells=[],
                     scanned_profile_ids=['inclusive','pt']))
+
+            path.write_bytes(path.read_bytes()[:parts[0][1] - 5])
+            with self.assertRaisesRegex(ValueError, 'lacks END'):
+                list(native._support_records(path, 3, [], hashlib.sha256()))
+            with self.assertRaisesRegex(ValueError, 'truncated'):
+                list(native.iter_support_cells(dict(path=path, parts=parts), 'PAIR_CELL'))
 
     def test_scoped_diagnostics_are_versioned_and_old_receipts_stay_readable(self):
         legacy=native.RawDiagnostics().report()

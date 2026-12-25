@@ -130,6 +130,20 @@ class QueryCollectionContract(unittest.TestCase):
                                 work_path=self.base / "forged-ledger.json",
                                 expected_work_sha256="a" * 64)
 
+    def test_merge_verify_hashes_each_artifact_once(self):
+        lineage = self.merged_path.parent / "merge-receipt.json"
+        output = self.base / "verified-again.json"
+        args = ["verify", "--index", str(self.merged_path),
+                "--expected-index-sha256", support.sha_file(self.merged_path),
+                "--merge-receipt", str(lineage), "--merge-receipt-sha256", support.sha_file(lineage),
+                "--verification-output", str(output)]
+        with patch.object(collection, "_fact", wraps=collection._fact) as checked:
+            self.assertEqual(merge.main(args), 0)
+        paths = [call.args[0] for call in checked.call_args_list]
+        self.assertTrue(paths)
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertEqual(output.read_bytes(), (lineage.parent / "merge-verification.json").read_bytes())
+
     def test_exhaustive_merge_receipt_is_reused_without_sparse_recomparison(self):
         lineage = self.merged_path.parent / "merge-receipt.json"
         verification = self.merged_path.parent / "merge-verification.json"

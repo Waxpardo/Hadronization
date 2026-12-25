@@ -600,6 +600,123 @@ def _compile_support_scan(work_root):
     return binary
 
 
+def _write_support_map(mapping, included, profiles, pair_population_registry):
+    """Tell the C++ scanner which sources, cuts and signed species to count."""
+    with mapping.open('x', encoding='utf-8', newline='\n') as stream:
+        for profile in profiles:
+            trigger = profile['trigger_pt']
+            associate = profile['associate_pt']
+            stream.write('PROFILE\t{}\t{}\t{}\n'.format(
+                profile['id'], -1 if trigger is None else repr(trigger['value']),
+                -1 if associate is None else repr(associate['value'])))
+        for shard in included:
+            root = shard['query_root']['path']
+            if '\t' in root or '\n' in root or ' ' in root:
+                raise ValueError('support ROOT path cannot enter compiled map')
+            stream.write('SHARD\t' + root + '\n')
+            if pair_population_registry is not None:
+                for sector, name in ((4, 'charm'), (5, 'beauty')):
+                    for pdg in pair_population_registry[name]:
+                        stream.write('ASSOCIATE\t{}\t{}\n'.format(sector, pdg))
+            for local, member in enumerate(shard['members']):
+                tune = member['tune']
+                if not tune or any(char.isspace() for char in tune):
+                    raise ValueError('support tune token differs')
+                fields = [local, tune, member['block'], member['events']]
+                if 'ordinal_start' in member:
+                    stream.write('ORDINAL_MEMBER\t' + '\t'.join(
+                        map(str, [*fields, member['ordinal_start']])) + '\n')
+                else:
+                    stream.write('MEMBER\t{}\t{}\t{}\t{}\n'.format(*fields))
+
+
+def _check_support_coverage(included, selected_tunes, opened, upper, profiles, scanned_profiles, moments):
+    """Reconcile scan exposure with each original tune and block."""
+    if opened != len(included) or set(upper) != {'activity', 'triggers', 'pairs', 'kinematics'}:
+        raise ValueError('compiled exact-support input coverage differs')
+    expected_profiles={profile['id']:(
+        -1. if profile['trigger_pt'] is None else float(profile['trigger_pt']['value']),
+        -1. if profile['associate_pt'] is None else float(profile['associate_pt']['value']))
+        for profile in profiles}
+    if scanned_profiles != expected_profiles:
+        raise ValueError('compiled exact profile oracle definitions differ')
+    expected = {}
+    for shard in included:
+        for member in shard['members']:
+            if member['tune'] not in selected_tunes:
+                continue
+            counts = (enumerate(member['block_counts'], 1) if 'block_counts' in member
+                      else ((member['block'], member['events']),))
+            for block, count in counts:
+                key = (member['tune'], block)
+                expected[key] = expected.get(key, 0) + count
+    if expected != {key: moment.events for key, moment in moments.items()
+                    if key[0] in selected_tunes}:
+        raise ValueError('compiled exact-support tune/block exposure differs')
+
+
+# For each row, the key starts with tune or (profile, tune), followed by
+# integer coordinates. The last four fields always hold the weight totals.
+_CELL_LAYOUT = {'PAIR_CELL': (12, 1), 'PROFILE_PAIR_CELL': (13, 2), 'PROFILE_TRIGGER_CELL': (10, 2)}
+
+
+def _support_cell(fields):
+    width, labels = _CELL_LAYOUT[fields[0]]
+    if len(fields) != width:
+        raise ValueError('exact support cell width differs')
+    key = (*fields[1:1 + labels], *map(int, fields[1 + labels:-4]))
+    count = int(fields[-4])
+    sumw, sumw2, sumabsw = map(float.fromhex, fields[-3:])
+    if (count <= 0 or sumw2 < 0 or sumabsw < 0 or
+            not all(math.isfinite(x) for x in (sumw, sumw2, sumabsw))):
+        raise ValueError('exact support cell differs')
+    return key, dict(count=count, sumw=sumw, sumw2=sumw2, sumabsw=sumabsw)
+
+
+def _support_records(path, shard_count, parts, digest):
+    """Hash the exact bytes parsed and retain shard offsets for deferred reads."""
+    with path.open('rb') as stream:
+        header = stream.readline()
+        digest.update(header)
+        if header != b'hadronization_support_scan_v2\n':
+            raise ValueError('compiled exact-support output schema differs')
+        start = None
+        offset = len(header)
+        for raw in stream:
+            digest.update(raw)
+            offset += len(raw)
+            fields = raw.decode('ascii').rstrip('\n').split('\t')
+            kind = fields[0]
+            if fields == ['END']:
+                if start is not None or len(parts) != shard_count or stream.read(1):
+                    raise ValueError('compiled exact-support partition completion differs')
+                return
+            if kind == 'PART_BEGIN' and len(fields) == 2:
+                if start is not None or int(fields[1]) != len(parts):
+                    raise ValueError('compiled exact-support partition order differs')
+                start = offset
+            elif kind == 'PART_END' and len(fields) == 2:
+                if start is None or int(fields[1]) != len(parts):
+                    raise ValueError('compiled exact-support partition end differs')
+                parts.append((start, offset - len(raw)))
+                start = None
+            else:
+                if kind in _CELL_LAYOUT and start is None:
+                    raise ValueError('exact support cell is outside source partition')
+                yield fields
+    raise ValueError('compiled exact-support output lacks END')
+
+
+def _support_mode(analysis_version, trigger_selection):
+    """Keep the scanner option and the reconstruction recorded in its proof together."""
+    if analysis_version == '2.5.0':
+        mode = 'family-all-origins' if trigger_selection == 'all_origins' else 'family-historical-hard-root'
+        return mode, 'exact-heavy-origin-all-trigger-v1'
+    if analysis_version in ('2.3.0', '2.4.0'):
+        return 'family-reconstructed', 'retained-heavy-trigger-origin-v1'
+    return 'all-selected', 'legacy-cache-complete-v1'
+
+
 def collect_t1(source, selected_tunes, boundary_axes=None, *, row_upper_bounds=False,
                event_activity_field=None, include_diagnostics=False, work_root=None,
                pair_population_registry=None, analysis_version='2.2.0',
@@ -658,42 +775,13 @@ def collect_t1(source, selected_tunes, boundary_axes=None, *, row_upper_bounds=F
                 raise FileExistsError(path)
         included = [shard for shard in source.index['shards']
                     if any(member['tune'] in selected_tunes for member in shard['members'])]
-        with mapping.open('x', encoding='utf-8', newline='\n') as stream:
-            for profile in profiles:
-                trigger = profile['trigger_pt']
-                associate = profile['associate_pt']
-                stream.write('PROFILE\t{}\t{}\t{}\n'.format(
-                    profile['id'], -1 if trigger is None else repr(trigger['value']),
-                    -1 if associate is None else repr(associate['value'])))
-            for shard in included:
-                root = shard['query_root']['path']
-                if '\t' in root or '\n' in root or ' ' in root:
-                    raise ValueError('support ROOT path cannot enter compiled map')
-                stream.write('SHARD\t' + root + '\n')
-                if verify_pairs:
-                    for sector, name in ((4, 'charm'), (5, 'beauty')):
-                        for pdg in pair_population_registry[name]:
-                            stream.write('ASSOCIATE\t{}\t{}\n'.format(sector, pdg))
-                for local, member in enumerate(shard['members']):
-                    for token in (member['tune'],):
-                        if not token or any(char.isspace() for char in token):
-                            raise ValueError('support tune token differs')
-                    fields = [local, member['tune'], member['block'], member['events']]
-                    if 'ordinal_start' in member:
-                        stream.write('ORDINAL_MEMBER\t' + '\t'.join(
-                            map(str, [*fields, member['ordinal_start']])) + '\n')
-                    else:
-                        stream.write('MEMBER\t{}\t{}\t{}\t{}\n'.format(*fields))
+        _write_support_map(mapping, included, profiles, pair_population_registry)
         field = 'eta1' if event_activity_field == 'a15_eta1' else 'eta4'
         command = [str(binary), str(mapping), field, str(output)]
         if verify_pairs:
-            command.append(('family-all-origins' if trigger_selection == 'all_origins'
-                            else 'family-historical-hard-root')
-                           if analysis_version == '2.5.0' else
-                           'family-reconstructed' if analysis_version in ('2.3.0','2.4.0')
-                           else 'all-selected')
-        completed = subprocess.run(command,
-                                   capture_output=True, text=True)
+            mode, reconstruction = _support_mode(analysis_version, trigger_selection)
+            command.append(mode)
+        completed = subprocess.run(command, capture_output=True, text=True)
         if completed.returncode or completed.stdout or completed.stderr:
             raise ValueError('compiled exact-support reader failed: ' +
                              completed.stdout + completed.stderr)
@@ -704,174 +792,109 @@ def collect_t1(source, selected_tunes, boundary_axes=None, *, row_upper_bounds=F
         pair_proofs, pair_counts, pair_cells = {}, {}, {}
         profile_pair_cells, profile_trigger_cells, scanned_profiles = {}, {}, {}
         parts = []
-        current_part = None
-        def add_cell(target, key, value):
-            if (value['count'] <= 0 or value['sumw2'] < 0 or
-                    value['sumabsw'] < 0 or not all(math.isfinite(value[name])
-                        for name in ('sumw', 'sumw2', 'sumabsw'))):
-                raise ValueError('family reconstructed pair cell differs')
-            old = target.get(key)
-            if old is None:
-                target[key] = value
+        scan_digest = hashlib.sha256()
+        profile_ids = {profile['id'] for profile in profiles}
+        cells = {'PAIR_CELL': pair_cells, 'PROFILE_PAIR_CELL': profile_pair_cells,
+                 'PROFILE_TRIGGER_CELL': profile_trigger_cells}
+        for fields in _support_records(output, len(included), parts, scan_digest):
+            kind = fields[0]
+            if kind == 'OPEN' and len(fields) == 2:
+                opened = int(fields[1])
+            elif kind == 'PROFILE_SPEC' and len(fields) == 4:
+                profile_id=fields[1]
+                if profile_id in scanned_profiles:
+                    raise ValueError('duplicate exact profile oracle identity')
+                scanned_profiles[profile_id]=(float.fromhex(fields[2]),
+                                               float.fromhex(fields[3]))
+            elif kind == 'UPPER' and len(fields) == 3:
+                upper[fields[1]] = int(fields[2])
+            elif verify_pairs and kind == 'PAIR_PROOF' and len(fields) == 8:
+                key = (fields[1], int(fields[2]))
+                row = dict(zip(('events', 'eligible_triggers', 'zero_partner_triggers',
+                                'candidate_pairs', 'stored_pairs'), map(int, fields[3:])))
+                if (key in pair_proofs or min(row.values()) < 0 or
+                        row['candidate_pairs'] != row['stored_pairs'] or
+                        row['zero_partner_triggers'] > row['eligible_triggers']):
+                    raise ValueError('all-selected pair-population proof differs')
+                pair_proofs[key] = row
+            elif verify_pairs and kind == 'PAIR_COUNT' and len(fields) == 6:
+                key = (fields[1], *map(int, fields[2:5]))
+                if key in pair_counts or int(fields[5]) <= 0:
+                    raise ValueError('all-selected pair-population species count differs')
+                pair_counts[key] = int(fields[5])
+            elif verify_pairs and kind in cells:
+                if len(fields) != _CELL_LAYOUT[kind][0]:
+                    raise ValueError('exact support cell width differs')
+                if kind != 'PAIR_CELL' and fields[1] not in profile_ids:
+                    raise ValueError('exact profile oracle cell differs')
+                if not defer_pair_cells:
+                    key, value = _support_cell(fields)
+                    target = cells[kind]
+                    if key in target:
+                        for name, increment in value.items():
+                            target[key][name] += increment
+                    else:
+                        target[key] = value
+            elif kind == 'MOMENT' and len(fields) == 9:
+                key = (fields[1], int(fields[2]))
+                if key in moments:
+                    raise ValueError('duplicate exact event moment')
+                m = EventMoments()
+                m.events = int(fields[3])
+                (m.sumw, m.sumw2, m.sumabsw, m.pthat_sum,
+                 m.hard_scale_sum) = tuple(float.fromhex(x) for x in fields[4:9])
+                moments[key] = m
+                event_totals[key] = m.events
+            elif kind in ('ACTIVITY', 'NMPI', 'PROCESS') and len(fields) == 5:
+                key = (fields[1], int(fields[2]))
+                target = {'ACTIVITY': 'activity_counts', 'NMPI': 'n_mpi_counts',
+                          'PROCESS': 'process_counts'}[kind]
+                bucket = getattr(moments[key], target)
+                value = int(fields[3])
+                if value in bucket:
+                    raise ValueError('duplicate exact event category')
+                bucket[value] = int(fields[4])
+            elif kind == 'T1' and len(fields) == 10:
+                key = (fields[1], int(fields[2]), int(fields[3]))
+                if key in result:
+                    raise ValueError('duplicate exact T1 key')
+                result[key] = T1Counts(hadrons=int(fields[4]),
+                    charm_constituents=int(fields[5]), beauty_constituents=int(fields[6]),
+                    weighted_hadrons=float.fromhex(fields[7]),
+                    weighted_charm_constituents=float.fromhex(fields[8]),
+                    weighted_beauty_constituents=float.fromhex(fields[9]))
+            elif kind == 'DIAG' and len(fields) == 11:
+                key = (fields[1], int(fields[2]))
+                if key in diagnostics:
+                    raise ValueError('duplicate exact diagnostic key')
+                diagnostics[key] = RawDiagnostics(
+                    natural_final_hadrons=int(fields[3]),
+                    natural_final_weighted_sum=float.fromhex(fields[4]),
+                    charm_constituents=int(fields[5]),
+                    charm_constituent_weighted_sum=float.fromhex(fields[6]),
+                    beauty_constituents=int(fields[7]),
+                    beauty_constituent_weighted_sum=float.fromhex(fields[8]),
+                    strict_selected_final_hadrons=int(fields[9]),
+                    strict_selected_final_weighted_sum=float.fromhex(fields[10]))
+            elif kind in ('ORIGIN', 'CLOSURE') and len(fields) == 8:
+                key = (fields[1], int(fields[2]))
+                summary = diagnostics.setdefault(key, RawDiagnostics())
+                grouping = summary.origin_pairs if kind == 'ORIGIN' else summary.closure_terms
+                group = (int(fields[3]), int(fields[4]), int(fields[5]))
+                if group in grouping:
+                    raise ValueError('duplicate exact diagnostic group')
+                grouping[group] = (int(fields[6]), float.fromhex(fields[7]))
+            elif kind == 'BOUNDARY' and len(fields) == 8:
+                if boundary_axes is not None and fields[1] in selected_tunes:
+                    state = (fields[1], int(fields[2]), int(fields[3]))
+                    for axis_name, coordinate in zip(('pt', 'eta', 'phi'), fields[4:7]):
+                        bin_id = _histogram_bin(float.fromhex(coordinate),
+                                                boundary_axes[axis_name])
+                        boundaries.setdefault(state + (axis_name, bin_id),
+                                              AdditiveCell()).add_exact(float.fromhex(fields[7]))
             else:
-                for name in ('count', 'sumw', 'sumw2', 'sumabsw'):
-                    old[name] += value[name]
-        seen = set()
-        with output.open(encoding='ascii', newline='') as stream:
-            if stream.readline().rstrip('\n') != 'hadronization_support_scan_v2':
-                raise ValueError('compiled exact-support output schema differs')
-            while True:
-                row_start = stream.tell()
-                raw = stream.readline()
-                if not raw:
-                    raise ValueError('compiled exact-support output lacks END')
-                fields = raw.rstrip('\n').split('\t')
-                if fields == ['END']:
-                    if current_part is not None or len(parts) != len(included) or stream.read():
-                        raise ValueError('compiled exact-support partition completion differs')
-                    break
-                kind = fields[0]
-                if kind == 'PART_BEGIN' and len(fields) == 2:
-                    if current_part is not None or int(fields[1]) != len(parts):
-                        raise ValueError('compiled exact-support partition order differs')
-                    current_part = (stream.tell(), int(fields[1]))
-                elif kind == 'PART_END' and len(fields) == 2:
-                    if current_part is None or int(fields[1]) != current_part[1]:
-                        raise ValueError('compiled exact-support partition end differs')
-                    parts.append((current_part[0], row_start))
-                    current_part = None
-                elif kind == 'OPEN' and len(fields) == 2:
-                    opened = int(fields[1])
-                elif kind == 'PROFILE_SPEC' and len(fields) == 4:
-                    profile_id=fields[1]
-                    if profile_id in scanned_profiles:
-                        raise ValueError('duplicate exact profile oracle identity')
-                    scanned_profiles[profile_id]=(float.fromhex(fields[2]),
-                                                   float.fromhex(fields[3]))
-                elif kind == 'UPPER' and len(fields) == 3:
-                    upper[fields[1]] = int(fields[2])
-                elif verify_pairs and kind == 'PAIR_PROOF' and len(fields) == 8:
-                    key = (fields[1], int(fields[2]))
-                    row = dict(zip(('events', 'eligible_triggers', 'zero_partner_triggers',
-                                    'candidate_pairs', 'stored_pairs'), map(int, fields[3:])))
-                    if (key in pair_proofs or min(row.values()) < 0 or
-                            row['candidate_pairs'] != row['stored_pairs'] or
-                            row['zero_partner_triggers'] > row['eligible_triggers']):
-                        raise ValueError('all-selected pair-population proof differs')
-                    pair_proofs[key] = row
-                elif verify_pairs and kind == 'PAIR_COUNT' and len(fields) == 6:
-                    key = (fields[1], *map(int, fields[2:5]))
-                    if key in pair_counts or int(fields[5]) <= 0:
-                        raise ValueError('all-selected pair-population species count differs')
-                    pair_counts[key] = int(fields[5])
-                elif verify_pairs and kind == 'PAIR_CELL' and len(fields) == 12:
-                    if current_part is None:
-                        raise ValueError('exact pair cell is outside source partition')
-                    if not defer_pair_cells:
-                        key = (fields[1], *map(int, fields[2:8]))
-                        value = dict(count=int(fields[8]), sumw=float.fromhex(fields[9]),
-                            sumw2=float.fromhex(fields[10]), sumabsw=float.fromhex(fields[11]))
-                        add_cell(pair_cells, key, value)
-                elif verify_pairs and kind in ('PROFILE_PAIR_CELL','PROFILE_TRIGGER_CELL'):
-                    pair = kind == 'PROFILE_PAIR_CELL'
-                    if len(fields) != (13 if pair else 10):
-                        raise ValueError('exact profile oracle cell width differs')
-                    if current_part is None or fields[1] not in {
-                            profile['id'] for profile in profiles}:
-                        raise ValueError('exact profile oracle cell differs')
-                    if not defer_pair_cells:
-                        key = (fields[1], fields[2], *map(int, fields[3:9 if pair else 6]))
-                        offset = 9 if pair else 6
-                        value = dict(count=int(fields[offset]), sumw=float.fromhex(fields[offset+1]),
-                            sumw2=float.fromhex(fields[offset+2]),
-                            sumabsw=float.fromhex(fields[offset+3]))
-                        add_cell(profile_pair_cells if pair else profile_trigger_cells,
-                                 key, value)
-                elif kind == 'MOMENT' and len(fields) == 9:
-                    key = (fields[1], int(fields[2]))
-                    if key in moments:
-                        raise ValueError('duplicate exact event moment')
-                    m = EventMoments()
-                    m.events = int(fields[3])
-                    (m.sumw, m.sumw2, m.sumabsw, m.pthat_sum,
-                     m.hard_scale_sum) = tuple(float.fromhex(x) for x in fields[4:9])
-                    moments[key] = m
-                    event_totals[key] = m.events
-                elif kind in ('ACTIVITY', 'NMPI', 'PROCESS') and len(fields) == 5:
-                    key = (fields[1], int(fields[2]))
-                    target = {'ACTIVITY': 'activity_counts', 'NMPI': 'n_mpi_counts',
-                              'PROCESS': 'process_counts'}[kind]
-                    bucket = getattr(moments[key], target)
-                    value = int(fields[3])
-                    if value in bucket:
-                        raise ValueError('duplicate exact event category')
-                    bucket[value] = int(fields[4])
-                elif kind == 'T1' and len(fields) == 10:
-                    key = (fields[1], int(fields[2]), int(fields[3]))
-                    if key in result:
-                        raise ValueError('duplicate exact T1 key')
-                    result[key] = T1Counts(hadrons=int(fields[4]),
-                        charm_constituents=int(fields[5]), beauty_constituents=int(fields[6]),
-                        weighted_hadrons=float.fromhex(fields[7]),
-                        weighted_charm_constituents=float.fromhex(fields[8]),
-                        weighted_beauty_constituents=float.fromhex(fields[9]))
-                elif kind == 'DIAG' and len(fields) == 11:
-                    key = (fields[1], int(fields[2]))
-                    if key in diagnostics:
-                        raise ValueError('duplicate exact diagnostic key')
-                    diagnostics[key] = RawDiagnostics(
-                        natural_final_hadrons=int(fields[3]),
-                        natural_final_weighted_sum=float.fromhex(fields[4]),
-                        charm_constituents=int(fields[5]),
-                        charm_constituent_weighted_sum=float.fromhex(fields[6]),
-                        beauty_constituents=int(fields[7]),
-                        beauty_constituent_weighted_sum=float.fromhex(fields[8]),
-                        strict_selected_final_hadrons=int(fields[9]),
-                        strict_selected_final_weighted_sum=float.fromhex(fields[10]))
-                elif kind in ('ORIGIN', 'CLOSURE') and len(fields) == 8:
-                    key = (fields[1], int(fields[2]))
-                    summary = diagnostics.setdefault(key, RawDiagnostics())
-                    grouping = summary.origin_pairs if kind == 'ORIGIN' else summary.closure_terms
-                    group = (int(fields[3]), int(fields[4]), int(fields[5]))
-                    if group in grouping:
-                        raise ValueError('duplicate exact diagnostic group')
-                    grouping[group] = (int(fields[6]), float.fromhex(fields[7]))
-                elif kind == 'BOUNDARY' and len(fields) == 8:
-                    if boundary_axes is not None and fields[1] in selected_tunes:
-                        state = (fields[1], int(fields[2]), int(fields[3]))
-                        for axis_name, coordinate in zip(('pt', 'eta', 'phi'), fields[4:7]):
-                            bin_id = _histogram_bin(float.fromhex(coordinate),
-                                                    boundary_axes[axis_name])
-                            boundaries.setdefault(state + (axis_name, bin_id),
-                                                  AdditiveCell()).add_exact(float.fromhex(fields[7]))
-                else:
-                    raise ValueError('compiled exact-support output record differs')
-                seen.add(kind)
-        scan_digest=hashlib.sha256()
-        with output.open('rb') as stream:
-            for chunk in iter(lambda: stream.read(4*1024*1024), b''):
-                scan_digest.update(chunk)
-        if opened != len(included) or set(upper) != {'activity', 'triggers', 'pairs', 'kinematics'}:
-            raise ValueError('compiled exact-support input coverage differs')
-        expected_profiles={profile['id']:(
-            -1. if profile['trigger_pt'] is None else float(profile['trigger_pt']['value']),
-            -1. if profile['associate_pt'] is None else float(profile['associate_pt']['value']))
-            for profile in profiles}
-        if scanned_profiles != expected_profiles:
-            raise ValueError('compiled exact profile oracle definitions differ')
-        expected = {}
-        for shard in included:
-            for member in shard['members']:
-                if member['tune'] not in selected_tunes:
-                    continue
-                counts = (enumerate(member['block_counts'], 1) if 'block_counts' in member
-                          else ((member['block'], member['events']),))
-                for block, count in counts:
-                    key = (member['tune'], block)
-                    expected[key] = expected.get(key, 0) + count
-        if expected != {key: moment.events for key, moment in moments.items()
-                        if key[0] in selected_tunes}:
-            raise ValueError('compiled exact-support tune/block exposure differs')
+                raise ValueError('compiled exact-support output record differs')
+        _check_support_coverage(included, selected_tunes, opened, upper, profiles, scanned_profiles, moments)
         if verify_pairs:
             if (set(pair_proofs) != set(moments) or
                     any(row['events'] != moments[key].events or row['stored_pairs'] !=
@@ -880,10 +903,7 @@ def collect_t1(source, selected_tunes, boundary_axes=None, *, row_upper_bounds=F
                 raise ValueError('all-selected pair proof source/species closure differs')
             pair_proof = dict(schema='hadronization_all_selected_pair_population_v1',
                 state='PASS', collection_index_sha256=source.expected_sha256,
-                reconstruction=('retained-heavy-trigger-origin-v1'
-                    if analysis_version in ('2.3.0','2.4.0') else
-                    'exact-heavy-origin-all-trigger-v1' if analysis_version == '2.5.0'
-                    else 'legacy-cache-complete-v1'),
+                reconstruction=reconstruction,
                 registry_sha256=hashlib.sha256(json.dumps(pair_population_registry,
                     sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest(),
                 scanned_profile_ids=sorted(scanned_profiles),
@@ -913,12 +933,12 @@ def collect_t1(source, selected_tunes, boundary_axes=None, *, row_upper_bounds=F
         event_totals = {key: row for key, row in event_totals.items() if key[0] in selected_tunes}
         moments = {key: row for key, row in moments.items() if key[0] in selected_tunes}
         diagnostics = {key: row for key, row in diagnostics.items() if key[0] in selected_tunes}
-        if boundary_axes is None:
-            value = (result, event_totals, opened, upper) if row_upper_bounds else (
-                result, event_totals, opened)
-        else:
-            value = (result, event_totals, boundaries, opened, upper) if row_upper_bounds else (
-                result, event_totals, boundaries, opened)
+        value = (result, event_totals)
+        if boundary_axes is not None:
+            value += (boundaries,)
+        value += (opened,)
+        if row_upper_bounds:
+            value += (upper,)
         if event_activity_field is not None:
             value += (moments,)
         if include_diagnostics:
@@ -938,12 +958,8 @@ def iter_support_cells(stream_spec, kind):
     repeated natural key; the result has the same meaning as a campaign map.
     The scan file has already passed the parser and is checked again by caller.
     """
-    widths = {'PAIR_CELL': (12, 1, 8),
-              'PROFILE_PAIR_CELL': (13, 2, 9),
-              'PROFILE_TRIGGER_CELL': (10, 2, 6)}
-    if kind not in widths:
+    if kind not in _CELL_LAYOUT:
         raise ValueError('unknown support cell kind')
-    width, strings, offset = widths[kind]
     path = Path(stream_spec['path'])
 
     def run(start, end):
@@ -952,22 +968,14 @@ def iter_support_cells(stream_spec, kind):
             previous = None
             while stream.tell() < end:
                 raw = stream.readline()
+                if not raw:
+                    raise ValueError('truncated exact support partition')
                 fields = raw.rstrip('\n').split('\t')
                 if fields[0] != kind:
                     continue
-                if len(fields) != width:
-                    raise ValueError('exact support cell width differs')
-                key = tuple(fields[1:1+strings]) + tuple(
-                    map(int, fields[1+strings:offset]))
-                value = dict(count=int(fields[offset]),
-                             sumw=float.fromhex(fields[offset+1]),
-                             sumw2=float.fromhex(fields[offset+2]),
-                             sumabsw=float.fromhex(fields[offset+3]))
-                if (previous is not None and key <= previous or
-                        value['count'] <= 0 or value['sumw2'] < 0 or
-                        value['sumabsw'] < 0 or not all(math.isfinite(value[name])
-                            for name in ('sumw','sumw2','sumabsw'))):
-                    raise ValueError('exact per-shard support cell differs')
+                key, value = _support_cell(fields)
+                if previous is not None and key <= previous:
+                    raise ValueError('exact per-shard support cell order differs')
                 previous = key
                 yield key, value
             if stream.tell() != end:
