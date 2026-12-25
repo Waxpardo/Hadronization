@@ -41,13 +41,36 @@ class Locations(unittest.TestCase):
    for name in ('../escape','/absolute','x/../y'):
     with self.assertRaises(ValueError):locations._safe_relative(name)
 
+ def test_published_shards_authenticate_parent_and_inventory(self):
+  from pipeline.analyze import scan
+  parent='data/bulk-storage.json'
+  inventory='data/analyzed-inventory.json'
+  for name in (parent,inventory):
+   (self.root/name).write_bytes((locations.ROOT/name).read_bytes())
+  with patch.object(scan,'ROOT',self.root):
+   records=scan.published_shards()
+   self.assertEqual([s['ordinal'] for s in records],list(range(323)))
+   records.pop(1)
+   self.write(self.root/inventory,dict(files=records))
+   with self.assertRaisesRegex(ValueError,'analyzed-inventory'):
+    scan.published_shards()
+   contract=locations.read_json(self.root/parent)
+   contract['inventory_pins'][inventory]=locations._sha(self.root/inventory)
+   self.write(self.root/parent,contract)
+   with self.assertRaisesRegex(ValueError,'bulk-storage'):
+    scan.published_shards()
+   with patch.dict(locations.METADATA_ANCHORS,{parent:locations._sha(self.root/parent)}):
+    with self.assertRaisesRegex(ValueError,'Shard coverage'):
+     scan.published_shards()
+
  def test_configured_results_pin_and_write_guard(self):
   from pipeline import results
-  package=self.root/'results';self.write(package/'manifest.json',{'schema':results.PACKAGE_SCHEMA,'state':'EXACT_PORTABLE_FILESET','files':{}});pin=locations._sha(package/'manifest.json')
+  from test_release import minimal_package
+  package=self.root/'results';pin=minimal_package(package)
   with patch.dict(os.environ,{},clear=True),patch.object(results,'ROOT',self.root),patch.object(results,'PUBLISHED_SHA256',pin):
-   saved=results.SavedResults('published');self.assertEqual(saved.directory,package);self.assertEqual(saved.verify_bytes(),0)
+   saved=results.SavedResults('published');self.assertEqual(saved.directory,package);self.assertEqual(saved.verify_bytes(),2)
    with self.assertRaisesRegex(ValueError,'inside protected'):saved.guard_write_destinations(package/'nested/output')
-   self.assertEqual(list(package.iterdir()),[package/'manifest.json'])
+   self.assertFalse((package/'nested').exists())
 
  def test_explicit_missing_and_dangling_registry_refused(self):
   with patch.dict(os.environ,{'HADRONIZATION_LOCATIONS':str(self.root/'missing.json')},clear=True):

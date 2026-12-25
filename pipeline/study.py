@@ -11,11 +11,13 @@ import sys
 import tempfile
 
 from pipeline.analyze.selection import Selection, options, selection, check_recipes, read_header, RECIPES
+from pipeline.dataset import check_digest
 from pipeline.reduce.balance.sample import analyse, fixed_edges
 from pipeline.reduce.balance.compare import write_csv
 from pipeline.files import ROOT, sha as digest, unique_mapping
 from pipeline.plot.cli import page_option, study_filters, study_views, render_study
 from pipeline.reduce.balance.controls import PROFILES
+from pipeline.reduce.balance.estimator import K
 
 SCHEMA = 'hadronization_tune_study_v2'
 
@@ -25,7 +27,7 @@ def provenance():
     check_recipes()
     sources = [ROOT/'pipeline'/path for path in (
         'query/model.py', 'query/support.py', 'generate/independent.py', 'generate/submit.py',
-        'dataset.py', 'files.py', 'generate/physics.hpp', 'generate/study_contract.hpp',
+        'dataset.py', 'files.py', 'locations.py', 'generate/physics.hpp', 'generate/study_contract.hpp',
         'analyze/intake.py', 'analyze/intake.cpp', 'reduce/projection.py',
         'reduce/baryon_meson_comparison.py', 'reduce/family.py', 'study.py',
         'analyze/acceptance.cpp', 'analyze/selection.py', 'analyze/scan.py',
@@ -106,6 +108,44 @@ def check_windows(document, requested, profile=None):
         raise ValueError(f'balance windows differ from request for profile {profile}')
 
 
+def check_member(path, manifest, windows, profile=None):
+    """Bind each reduction to its own count stream and the study exposure."""
+    document = json.loads(path.read_bytes(), object_pairs_hook=unique_mapping)
+    check_windows(document, windows, profile)
+    if profile is None:
+        schema = 'hadronization_sample_projections_v1'
+        field, pin = 'projections_sha256', manifest['projection_counts_sha256']
+    else:
+        schema = 'hadronization_sample_balance_v1'
+        field, pin = 'counts_sha256', manifest['counts_sha256']
+        if document.get('profile', profile) != profile:
+            raise ValueError(f'{path.name} profile differs')
+    if document.get('schema') != schema:
+        raise ValueError(f'{path.name} schema differs')
+    check_digest(pin, field)
+    if document.get(field) != pin:
+        raise ValueError(f'{path.name} {field} differs')
+    tunes = document['tunes']
+    names = manifest['tunes']
+    if (not isinstance(tunes, dict) or not tunes or not isinstance(names, list)
+            or len(tunes) != len(names) or tunes.keys() != set(names)):
+        raise ValueError(f'{path.name} tune domain differs')
+    size = document['events_per_tune']
+    if (type(size) is not int or size < 1 or type(manifest['events_per_tune']) is not int
+            or size != manifest['events_per_tune']):
+        raise ValueError(f'{path.name} events_per_tune differs')
+    cuts = document.get('fixed_nch')
+    if cuts != manifest.get('fixed_nch'):
+        raise ValueError(f'{path.name} fixed_nch differs')
+    edges = [list(fixed_edges(cuts))] * (K + 1) if cuts is not None else None
+    for tune, data in tunes.items():
+        blocks = data['block_events']
+        if len(blocks) != K or any(type(n) is not int or n < 0 for n in blocks) or sum(blocks) != size:
+            raise ValueError(f'{path.name} block exposure differs for {tune}')
+        if edges is not None and data['thresholds'] != edges:
+            raise ValueError(f'{path.name} fixed thresholds differ for {tune}')
+
+
 def verify(directory, pin):
     manifest = read(directory / 'manifest.json', pin)
     files = inventory(directory)
@@ -138,11 +178,9 @@ def verify(directory, pin):
 
     windows = selection(manifest)
     for profile in profiles:
-        path = directory / f'balance-{profile}.json'
-        check_windows(json.loads(path.read_bytes(), object_pairs_hook=unique_mapping), windows, profile)
+        check_member(directory / f'balance-{profile}.json', manifest, windows, profile)
     if projections:
-        path = directory / 'projections.json'
-        check_windows(json.loads(path.read_bytes(), object_pairs_hook=unique_mapping), windows)
+        check_member(directory / 'projections.json', manifest, windows)
     return manifest
 
 
@@ -444,6 +482,8 @@ def main(argv=None, *, run_prog='hadronization study run'):
                 if args.directory.resolve() in args.output.resolve().parents:
                     raise ValueError('choose an output outside the verified study')
                 key = 'projections.json'
+                if key not in record['files']:
+                    raise ValueError('contrasts require projections. Run the study without --balance-only')
                 export(read(args.directory / key, record['files'][key]), args.reference, args.output)
             elif args.command == 'inspect':
                 print(json.dumps(record, indent=2))
@@ -454,7 +494,7 @@ def main(argv=None, *, run_prog='hadronization study run'):
             else:
                 print('Verified study', args.sha256)
     except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as e:
-        parser.error(str(e))
+        sub.choices[args.command].error(str(e))
     return 0
 
 

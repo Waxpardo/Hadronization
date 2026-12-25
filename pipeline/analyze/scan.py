@@ -20,15 +20,12 @@ import tempfile
 
 from pipeline.analyze.selection import check_recipes, Selection, options
 from pipeline.files import ROOT, sha as digest, unique_mapping
+from pipeline.locations import read_inventory
 
 
 def published_shards():
-    inventory = ROOT/'data/analyzed-inventory.json'
-    pins = json.loads((ROOT/'data/bulk-storage.json').read_text())['inventory_pins']
-    if digest(inventory) != pins['data/analyzed-inventory.json']:
-        raise ValueError('Analyzed inventory differs')
-    records = json.loads(inventory.read_text())['files']
-    if [s['ordinal'] for s in records] != list(range(323)):
+    records = read_inventory(ROOT, 'data/analyzed-inventory.json')['files']
+    if [s.get('ordinal') for s in records] != list(range(323)):
         raise ValueError('Shard coverage differs')
     return records
 
@@ -100,7 +97,7 @@ def manifest_inputs(base, manifest, manifest_sha):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="hadronization balance-scan", description=__doc__)
     parser.add_argument('analyzed', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--projections', type=Path, help='Write block-resolved paper projection counts')

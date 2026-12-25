@@ -1,12 +1,13 @@
 """Location registry for retained current data; paths never define identity."""
 import argparse
+import hashlib
 import json
 import os
 import re
 from pathlib import Path
 import sys
 
-from pipeline.files import ROOT, read_json, sha as _sha
+from pipeline.files import ROOT, read_json, sha as _sha, unique_mapping
 
 SCHEMA = 'hadronization_locations_v1'
 METADATA_ANCHORS = {
@@ -61,6 +62,18 @@ def _safe_relative(name):
     if path.is_absolute() or '..' in path.parts or path.as_posix() != name or name in ('', '.'):
         raise ValueError('unsafe retained member path')
     return path
+
+
+def read_inventory(root, name):
+    """Authenticate one JSON inventory without requiring other retained inputs."""
+    def load(member, pins):
+        data = (root / _safe_relative(member)).read_bytes()
+        if hashlib.sha256(data).hexdigest() != pins[member]:
+            raise ValueError('retained metadata differs: ' + member)
+        return json.loads(data, object_pairs_hook=unique_mapping)
+
+    contract = load('data/bulk-storage.json', METADATA_ANCHORS)
+    return load(name, contract['inventory_pins'])
 
 
 def _metadata(root):

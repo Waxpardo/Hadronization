@@ -73,7 +73,8 @@ class StudyPlotTest(unittest.TestCase):
             (directory/'projections.json').write_text(json.dumps(dict(
                 tunes={tune: projections}, selection=cuts, events_per_tune=60)))
             files = study.inventory(directory)
-            manifest = dict(schema=study.SCHEMA, selection=cuts, input_kind='analyzed',
+            # This compact legacy summary omits the full numerical tables and count identities.
+            manifest = dict(schema='hadronization_study_v1', selection=cuts, input_kind='analyzed',
                             profiles=[1], tunes=[tune], files=files, reference=None,
                             input_sha256=files['input.json'], analyzed_sha256=files['input.json'],
                             projection_counts_sha256='1'*64)

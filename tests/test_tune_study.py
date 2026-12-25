@@ -128,21 +128,18 @@ class StudyPreflightTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(['run', '--raw', 'missing', '--output', 'no-op', '--page', 'example'])
             self.assertIn('--page needs --figures', err.getvalue())
+            self.assertIn('usage: hadronization study run ', err.getvalue())
             run.assert_not_called()
 
     @unittest.skipUnless(importlib.util.find_spec('matplotlib'), 'needs Matplotlib')
     def test_run_pdf_includes_all_pages_and_study_plot_keeps_summary(self):
         from unittest.mock import patch
-
-        # Two stored observables give two catalogue pages and one legacy summary page.
-        point = dict(center=.7, standard_error=.1, center_status='AVAILABLE')
-        group = dict(class_id=0, trigger_pdg=421, total=point, displayed_fraction=point)
-        sample = dict(observables=[group], comparisons=[], block_events=[1]*10, thresholds=[list(reversed(range(10)))])
-        balance = dict(acceptance='both_eta4', activity='a15_eta4', events_per_tune=10, tunes={'A': sample})
+        from test_balance_sample import sample
+        from pipeline.plot.study import catalogue
 
         def stage(command, *args):
             self.assertEqual(command, 'balance-scan')
-            args[1].write_text('fixture')
+            args[1].write_text(sample([1]*10, ['A']).read())
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -151,9 +148,7 @@ class StudyPreflightTest(unittest.TestCase):
             manifest = source/'manifest.json'
             manifest.write_text(json.dumps(dict(tunes=['A'], expected_events_per_tune=10)))
             full, summary = base/'full.pdf', base/'summary.pdf'
-            with patch('pipeline.study.stage', stage), patch('pipeline.study.provenance', return_value={}), \
-                    patch('pipeline.study.analyse', return_value=balance), \
-                    patch('pipeline.study.write_csv', side_effect=lambda b, pin, p, r: p.write_text("fixture")):
+            with patch('pipeline.study.stage', stage), patch('pipeline.study.provenance', return_value={}):
                 self.assertEqual(main(['run', '--analyzed', str(source), '--manifest', str(manifest),
                                        '--sha256', digest(manifest), '--balance-only', '--output', str(out),
                                        '--figures', str(full)]), 0)
@@ -163,12 +158,73 @@ class StudyPreflightTest(unittest.TestCase):
             subprocess.run([launcher, 'plot', 'render', '--results', out, '--sha256', pin,
                             '--output', public], check=True, timeout=30)
             self.assertEqual(main(['plot', str(out), '--sha256', pin, '--output', str(summary)]), 0)
-            self.assertEqual(public.read_bytes().count(b'/Type /Page '), 2)
-            self.assertEqual(full.read_bytes().count(b'/Type /Page '), 2)
+            pages = len(list(catalogue(out, verify(out, pin))))
+            self.assertGreater(pages, 1)
+            self.assertEqual(public.read_bytes().count(b'/Type /Page '), pages)
+            self.assertEqual(full.read_bytes().count(b'/Type /Page '), pages)
             self.assertEqual(summary.read_bytes().count(b'/Type /Page '), 1)
 
 
 class StudyConsistencyTest(unittest.TestCase):
+    def test_resealed_members_match_requested_study(self):
+        from pipeline import study
+        from pipeline.reduce.balance.projections import AXES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)/'study'
+            directory.mkdir()
+            (directory/'input.json').write_text(json.dumps(dict(tunes=['A'], expected_events_per_tune=10)))
+            (directory/'balance-1.csv').write_text('center')
+            cuts = list(range(10))
+            sample = dict(block_events=[1]*10, thresholds=[cuts[::-1]]*11)
+            common = dict(tunes={'A': sample}, events_per_tune=10, fixed_nch=cuts)
+            balance = dict(common, schema='hadronization_sample_balance_v1', counts_sha256='a'*64,
+                           acceptance='associate_unlimited', activity='a15_eta4')
+            projection = dict(common, schema='hadronization_sample_projections_v1',
+                              projections_sha256='b'*64, axes=AXES)
+            manifest = directory/'manifest.json'
+
+            def seal(bal, proj):
+                (directory/'balance-1.json').write_text(json.dumps(bal))
+                if proj:
+                    (directory/'projections.json').write_text(json.dumps(proj))
+                files = study.inventory(directory)
+                manifest.write_text(json.dumps(dict(
+                    schema=study.SCHEMA, profiles=[1], reference=None, input_kind='analyzed',
+                    files=files, input_sha256=files['input.json'], analyzed_sha256=files['input.json'],
+                    tunes=['A'], events_per_tune=10, fixed_nch=cuts, counts_sha256='a'*64,
+                    projection_counts_sha256='b'*64 if proj else None)))
+                return digest(manifest)
+
+            for member in ('balance', 'projection'):
+                changes = [('schema', dict(schema='wrong')), ('tune domain', dict(tunes={'B': sample})),
+                           ('events_per_tune', dict(events_per_tune=20)), ('fixed_nch', dict(fixed_nch=None)),
+                           ('block exposure', dict(tunes={'A': dict(sample, block_events=[2]*10)})),
+                           ('fixed thresholds', dict(tunes={'A': dict(sample, thresholds=[cuts]*11)}))]
+                if member == 'balance':
+                    changes.extend([('counts_sha256', dict(counts_sha256='b'*64)),
+                                    ('profile', dict(acceptance='both_eta4')),
+                                    ('profile', dict(profile=0))])
+                else:
+                    changes.append(('projections_sha256', dict(projections_sha256='a'*64)))
+                for error, change in changes:
+                    with self.subTest(member=member, error=error):
+                        pin = (seal(dict(balance, **change), projection) if member == 'balance'
+                               else seal(balance, dict(projection, **change)))
+                        with self.assertRaisesRegex(ValueError, error):
+                            verify(directory, pin)
+
+            output = Path(tmp)/'contrasts.csv'
+            for proj, error in ((projection, 'at least two tunes'), (None, 'without --balance-only')):
+                if proj is None:
+                    (directory/'projections.json').unlink()
+                pin = seal(balance, proj)
+                verify(directory, pin)
+                with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+                    main(['contrasts', str(directory), '--sha256', pin, '--output', str(output), '--reference', 'A'])
+                self.assertIn(error, stderr.getvalue())
+                self.assertFalse(output.exists())
+
     def test_signed_blocks_trigger_exposure_and_deletions(self):
         from pipeline import study
         from pipeline.reduce.balance import projections, sample
@@ -290,7 +346,8 @@ class StudyConsistencyTest(unittest.TestCase):
 
             with patch.object(study, 'ROOT', root), patch.object(study, 'stage', stage):
                 original = study.provenance()
-                for name in ('pipeline/query/model.py', 'config/study.json', 'pipeline/plot/study_views.py'):
+                for name in ('pipeline/query/model.py', 'pipeline/locations.py', 'config/study.json',
+                             'pipeline/plot/study_views.py'):
                     path = root/name
                     before = path.read_bytes()
                     path.write_bytes(before + b'\n')
