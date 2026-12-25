@@ -310,7 +310,7 @@ def build_inventory(index_path, index_sha256, *, requested_pdg=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="hadronization fine", description=__doc__)
     parser.add_argument("--index", type=Path, required=True)
     parser.add_argument("--index-sha256", required=True)
     parser.add_argument("--pdg", type=int,

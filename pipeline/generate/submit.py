@@ -386,7 +386,8 @@ def plan_rows(campaign, tune_rows, inventory_result, purpose):
     if purpose not in {"inventory", "continuation", "recovery", "new"}:
         raise ValueError("unknown plan purpose")
     if purpose == "new":
-        raise ValueError("HF_RUN3_V1 is frozen; a new campaign requires a new declared campaign identity")
+        raise ValueError("HF_RUN3_V1 is frozen. Use sample init for registered tunes "
+                         "or run --manifest with prepared samples")
     if inventory_result["errors"]:
         raise ValueError(inventory_result["errors"][0])
     if purpose == "recovery":

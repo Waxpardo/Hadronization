@@ -99,6 +99,8 @@ def saved_plot(args):
         if hasattr(saved, 'role_listing'):
             roles = saved.role_listing(style=args.plot_config)
         else:
+            if args.plot_config:
+                raise ValueError('the saved page list is fixed. Use --plot-config with plot render')
             roles = saved.figure_roles(legacy=args.legacy_roles, live=True)
         print(json.dumps(roles, indent=2, sort_keys=True))
         return

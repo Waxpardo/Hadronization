@@ -182,7 +182,7 @@ def infer(baseline, controls):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="hadronization inference", description=__doc__)
     for name in ('baseline', 'controls', 'output'):
         parser.add_argument(name, type=Path)
     parser.add_argument('--study-sha', help='interpret controls as a verified three-profile study')

@@ -1023,7 +1023,7 @@ def iter_support(index, tree):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="hadronization collection", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     create_parser = commands.add_parser("create")
     create_parser.add_argument("--workspace", type=Path, action="append", required=True)

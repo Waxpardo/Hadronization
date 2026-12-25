@@ -468,7 +468,7 @@ Package construction checks file bindings. The separate verification command als
 
 Preserve ambiguous publication stages and reservations until their state is understood. A failed process may have completed a filesystem operation before losing its response. Verify durable bytes before selecting a new attempt. Never repair acceptance by rewriting a checksum beside the disputed file.
 
-`./hadronization clean` is a dry run. `./hadronization clean --apply` deletes listed compiler residue, caches and eligible aged accepted-attempt scratch. Review the list first. It does not implement bulk research-data retention.
+Review `./hadronization clean` before using `--apply`. It lists Python caches and `.DS_Store` outside data and virtual environments, the `analyze/bin`, `reduce/bin` and `plot/bin` directories under `data/work`, and expired scratch from accepted attempts. A symlink in any selected path stops cleanup before deletion.
 
 ## Reduce grouped families
 

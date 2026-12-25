@@ -4,6 +4,8 @@
 
 Run commands from a Git checkout. `./hadronization` dispatches to the stage parsers below. `--help` and `-h` print usage and exit without starting scientific work. Parser defaults are relative to the repository unless stated otherwise.
 
+When calling the launcher from elsewhere, use absolute paths to move between stages. `run`, `study`, `results` and `plot` resolve explicit paths from your current directory. The batch stages `analyze`, `query`, `collection`, `fine`, `merge`, `condor`, `reduce` and `package` run from the repository root.
+
 Use `./hadronization run --help` for tune studies and `./hadronization run --replay --help` for the reference analysis. `--check` reports checkout state along with the inventory. A source export can check inputs. A fresh or resumed raw replay requires a clean committed checkout.
 
 Options marked **required** need an explicit value. A boolean flag takes no value. Repeatable options append one value per occurrence. Lists consume one or more values. Every SHA option requires the independent expected digest of the named object.
@@ -265,7 +267,7 @@ Inventory by default. With --submit, default purpose becomes continuation and sc
 | Option or argument | Type and default | Meaning |
 | --- | --- | --- |
 | `--submit` | flag, `false` | Explicit scheduler contact after nonempty plan and reservation checks. |
-| `--purpose` | string, `none` | Inventory, continuation, recovery or new-campaign intent. Choices: `inventory`, `continuation`, `recovery`, `new`. |
+| `--purpose` | string, `none` | Use `inventory`, `continuation` or `recovery`. The frozen campaign rejects `new`. Start a separate sample with `sample init`. |
 
 Inspect its syntax before use:
 
@@ -997,6 +999,9 @@ the invoking directory.
 
 | Option or argument | Type and default | Meaning |
 | --- | --- | --- |
+| `--page` | Repeatable stem | Requires `--results`. Choose pages or roles, never both. |
+| `--balance` | Path, optional with explicit ROOT | Full-flavour JSON or gzip. Include the balance role if selecting roles. Saved results supply their own companion. |
+| `--expected-balance-sha256` | SHA-256 | Supply together with `--balance`. |
 | `--numerics-root` | Path, required without `--results` | Self-contained numerical ROOT input. |
 | `--expected-root-sha256` | string, required with `--numerics-root` | Independent physical numerical-ROOT SHA-256. |
 | `--expected-value-sha256` | string, required with `--numerics-root` | Independent decoded numerical-value digest. |
@@ -1038,6 +1043,9 @@ are specified. Supply the same `--plot-config` used for a styled render.
 | --- | --- | --- |
 | `--results`, `--result-manifest-sha256` | Source and pin, see `plot render-cold` | Use saved results with the same trust rules as for rendering. |
 | `--role`, `--figure` | Repeatable role, optional | Select the stored role scope explicitly. |
+| `--page` | Repeatable stem | Requires `--results`. Choose pages or roles, never both. |
+| `--balance` | Path, optional with explicit ROOT | Full-flavour JSON or gzip. Include the balance role if selecting roles. Saved results supply their own companion. |
+| `--expected-balance-sha256` | SHA-256 | Supply together with `--balance`. |
 | `--numerics-root` | Path, required without `--results` | Self-contained numerical ROOT input. |
 | `--expected-root-sha256` | string, required with `--numerics-root` | Independent physical numerical-ROOT SHA-256. |
 | `--expected-value-sha256` | string, required with `--numerics-root` | Independent decoded numerical-value digest. |
@@ -1158,7 +1166,7 @@ Plan generation. --output writes JSON. --build builds. --submit reserves and sub
 
 | Option or argument | Type and default | Meaning |
 | --- | --- | --- |
-| `--purpose` | string, `inventory` | Inventory, continuation, recovery or new-campaign intent. Choices: `inventory`, `continuation`, `recovery`, `new`. |
+| `--purpose` | string, `inventory` | Use `inventory`, `continuation` or `recovery`. The frozen campaign rejects `new`. Start a separate sample with `sample init`. |
 | `--output` | Path, `none` | Destination. Construction normally requires a new path. |
 | `--submit` | flag, `false` | Explicit scheduler contact after nonempty plan and reservation checks. |
 | `--build` | flag, `false` | Build executables for a nonempty generation plan. |

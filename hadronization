@@ -84,34 +84,22 @@ def requirements(task):
     return modules, tools
 
 
-def is_within(path, parent):
-    try:
-        path.relative_to(parent)
-        return True
-    except ValueError:
-        return False
-
-
 def clean_candidates():
+    """Only disposable caches and completed work, never libraries identified by suffix."""
     candidates = []
-    protected_raw = ROOT / "data/raw"
-    for current, directories, files in os.walk(str(ROOT), topdown=True, followlinks=False):
+    for current, directories, files in os.walk(ROOT):
         here = Path(current)
-        directories[:] = sorted(d for d in directories if d != ".git")
-        if here == ROOT / "data":
-            directories[:] = [name for name in directories
-                               if name not in {"raw", "work"}]
-        for directory in list(directories):
-            path = here / directory
-            if directory == "__pycache__":
-                candidates.append(path)
-                directories.remove(directory)
-        for name in sorted(files):
-            path = here / name
-            if name == ".DS_Store" or path.suffix in {
-                    ".pyc", ".pyo", ".pyd", ".o", ".so", ".d", ".pcm", ".dylib"}:
-                if not is_within(path.absolute(), protected_raw.absolute()):
-                    candidates.append(path)
+        if "pyvenv.cfg" in files:
+            directories.clear()
+            continue
+        directories[:] = [name for name in directories
+                          if name not in {".git", ".venv", "data", "scratch"}]
+        if "__pycache__" in directories:
+            candidates.append(here / "__pycache__")
+            directories.remove("__pycache__")
+        if ".DS_Store" in files:
+            candidates.append(here / ".DS_Store")
+
     work = ROOT / "data/work"
     if work.is_dir() and not work.is_symlink():
         for relative in ("analyze/bin", "reduce/bin", "plot/bin"):
@@ -134,26 +122,20 @@ def clean_candidates():
             if outcome.get("state") == "accepted" and days >= 1 and now - finished >= days * 86400:
                 candidates.append(here / "scratch")
             directories.remove("scratch")
-    unique = {path.absolute() for path in candidates}
-    return sorted(unique, key=lambda path: path.relative_to(ROOT).as_posix())
+    return sorted(set(candidates))
 
 
 def clean(apply_changes):
-    root_resolved = ROOT.resolve()
-    raw_absolute = (ROOT / "data/raw").absolute()
     candidates = clean_candidates()
-    failures = []
+    # Validate the entire list before removing anything, including aliased parents.
     for path in candidates:
-        if not is_within(path, ROOT.absolute()) or is_within(path, raw_absolute):
-            failures.append("protected or non-repository path: {}".format(path))
-            continue
-        resolved = path.resolve(strict=False)
-        if not is_within(resolved, root_resolved):
-            failures.append("target resolves outside repository: {} -> {}".format(path, resolved))
-    if failures:
-        for failure in failures:
-            print("REFUSE {}".format(failure), file=sys.stderr)
-        return 2
+        resolved = path.resolve()
+        if not resolved.is_relative_to(ROOT):
+            print(f"REFUSE target resolves outside repository: {path} -> {resolved}", file=sys.stderr)
+            return 2
+        if resolved != path:
+            print(f"REFUSE cleanup through a symlink: {path} -> {resolved}", file=sys.stderr)
+            return 2
     for path in candidates:
         print("REMOVE {}".format(path.relative_to(ROOT).as_posix()))
     if not candidates:
@@ -249,8 +231,11 @@ def main():
     # Keep existing batch commands working without a second implementation.
     command = {"paper": "reference", "epjc-balance": "balance-root"}.get(command, command)
     if command == "run":
-        if args[:1] in (["--replay"], ["--paper"]):
-            command, args = "reference", ["reproduce", *args[1:]]
+        mode = argparse.ArgumentParser(prog="hadronization run", add_help=False, allow_abbrev=False)
+        mode.add_argument("--replay", "--paper", action="store_true")
+        selected, args = mode.parse_known_args(args)
+        if selected.replay:
+            command, args = "reference", ["reproduce", *args]
         else:
             from pipeline import study
             return study.main(["run", *args], run_prog="hadronization run")

@@ -73,7 +73,7 @@ This removes both heavy-particle η cuts and retains the finite charged estimato
 
 - [Saved results and figure selection](docs/quickstart.md) · [Tune studies](docs/studies.md) · [Data access](data/README.md)
 - [Scientific definitions](docs/science.md) · [Reproduction](docs/reproducibility.md)
-- [Architecture](docs/architecture.md) · [Configuration](docs/configuration.md) · [Command reference](docs/cli-reference.md)
+- [Trace a run from events to one page](docs/architecture.md#trace-a-run-from-events-to-one-page) · [Configuration](docs/configuration.md) · [Command reference](docs/cli-reference.md)
 - [Site setup and retained inputs](docs/usage.md) · [Provenance](provenance/current.json)
 
 The repository has no license file; access alone does not grant a redistribution license. See [CITATION.cff](CITATION.cff).

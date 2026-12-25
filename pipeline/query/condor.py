@@ -1187,7 +1187,7 @@ def render_collector(bundle, bundle_sha, pins_path, pins_sha, output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="hadronization condor", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare", help="create an inert native query DAG bundle")
     prepare_parser.add_argument("--acquisition", type=Path, required=True)

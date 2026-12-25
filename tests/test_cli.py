@@ -106,6 +106,16 @@ class CliContract(unittest.TestCase):
                 self.assertEqual(alias.returncode, 0, alias.stderr)
                 self.assertEqual(help_result.stdout, alias.stdout)
 
+    def test_replay_flag_order_and_saved_listing_options(self):
+        direct = self.run_cli("run", "--replay", "--check", "--help")
+        reordered = self.run_cli("run", "--check", "--replay", "--help")
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        self.assertEqual(reordered.stdout, direct.stdout)
+        self.assertIn("--rebuilt", reordered.stdout)
+        result = self.run_cli("plot", "list", "--plot-config", "unused.json")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("plot render", result.stderr)
+
     def test_study_doctor_checks_selected_compiler(self):
         missing = "/nonexistent/hadronization-test-compiler"
         result = subprocess.run([str(ROOT / "hadronization"), "doctor", "--task", "study"],
@@ -180,6 +190,11 @@ test -z "${HADRONIZATION_DATASET+x}"
             raw.mkdir(parents=True)
             protected = raw / "unique.so"
             protected.write_bytes(b"raw")
+            keep = [checkout / ".venv/lib/module.so", checkout / "data/results/table.d",
+                    checkout / "scratch/analysis.o", checkout / "user-plugin.so"]
+            for path in keep:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"keep")
             completed = checkout / "data/work/evidence/MONASH/job000/attempt00"
             scratch = completed / "scratch"
             scratch.mkdir(parents=True)
@@ -230,6 +245,9 @@ test -z "${HADRONIZATION_DATASET+x}"
             self.assertEqual(applied.returncode, 0, applied.stderr)
             self.assertFalse((checkout / ".DS_Store").exists())
             self.assertFalse(cache.exists())
+            for path in keep:
+                self.assertNotIn(str(path.relative_to(checkout)), dry.stdout)
+                self.assertEqual(path.read_bytes(), b"keep")
             self.assertEqual(protected.read_bytes(), b"raw")
             self.assertFalse(scratch.exists())
             self.assertFalse(analyze_cache.exists())
@@ -242,6 +260,21 @@ test -z "${HADRONIZATION_DATASET+x}"
             self.assertFalse(plot_cache.exists())
             self.assertTrue((completed / "outcome.json").is_file())
             self.assertTrue((active / "scratch/partial.root").is_file())
+
+    def test_clean_refuses_build_directory_redirected_into_raw_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            shutil.copy2(ROOT / "hadronization", checkout)
+            protected = checkout / "data/raw/bin/keep"
+            protected.parent.mkdir(parents=True)
+            protected.write_bytes(b"raw")
+            work = checkout / "data/work"
+            work.mkdir()
+            (work / "analyze").symlink_to(checkout / "data/raw", target_is_directory=True)
+            result = subprocess.run([checkout / "hadronization", "clean", "--apply"],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(protected.read_bytes(), b"raw")
 
     def test_clean_refuses_symlink_escape_before_removing_anything(self):
         with tempfile.TemporaryDirectory() as directory:

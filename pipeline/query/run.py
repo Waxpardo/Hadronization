@@ -803,7 +803,7 @@ def build(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="hadronization query", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     prepared = commands.add_parser("prepare-pack", help="build one immutable executable/receipt pack for later workers")
     prepared.add_argument("--output", required=True, type=Path)
