@@ -50,6 +50,10 @@ The check reads the campaign metadata and checks all file sizes. Analysis verifi
 ./hadronization run --replay --raw "$RAW" --jobs "$JOBS" --output "$NEW_RUN"
 ```
 
+`--jobs` limits parallel shard analysis, query construction and independent query verification. Collection preserves shard order. The physical merge runs separately on one CPU and verifies each block against its source shards.
+
+For separate batch allocations, keep the checkout and data at the same absolute paths. In [pipeline/rebuild.py](../pipeline/rebuild.py), pass the query digests in shard order to `collect_queries(output, work_sha, query_pins, jobs=jobs)`. Save its returned digest with the work digest and supply both to `merge_queries(output, work_sha, parent_sha)`. A failed merge can reuse the verified collection. Preserve any partial merge for inspection before retrying in a fresh merge destination.
+
 The rebuild uses the analysis-time campaign descriptor in `data/accepted/campaign.json`. It reconstructs the pinned 323-shard plan and verifies its digest before binding local paths. The serialized historical paths contribute to the scientific request identity. No file is opened through those paths. Rebuilt inputs have their own physical hashes and the qualification `RAW_REBUILD_VERIFIED`. Only the original site records can establish historical site admission.
 
 Keep the intermediate directory in place and preserve the printed execution digest independently. To repeat the reduction and plotting from a completed rebuild, set `PIN` to that digest and choose a fresh `NEXT_RUN`.

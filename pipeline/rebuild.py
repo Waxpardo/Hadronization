@@ -322,15 +322,28 @@ def verify_rebuild(work, closure, index, parent_index_sha, expected_sources_sha2
         raise ValueError('rebuild collector closure differs')
 
 
-def collect_merge(output, work_sha, query_pins):
-    """Reverify all pinned query shards and exhaustively verify their physical merge."""
+def collect_queries(output, work_sha, query_pins, *, jobs=1):
+    """Reverify pinned queries and return the digest of the ordered collection."""
+    analyze.bounded_int(jobs, 1, 32, 'collection jobs')
     output = _output(output)
-    work, plan, _, _, expected, _ = checked_work(output, work_sha)
+    _, plan, _, _, expected, _ = checked_work(output, work_sha)
     workspaces = [output / 'query' / f"shard-{s['ordinal']:04d}" for s in plan['shards']]
-    sharded, merged = output / 'sharded.json', output / 'merged'
+    sharded = output / 'sharded.json'
     parent = collection.create(workspaces, query_pins, expected, sharded, output / 'query-work',
-                               prepared_pack=output / 'query-pack')
-    parent_sha = support.sha_file(sharded)
+                               prepared_pack=output / 'query-pack', jobs=jobs)
+    parent_sha = _pin(collection.portable_index(parent, sharded))
+    _require(sharded, parent_sha)
+    return parent_sha
+
+
+def merge_queries(output, work_sha, parent_sha):
+    """Merge a verified collection and bind the result to its original parents."""
+    output = _output(output)
+    work, _, _, _, _, _ = checked_work(output, work_sha)
+    sharded, merged = output / 'sharded.json', output / 'merged'
+    _require(sharded, parent_sha)
+    parent = support.json_file(sharded)
+    query_pins = [item['scientific_content_sha256'] for item in parent['shards']]
     closure = _closure(work_sha, parent_sha, parent['scientific_identity_sha256'], query_pins)
     index = merge.merge(sharded, parent_sha, merged)
     verify_rebuild(work, closure, support.json_file(index), parent_sha, work['expected_sources_sha256'])
@@ -356,4 +369,5 @@ def rebuild(raw, output, *, jobs=1):
     _, plan, _, _, _, parents = checked_work(output, work_sha)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         pins = list(pool.map(lambda i: _query(output, plan, parents, i), range(len(parents))))
-    return collect_merge(output, work_sha, pins)
+    parent_sha = collect_queries(output, work_sha, pins, jobs=jobs)
+    return merge_queries(output, work_sha, parent_sha)

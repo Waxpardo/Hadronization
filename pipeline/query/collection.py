@@ -6,6 +6,7 @@ physical checksums; callers must independently pin the index SHA-256.
 
 import argparse
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import importlib.util
@@ -286,14 +287,13 @@ def _check_members(index, expected_sources):
 
 
 def create(workspaces, content_pins, expected_sources, output, work_root, test_only=False,
-           prepared_pack=None):
+           prepared_pack=None, *, jobs=1):
     if len(workspaces) != len(content_pins) or not workspaces:
         raise ValueError("one independently supplied content pin is required per shard")
     if output.exists():
         raise ValueError("collection index already exists")
-    records = []
-    common = None
-    for workspace, pin in zip(workspaces, content_pins):
+
+    def verify_shard(workspace, pin):
         workspace = Path(workspace).absolute()
         q.verify(workspace, work_root, pin, prepared_pack=prepared_pack)
         metadata = r.json_file(workspace / "metadata.json")
@@ -303,16 +303,21 @@ def create(workspaces, content_pins, expected_sources, output, work_root, test_o
                     binding["manifest_sha256"], binding["block_assignment"]["count"],
                     tuple(sorted(binding["tune_ordinals"].items())),
                     _query_digest_schema(metadata))
-        if common is None:
-            common = identity
-        elif common != identity:
-            raise ValueError("query shards have incompatible analysis/geometry/dictionary/campaign")
-        records.append({"ordinal": binding["shard_ordinal"],
-                        "scientific_content_sha256": pin,
-                        "workspace_manifest": _fact(workspace / "manifest.json"),
-                        "query_root": _fact(workspace / "query.root"),
-                        "metadata": _fact(workspace / "metadata.json"),
-                        "members": _members(metadata)})
+        return identity, {"ordinal": binding["shard_ordinal"],
+                          "scientific_content_sha256": pin,
+                          "workspace_manifest": _fact(workspace / "manifest.json"),
+                          "query_root": _fact(workspace / "query.root"),
+                          "metadata": _fact(workspace / "metadata.json"),
+                          "members": _members(metadata)}
+
+    # Native verifiers run in separate processes. Keep PyROOT and the ordered
+    # collection checks on this thread after all workers finish.
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        verified = list(pool.map(verify_shard, workspaces, content_pins))
+    common = verified[0][0]
+    if any(identity != common for identity, _ in verified):
+        raise ValueError("query shards have incompatible analysis/geometry/dictionary/campaign")
+    records = [record for _, record in verified]
     if [s["ordinal"] for s in records] != sorted({s["ordinal"] for s in records}):
         raise ValueError("duplicate or unordered query shard ordinal")
     expected = sorted(expected_sources, key=lambda m: m["source_id"])

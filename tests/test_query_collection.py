@@ -48,6 +48,17 @@ class QueryCollectionContract(unittest.TestCase):
     def tearDownClass(cls):
         cls.temporary.cleanup()
 
+    def test_parallel_verification_preserves_order_and_rejects_wrong_pin(self):
+        path = self.base / "parallel.json"
+        c.create(self.workspaces, self.pins, self.sources, path, self.base / "build",
+                 test_only=True, jobs=2)
+        self.assertEqual(path.read_bytes(), self.index_path.read_bytes())
+        rejected = self.base / "wrong-pin.json"
+        with self.assertRaisesRegex(ValueError, "trusted expected identity"):
+            c.create(self.workspaces, [*self.pins[:-1], "0" * 64], self.sources,
+                     rejected, self.base / "build", test_only=True, jobs=2)
+        self.assertFalse(rejected.exists())
+
     def test_ten_original_blocks_three_tunes_local_id_collision_and_streaming_support(self):
         index = c.read(self.index_path, c.r.sha_file(self.index_path))
         self.assertEqual(index["layout"], "SHARDED")

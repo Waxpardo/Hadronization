@@ -136,6 +136,8 @@ class RawRebuild(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'collector closure'):
                 rebuild.verify_rebuild(work, dict(closure, query_content_sha256=['0' * 64]),
                                        index, closure['parent_index_sha256'], work['expected_sources_sha256'])
+            with self.assertRaisesRegex(ValueError, 'sharded.json'):
+                rebuild.merge_queries(self.out, support.sha_file(self.out / 'rebuild.json'), '0' * 64)
             facts = {item['role']: (Path(item['locator']), item['sha256']) for item in result}
             collection.verify_merge_verification(*facts['collection_index'], *facts['merge_receipt'],
                                                  *facts['merge_verification'])
