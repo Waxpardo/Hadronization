@@ -197,6 +197,34 @@ class RootProjections(unittest.TestCase):
 
 
 class ProjectionAdmission(unittest.TestCase):
+    def test_absent_support_and_signed_cancellation(self):
+        empty = projections.complements([0]*10)
+        den = projections.complements([100]*10)
+        absent = projections.estimate(empty, den, 0, [])
+        self.assertEqual((absent['support_status'], absent['center'], absent['delete_one']),
+                         ('ABSENT', 0, [0]*10))
+        self.assertEqual((absent['uncertainty_status'], absent['reasons']),
+                         ('WITHHELD_ZERO_SUPPORT', ['ZERO_SUPPORT']))
+        self.assertIsNone(absent['standard_error'])
+        self.assertIsNone(absent['variance'])
+        self.assertEqual((absent['jackknife_standard_error'], absent['jackknife_variance']), (0, 0))
+
+        # Equal nonzero OS and SS totals can cancel in every block or only when pooled.
+        cancelled = projections.estimate(empty, den, 20, [])
+        self.assertEqual((cancelled['support_status'], cancelled['uncertainty_status']),
+                         ('CANCELLED', 'AVAILABLE_ZERO_DISPERSION'))
+        signed = projections.estimate(projections.complements([1, -1]*5), den, 10, [])
+        self.assertEqual(signed['support_status'], 'CANCELLED')
+        self.assertGreater(signed['standard_error'], 0)
+
+        undefined = projections.estimate(empty, empty, 0, [])
+        self.assertEqual((undefined['center'], undefined['center_status'], undefined['uncertainty_status']),
+                         (None, 'POOLED_DENOMINATOR_ZERO', 'WITHHELD_DENOMINATOR'))
+        unequal = projections.estimate(empty, den, 0, ['UNEQUAL_OR_EMPTY_BLOCKS'])
+        self.assertIsNone(unequal['standard_error'])
+        self.assertEqual(unequal['reasons'], ['UNEQUAL_OR_EMPTY_BLOCKS'])
+        self.assertNotIn('jackknife_standard_error', unequal)
+
     def test_paired_uncertainty(self):
         # The joint ratio has zero fluctuation for proportional block totals.
         v = projections.complements(range(1,11))

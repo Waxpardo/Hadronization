@@ -5,7 +5,7 @@ from itertools import product
 from pathlib import Path
 import tempfile
 
-from .estimator import K, Series, difference, independent_comparison, ratio
+from .estimator import K, Series, difference, independent_comparison, ratio, with_support
 from .observables import class_bounds
 from .projections import AXES, RATIOS, REFERENCES, SPECTRA, ZERO, complements, estimate
 from pipeline.analyze.selection import selection
@@ -56,7 +56,8 @@ def _reference_ratio(b):
 
 def contrast(table, a, b, operation):
     """Apply the saved table's denominator policy in both figures and CSVs."""
-    left, right = Series.from_result(a), Series.from_result(b)
+    # Older projections can report zero spread as available on empty bins.
+    left, right = Series.from_result(with_support(a)), Series.from_result(with_support(b))
     if table == 'baryon_meson' and operation is ratio:
         right = _reference_ratio(right)
     screen = _screen(b) if operation is ratio else None
@@ -139,8 +140,8 @@ def export(document, reference, path):
                 current, zero = _index(data, size, windows)
                 for table, fields in IDENTITIES.items():
                     for key in sorted(ref[table].keys() | current[table].keys()):
-                        a = current[table].get(key, zero)
-                        b = ref[table].get(key, ref_zero)
+                        a = with_support(current[table].get(key, zero))
+                        b = with_support(ref[table].get(key, ref_zero))
                         row = dict(zip(fields,key), tune=name, reference=reference, table=table,
                                    tune_center=a['center'], reference_center=b['center'],
                                    tune_support=a['support_status'], reference_support=b['support_status'],

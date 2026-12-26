@@ -90,13 +90,49 @@ class ProjectionCompareTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'rebuild projections'):
             comparison._screen(dict(numerator=10))
 
+    def test_saved_absent_support_in_csv_and_plot_contrasts(self):
+        from pipeline.plot import study
+
+        den = projections.complements([100]*10)
+        observed = projections.estimate(projections.complements(range(1, 11)), den, 55, [])
+        cancelled = projections.estimate(projections.complements([0]*10), den, 20, [])
+        # A saved projection from before the reporting change.
+        absent = dict(cancelled, support_count=0, support_status='ABSENT')
+        for a, b, op, center in ((absent, observed, difference, -.055),
+                                 (observed, absent, difference, .055),
+                                 (absent, absent, difference, 0),
+                                 (absent, observed, ratio, 0),
+                                 (observed, absent, ratio, None),
+                                 (absent, absent, ratio, None)):
+            with self.subTest(a=a['support_status'], b=b['support_status'], op=op.__name__):
+                value, se, status, why = comparison.contrast('multiplicity', a, b, op)
+                self.assertEqual((value, se), (center, None))
+                expected = 'POOLED_DENOMINATOR_ZERO' if center is None else 'WITHHELD_UNCERTAINTY'
+                self.assertEqual((status, why), (expected, 'ZERO_SUPPORT'))
+                point = study.contrast(a, b, projection=True, ratio=op is ratio)
+                self.assertEqual((point['center'], point['standard_error'], point['uncertainty_status']),
+                                 (value, se, status))
+                self.assertEqual(study.point_style(point), 'missing' if center is None else 'absent')
+        self.assertEqual(absent['standard_error'], 0)
+        self.assertEqual(comparison.contrast('correlations', cancelled, observed, ratio)[:3],
+                         (0, 0, 'AVAILABLE_ZERO_DISPERSION'))
+        compact = dict(center=0, standard_error=0, center_status='AVAILABLE', support_status='ABSENT')
+        self.assertIsNone(study.contrast(observed, compact, projection=True)['standard_error'])
+
     def test_complete_csv_and_sparse_tails(self):
+        from balance_projection_parity import Audit, MULT, check_export
+
         def data(nch):
             cells = {('eta1',0,0,nch):[1]*10, ('eta4',0,0,nch):[1]*10}
             return projections.reduce_tune(cells)
         doc = dict(schema='hadronization_sample_projections_v1', events_per_tune=10,
                    axes={a:list(edges) for a,edges in projections.AXES.items()},
                    tunes={'reference':data(0),'test':data(3)})
+        for row in doc['tunes']['test']['multiplicity']:
+            if row['bin'] == 0:
+                row.update(standard_error=row.pop('jackknife_standard_error'),
+                           variance=row.pop('jackknife_variance'),
+                           uncertainty_status='AVAILABLE_ZERO_DISPERSION', reasons=[])
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'comparisons.csv'
             one = dict(doc, tunes={'reference': doc['tunes']['reference']})
@@ -110,7 +146,14 @@ class ProjectionCompareTests(unittest.TestCase):
             self.assertTrue(all(r['tune']=='test' and r['reference']=='reference' for r in rows))
             t = {int(r['bin']):r for r in rows if r['activity']=='a15_eta4'}
             self.assertEqual(list(t),list(range(4)))
-            self.assertEqual((float(t[3]['difference']),float(t[3]['difference_se'])),(1.,0.))
+            self.assertEqual(float(t[3]['difference']), 1.)
+            for r in t.values():
+                self.assertEqual((r['difference_se'], r['difference_status'], r['difference_reasons']),
+                                 ('', 'WITHHELD_UNCERTAINTY', 'ZERO_SUPPORT'))
+                self.assertEqual(r['ratio_se'], '')
+            self.assertEqual(t[3]['reference_uncertainty_status'], 'WITHHELD_ZERO_SUPPORT')
+            self.assertEqual(t[0]['tune_uncertainty_status'], 'WITHHELD_ZERO_SUPPORT')
+            self.assertEqual(t[0]['ratio_status'], 'WITHHELD_UNCERTAINTY')
             self.assertEqual((t[3]['reference_support'],t[3]['ratio_status']),
                              ('ABSENT','POOLED_DENOMINATOR_ZERO'))
             self.assertEqual(float(t[0]['ratio']),0.)
@@ -120,6 +163,22 @@ class ProjectionCompareTests(unittest.TestCase):
                 tail = next(r for r in csv.DictReader(f) if r['activity']=='a15_eta4' and r['bin']=='3')
             self.assertEqual((tail['tune_support'],float(tail['ratio']),float(tail['difference'])),
                              ('ABSENT',0.,-1.))
+            self.assertEqual((tail['ratio_status'], tail['ratio_se']), ('WITHHELD_UNCERTAINTY', ''))
+            key = (MULT, 'reference', 'a15_eta4', 3)
+            reference = next(r for r in doc['tunes']['test']['multiplicity']
+                             if r['activity'] == 'a15_eta4' and r['bin'] == 3)
+            absent = projections.estimate(projections.complements([0]*10),
+                                          projections.complements([1]*10), 0, [])
+            archived = dict(center=0, standard_error=0, variance=0, center_status='AVAILABLE',
+                            uncertainty_status='AVAILABLE_ZERO_DISPERSION', reasons=[])
+            audit = Audit()
+            audit.direct(key, absent, archived, [0]*10)
+            check_export(key, tail, archived, audit, absent, reference)
+            self.assertFalse(audit.errors)
+            with self.assertRaisesRegex(ValueError, 'invalid absent projection'):
+                audit.direct(key, dict(absent, jackknife_variance=1e-20), archived, [0]*10)
+            with self.assertRaisesRegex(ValueError, 'CSV quotes absent precision'):
+                check_export(key, dict(tail, ratio_se='0'), archived, audit, absent, reference)
             for table in comparison.IDENTITIES:
                 changed = copy.copy(doc)
                 changed['tunes'] = dict(doc['tunes'],test=dict(doc['tunes']['test']))

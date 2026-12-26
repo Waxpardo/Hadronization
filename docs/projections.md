@@ -67,10 +67,13 @@ when reducing matching balance tables.
 
 Each estimate includes a center, ten matched deletions, support and error
 status. For OS−SS, `ABSENT` means no pairs, `CANCELLED` means equal nonzero
-counts and `OBSERVED` means a nonzero difference. A zero spread on an
-absent bin gives no evidence of precision. Missing denominators give null
-centers. Study plots mark absent support with × and undefined values with
-a foot tick.
+counts and `OBSERVED` means a nonzero difference. An absent bin retains
+its center and ten deletions. When a spread can be calculated, the JSON
+keeps it in `jackknife_standard_error` and `jackknife_variance`, sets
+`standard_error` and `variance` to null and reports `WITHHELD_ZERO_SUPPORT`.
+Populated cancellations keep their usual uncertainty checks. Missing
+denominators give null centers. Study plots mark absent support with ×
+and undefined values with a foot tick.
 
 Study uncertainties require ten equal, nonempty event blocks per tune.
 For available estimates, within-tune covariance is 9/10 times the sum of
@@ -79,10 +82,18 @@ products of paired deviations from the deletion means.
 The [contrast CSV](studies.md#verify-and-reuse-results) aligns multiplicity
 bins through each tune pair's larger observed maximum. It records acceptance,
 activity estimator, count digest and both tunes' class bounds where applicable.
-A custom estimator includes the exact interval. For differences and ratios,
-vary each independent tune while holding the other fixed and add the two
-jackknife variances. For (A/M)/(B/N), require a resolved reference numerator
-B. Its additive variance uses 10/9 times the sum of squared deviations of
-its ten block counts. The ratio variance uses 9/10 per deletion family.
+A custom estimator includes the exact interval.
+
+If either tune has `ABSENT` support, including a padded multiplicity bin,
+the CSV and plots withhold both comparison errors. Defined contrasts keep
+their values with `WITHHELD_UNCERTAINTY`. A zero reference still gives an
+undefined ratio. This rule also applies when exporting older v1 projections
+that recorded an empty bin as `AVAILABLE_ZERO_DISPERSION`.
+
+For differences and ratios, vary each independent tune while holding the
+other fixed and add the two jackknife variances. For (A/M)/(B/N), require
+a resolved reference numerator B. Its additive variance uses 10/9 times
+the sum of squared deviations of its ten block counts. The ratio variance
+uses 9/10 per deletion family.
 For activity ratios, B/N must exist in the pooled sample and every deletion.
 Rebuild older projections lacking `numerator_delete_one` before exporting ratios.

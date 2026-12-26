@@ -11,7 +11,7 @@ from pathlib import Path
 from pipeline.reduce.projection import G9_PT_EDGES, paper_baryon_meson_channels, root_uniform_edges, uniform_edges
 from pipeline.reduce import baryon_meson_comparison as original
 from pipeline.reduce.family import CATALOG_SHA256
-from .estimator import K, Series, ratio, result
+from .estimator import K, Series, ratio, result, with_support
 from .sample import boundaries, boundary_reasons, classify, fixed_edges
 from pipeline.analyze.selection import check_recipes, Selection, read_header
 from pipeline.files import ROOT, sha as digest
@@ -95,10 +95,10 @@ def estimate(numerator, denominator, support, reasons, width=1.):
         r = Series(None if r.center is None else r.center / width,
                    tuple(None if x is None else x / width for x in r.leaves),
                    r.center_status, r.uncertainty_status, r.reasons)
+    status = 'ABSENT' if not support else 'CANCELLED' if numerator[0] == 0 else 'OBSERVED'
     return dict(numerator=numerator[0], denominator=denominator[0],
-                numerator_delete_one=list(numerator[1:]),
-                support_count=support, support_status='ABSENT' if not support else
-                'CANCELLED' if numerator[0] == 0 else 'OBSERVED', **result(r))
+                numerator_delete_one=list(numerator[1:]), support_count=support,
+                support_status=status, **with_support(result(r), status))
 
 
 def reduce_tune(cells, cuts=None, windows=Selection()):

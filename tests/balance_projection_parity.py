@@ -144,6 +144,18 @@ class Audit:
             self.number((*key,block), 'delete_one', x, y)
 
     def direct(self, key, row, p, leaves):
+        # The archive quotes zero spread for empty bins. Only undo that exact
+        # reporting change, after checking the raw support and retained spread.
+        if row['uncertainty_status'] == 'WITHHELD_ZERO_SUPPORT':
+            require(row['support_status'] == 'ABSENT' and row['support_count'] == row['numerator'] == 0
+                    and row['center_status'] == 'AVAILABLE' and row['center'] == 0
+                    and row['delete_one'] == [0]*10 and row['reasons'] == ['ZERO_SUPPORT']
+                    and row['standard_error'] is None and row['variance'] is None
+                    and row.get('jackknife_standard_error') == row.get('jackknife_variance') == 0,
+                    f'invalid absent projection {key}')
+            row = dict(row, standard_error=row['jackknife_standard_error'], variance=row['jackknife_variance'],
+                       uncertainty_status='AVAILABLE_ZERO_DISPERSION', reasons=[])
+            self.coverage[key[0]]['absent_projection_spread_checked'] += 1
         for name in ('center','variance','standard_error'):
             self.number(key,name,row[name],p[name])
         self.leaves(key,row['delete_one'],leaves)
@@ -286,9 +298,24 @@ def read_contrasts(path):
     return index
 
 
-def check_export(key, row, p, audit):
+def check_export(key, row, p, audit, source, reference):
     def number(field):
         return None if not row[field] else float(row[field])
+    for side, estimate in (('tune', source), ('reference', reference)):
+        require(row[side+'_support'] == estimate['support_status'], f'CSV support differs {key}')
+        if estimate['uncertainty_status'] == 'WITHHELD_ZERO_SUPPORT':
+            require(row[side+'_uncertainty_status'] == 'WITHHELD_ZERO_SUPPORT'
+                    and not row['difference_se'] and not row['ratio_se'],
+                    f'CSV quotes absent precision {key}')
+    # ratio_check independently verifies both deletion families and the original
+    # variance. A newly exported CSV withholds the SE of an absent numerator.
+    if (source['support_status'] == 'ABSENT' and
+            row['tune_uncertainty_status'] == 'WITHHELD_ZERO_SUPPORT' and
+            p['uncertainty_status'] == 'AVAILABLE_ZERO_DISPERSION'):
+        require(num(p['center']) == num(p['variance']) == num(p['standard_error']) == 0
+                and row['ratio_reasons'] == 'ZERO_SUPPORT', f'invalid absent ratio {key}')
+        p = dict(p, standard_error=None, uncertainty_status='WITHHELD_UNCERTAINTY')
+        audit.coverage[key[0]]['absent_projection_ratio_checked'] += 1
     audit.number(key,'csv_ratio',number('ratio'),p['center'])
     audit.number(key,'csv_ratio_se',number('ratio_se'),p['standard_error'])
     status = row['ratio_status']
@@ -397,7 +424,7 @@ def check(original, doc, figures, contrasts=None, balance=None):
             if contrasts is None:
                 coverage['derived_ratio_status_unavailable'] += 1
             elif identifier in contrasts:
-                check_export(identifier, contrasts[identifier], p, audit)
+                check_export(identifier, contrasts[identifier], p, audit, rows[key], rows[reference_key])
                 coverage['csv_ratio_checked'] += 1
             elif role == MULT and key[-1] >= max(lengths[key[1]],lengths[ref]):
                 # Both tails lie outside the sparse export. The ratio is 0/0.

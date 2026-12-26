@@ -148,6 +148,9 @@ def contrast(a, b, *, projection=False, ratio=False, table=None):
     if not projection or (not ratio and ('delete_one' not in a or 'delete_one' not in b)):
         from pipeline.reduce.balance.compare import _difference
         # Compact summaries may carry only centers and SEs. Never pair tune blocks.
+        if projection:
+            from pipeline.reduce.balance.estimator import with_support
+            a, b = with_support(a), with_support(b)
         defaults = dict(uncertainty_status='UNKNOWN', reasons='', support_status='')
         return _difference({**defaults, **a}, {**defaults, **b})
     from pipeline.reduce.balance import estimator, projection_compare

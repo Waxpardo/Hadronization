@@ -172,18 +172,20 @@ def ratio_support(numerator, denominator):
                 else 'POPULATED')
 
 
-def with_support(estimate, support_status):
+def with_support(estimate, support_status=None):
     """Withhold precision on an empty channel without erasing its measured counts.
 
     Apply this when reporting a result. Empty species contribute exactly zero
     counts to populated sums and should not veto those sums' uncertainties.
     """
-    if support_status == 'ZERO_SUPPORT' and estimate['standard_error'] is not None:
+    if support_status is None:
+        support_status = estimate.get('support_status')
+    if support_status in ('ZERO_SUPPORT', 'ABSENT') and estimate['standard_error'] is not None:
         return dict(estimate, standard_error=None, variance=None,
                     jackknife_standard_error=estimate['standard_error'],
                     jackknife_variance=estimate.get('variance', estimate['standard_error'] ** 2),
                     uncertainty_status='WITHHELD_ZERO_SUPPORT',
-                    reasons=sorted(set(estimate['reasons']) | {'ZERO_SUPPORT'}))
+                    reasons=sorted(set(estimate.get('reasons', ())) | {'ZERO_SUPPORT'}))
     return estimate
 
 
