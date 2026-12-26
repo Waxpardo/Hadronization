@@ -8,8 +8,8 @@ from pipeline.analyze.selection import CLASSES
 from .published import SCIENTIFIC_REQUEST, PUBLISHED_MERGE, RAW_REBUILD
 
 from .analysis import _count_series
-from .estimator import (Series, T9_ONE_SIDED_95, T9_TWO_SIDED_95, independent_comparison,
-                        ratio, ratio_support, result, with_support)
+from .estimator import (K, Series, T9_ONE_SIDED_95, T9_TWO_SIDED_95, independent_comparison,
+                        closure, ratio, ratio_support, result, with_support)
 from .catalog import CATALOG_PIN
 
 SCIENCE = {
@@ -121,14 +121,32 @@ def epsilon_bounds(estimate):
                 epsilon_positive_two_sided_95=e>T9_TWO_SIDED_95*se)
 
 
+def _points(estimate):
+    """One pooled value followed by all matched block deletions."""
+    if len(estimate['delete_one']) != K:
+        raise ValueError('expected ten matched deletions')
+    return (estimate['center'], *estimate['delete_one'])
+
+
+def _check_ratio(name, numerator, denominator, *estimates):
+    # Verify the identity independently of the uncertainty screening.
+    for n, d, *saved in zip(_points(numerator), _points(denominator), *map(_points, estimates)):
+        expected = None if n is None or d in (None, 0) else n / d
+        for value in saved:
+            if value == expected:
+                continue
+            if value is None or expected is None or not math.isclose(value, expected, rel_tol=1e-12):
+                raise ValueError(f'inconsistent {name} ratio')
+
+
 def table_rows(data):
     validate_source(data)
     states, groups = paper_groups(data)
     mixed = {p for p, s in states.items() if s['nb'] != s['nbbar'] and s['nc'] != s['ncbar']}
-    support_by_pdg = {(c, t, u, s['associate_pdg']): s['support_status']
-                      for (c, t, u), group in groups.items() for s in group['species']}
+    by_pdg = {(c, t, u, s['associate_pdg']): s
+              for (c, t, u), group in groups.items() for s in group['species']}
     shown = {key: set(g['displayed_associate_pdgs']) for key, g in groups.items()}
-    closure, partners, corrections, ratios = [], [], [], []
+    closure_rows, partners, corrections, ratios = [], [], [], []
     for cls in range(12):
         for trigger in TRIGGERS:
             for tune in ALIASES:
@@ -141,6 +159,17 @@ def table_rows(data):
                 for field, metric in V1_GROUPS.items():
                     row.update(values(metric.column, group[field]))
                 template = Series.from_result(group['total'])
+                deficit = closure(template)
+                for field in ('center', 'delete_one', 'standard_error'):
+                    if group['epsilon'][field] != deficit[field]:
+                        raise ValueError(f'inconsistent epsilon {field} for {key}')
+                _check_ratio('displayed fraction', group['displayed_sum'], group['total'],
+                             group['displayed_fraction'])
+                baryons = _points(group['baryon_fraction'])
+                mesons = _points(group['meson_fraction'])
+                if any(b is None or m is None or not math.isclose(b + m, 1., rel_tol=1e-12)
+                       for b, m in zip(baryons, mesons)):
+                    raise ValueError(f'inconsistent baryon and meson shares for {key}')
                 den = [b[2] for b in species[0]['blocks_os_ss_trigger']]
                 mixed_species = [s for s in species if s['associate_pdg'] in mixed]
                 legacy = group['total'] if trigger in SECTORS['beauty'] else count_yield(
@@ -148,7 +177,7 @@ def table_rows(data):
                 row.update(values('mixed', count_yield(mixed_species, den, template)))
                 row.update(values('published_sector_sum', legacy))
                 row.update(epsilon_bounds(row))
-                closure.append(row)
+                closure_rows.append(row)
                 for s in sorted(species, key=lambda s: (s['associate_pdg'] not in display,
                                                          abs(s['associate_pdg']))):
                     p = s['associate_pdg']
@@ -177,11 +206,13 @@ def table_rows(data):
         key = cls, tune, sector
         factor = record['C']
         if key not in seen:
+            _check_ratio('C', groups[cls, b, tune]['total'], groups[cls, m, tune]['total'], factor)
             corrections.append(dict(**label, **values('C', factor)))
             seen[key] = factor
         elif seen[key] != factor:
             raise ValueError(f'inconsistent correction for {key}')
-        support = ratio_support(support_by_pdg[cls, b, tune, a], support_by_pdg[cls, m, tune, p])
+        left, right = by_pdg[cls, b, tune, a], by_pdg[cls, m, tune, p]
+        support = ratio_support(left['support_status'], right['support_status'])
         if any(record.get(k, v) != v for k, v in support.items()):
             raise ValueError(f'Inconsistent support for {key}, PDG {p}')
         raw, direct, reconstructed = (with_support(record[k], support['support_status'])
@@ -191,10 +222,9 @@ def table_rows(data):
             if ((se is None) != (via_se is None) or
                     (se is not None and not math.isclose(se, via_se, rel_tol=1e-10, abs_tol=1e-14))):
                 raise ValueError(f'Inconsistent trigger ratio precision for {key}, PDG {p}')
-        for x, y in zip((direct['center'], *direct['delete_one']),
-                        (reconstructed['center'], *reconstructed['delete_one'])):
-            if x != y and (x is None or y is None or not math.isclose(x, y, rel_tol=1e-12)):
-                raise ValueError(f'inconsistent trigger ratio for {key}, PDG {p}')
+        _check_ratio('raw K', left['yield'], right['yield'], raw)
+        _check_ratio('corrected K', left['fraction'], right['fraction'], direct)
+        _check_ratio('corrected K', raw, factor, direct, reconstructed)
         ratios.append(dict(**label, os_lambda_pdg=a, os_meson_pdg=p,
                            os_lambda_name=states[a]['name'], os_meson_name=states[p]['name'],
                            displayed=p in shown[cls, m, tune],
@@ -204,9 +234,9 @@ def table_rows(data):
                            **values('K_raw', raw), **values('C', factor),
                            **values('K_corrected', direct), **values('K_raw_over_C', reconstructed),
                            identity='undefined' if direct['center'] is None else 'equal_within_roundoff'))
-    if (len(closure), len(partners), len(corrections), len(ratios)) != (144, 8640, 72, 4320):
+    if (len(closure_rows), len(partners), len(corrections), len(ratios)) != (144, 8640, 72, 4320):
         raise ValueError('Balance table domain differs')
-    return dict(closure=closure, partners=partners, corrections=corrections, ratios=ratios,
+    return dict(closure=closure_rows, partners=partners, corrections=corrections, ratios=ratios,
                 activity_ratios=activity_ratios(groups))
 
 

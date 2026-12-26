@@ -111,3 +111,26 @@ class BalanceFigures(unittest.TestCase):
                         dict(data, comparisons=[comparisons[1], *comparisons[1:]])):
             with self.assertRaises(ValueError):
                 workflow.table_rows(altered)
+
+    @unittest.skipUnless((workflow.ROOT/'data/results/manifest.json').is_file(), 'no shipped figures')
+    def test_table_identities_require_matched_deletions(self):
+        with gzip.open(SavedResults().file('figures/'+INPUT)) as stream:
+            data = json.load(stream)
+        group = data['observables'][0]
+        row = next(r for r in data['comparisons'] if r['K_corrected']['center'] is not None)
+        for metric, message in [('epsilon', 'epsilon'), ('displayed_fraction', 'displayed'),
+                                ('meson_fraction', 'shares')]:
+            with self.subTest(metric=metric), patch.dict(group[metric], center=0.999):
+                with self.assertRaisesRegex(ValueError, message):
+                    workflow.table_rows(data)
+        with patch.dict(group['epsilon'], standard_error=0):
+            with self.assertRaisesRegex(ValueError, 'epsilon standard_error'):
+                workflow.table_rows(data)
+        via = row['K_raw_over_C']
+        with patch.dict(via, delete_one=via['delete_one'][:-1]):
+            with self.assertRaisesRegex(ValueError, 'ten matched deletions'):
+                workflow.table_rows(data)
+        # Two agreeing columns can still disagree with the original raw ratio and C.
+        with patch.dict(via, center=2.5), patch.dict(row['K_corrected'], center=2.5):
+            with self.assertRaisesRegex(ValueError, 'corrected K'):
+                workflow.table_rows(data)
