@@ -1,4 +1,4 @@
-"""Independent exact oracle for delete-one activity reclassification."""
+"""Native delete-one estimator and activity reclassification oracles."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -67,12 +67,63 @@ int main() {
   assert(resolved.statisticallyResolved);
   assert(resolved.belowMargins[0]==-5.0 &&
          resolved.throughMargins[0]==5.0);
+  blocks.assign(10, {{1.,1.,9.}});
+  auto constant=HR::ReclassifiedActivityRatio(blocks,{true,0,100});
+  assert(constant.leaveMean==1./9. && constant.variance==0.);
+  assert(constant.uncertaintyStatus=="AVAILABLE_ZERO_DISPERSION");
 }
 '''
 
 
 class ActivityReclassificationOracle(unittest.TestCase):
+    def test_constant_and_single_ulp_deletions(self):
+        self.compile_and_run(r'''
+#include "statistics.hpp"
+#include <cassert>
+namespace R = Hadronization::Reduction;
+int main() {
+  const double common = 1. / 9.;
+  const std::vector<double> equal(10, 9.);
+  const auto ratio = [](const auto& x) { return R::Ratio(0, 1, x); };
+  const auto pair = [](const auto& x) -> R::FunctionValue {
+    return {true, {x[0] / x[1], x[2]}, {}};
+  };
+  for (bool dense : {false, true}) {
+    std::vector<std::vector<double>> blocks(10, {1., 9., 0.});
+    blocks.back()[2] = 1.;
+    const auto scalar = R::PooledDeleteOne(blocks, ratio, {}, {}, {}, dense);
+    assert(scalar.uncertaintyStatus == "AVAILABLE_ZERO_DISPERSION");
+    assert(scalar.leaveMean[0] == common && scalar.standardError[0] == 0.);
+    const auto mixed = R::PooledDeleteOne(blocks, pair, {}, {}, {}, dense, equal);
+    assert(mixed.uncertaintyStatus == "AVAILABLE");
+    assert(mixed.leaveMean[0] == common && mixed.diagonalVariance[0] == 0.);
+    assert(std::abs(mixed.diagonalVariance[1] - .81) < 1e-15);
+    if (dense) {
+      assert((mixed.covariance == std::vector<double>{0., 0., 0., mixed.diagonalVariance[1]}));
+    } else assert(mixed.covariance.empty());
+
+    // Perturb one primitive so exactly nine omissions change by one ulp.
+    blocks.back()[0] -= 0x1p-49;
+    const auto varied = R::PooledDeleteOne(blocks, ratio, {}, {}, {}, dense, equal);
+    assert(varied.complements.back()[0] == common);
+    for (int i = 0; i < 9; ++i)
+      assert(varied.complements[i][0] == std::nextafter(common, 0.));
+    assert(varied.uncertaintyStatus == "AVAILABLE" && varied.standardError[0] > 0.);
+  }
+  const std::vector<double> leaves(10, common);
+  assert(R::ExposureAwareFactors(common, leaves, equal) == std::vector<double>(10, 0.));
+  // Unequal exposure still uses offsets from the pooled value.
+  auto unequal = equal;
+  unequal.front() += 1.;
+  const auto factors = R::ExposureAwareFactors(0., leaves, unequal);
+  assert(factors.front() != 0. && factors.front() != factors.back());
+}
+''')
+
     def test_boundary_and_membership_recomputed_per_omitted_block(self):
+        self.compile_and_run(ORACLE)
+
+    def compile_and_run(self, program):
         compiler = shutil.which('c++')
         if compiler is None:
             self.skipTest('C++ compiler is unavailable')
@@ -80,7 +131,7 @@ class ActivityReclassificationOracle(unittest.TestCase):
             path = Path(directory)
             source = path / 'oracle.cpp'
             binary = path / 'oracle'
-            source.write_text(ORACLE)
+            source.write_text(program)
             compile = subprocess.run(
                 [compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
                  '-ffp-contract=off', '-I'+str(ROOT/'pipeline/reduce'),

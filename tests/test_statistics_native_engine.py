@@ -298,6 +298,38 @@ class NativeEngineContract(unittest.TestCase):
         self.assertEqual([float.fromhex(boundaries[omit][9])
             for omit in (0,1,2,10)],[50.,40.,44.,40.])
 
+    def test_constant_ratio_writes_exact_means_and_zero_factors(self):
+        from pipeline.reduce import projection
+        sha='a'*64
+        binding='\t'.join([sha,'b'*64,'c'*64])
+        source=self.base/'constant-primitives.tsv'
+        query=self.base/'constant-points.tsv'
+        query.write_text('\n'.join(['hadronization_native_points_v1','BIND\t'+binding,
+            'REQUEST\t'+'e'*64+'\t'+'f'*64,'AXES\t2\t1\t110','FAMILY\tMONASH\t'+'d'*64,
+            'CLASS\t0\t1\t0\t100',
+            'POINT\t0\tmultiplicity.composite\tnormalized_distribution\tMONASH\t-\t-\t0\t0\t0\t0\tNONE\tnch\t0\tTEST_ONLY_DIAGNOSTIC',
+            'END'])+'\n')
+        for mode in ('native','native_independent'):
+            lines=[f'hadronization_{mode}_primitives_v1','SOURCE\t'+binding,
+                   'ACTIVITY_FIELD\ta15_eta4','PROFILE\tinclusive',
+                   'TRIGGER_SCOPE\t411','PAIR_SCOPE\t411\t-411']
+            for block in range(1,11):
+                lines.extend([f'ACTIVITY\tMONASH\t{block}\t0\t0x1p+0\t0x1p+0',
+                              f'ACTIVITY\tMONASH\t{block}\t1\t0x1p+3\t0x1p+3',
+                              f'EXPOSURE\tMONASH\t{block}\t9'])
+            source.write_text('\n'.join(lines+['END'])+'\n')
+            output=self.base/f'constant-{mode}.tsv'
+            subprocess.run([str(self.binary),str(source),sha,str(query),str(output)],check=True)
+            records=output.read_text().splitlines()
+            row=records[2].split('\t')
+            self.assertEqual(row[4],'AVAILABLE_ZERO_DISPERSION')
+            self.assertEqual([float.fromhex(row[i]) for i in (5,6,10)],[0.]*3)
+            factors=[list(map(float.fromhex,line.split('\t')[6:9])) for line in records
+                     if line.startswith('F\t')]
+            self.assertEqual(factors,[[1/9,1/9,0.]]*10)
+            leaves=[leaf for leaf,mean,factor in factors]
+            self.assertEqual(projection.ordinal_factor_oracle(float.fromhex(row[3]),leaves,[9]*10),[0.]*10)
+
     def test_bound_K10_factors_reconstruct_valid_P1_variance(self):
         sha,source,query=self.inputs()
         lines=query.read_text().splitlines()

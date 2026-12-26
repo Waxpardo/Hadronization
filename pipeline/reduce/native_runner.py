@@ -428,7 +428,7 @@ def verify_native_diagnostic_stream(path,request):
                         raise ValueError('native factor leaf/validity differs')
                     means.append(mean);factors.append(factor)
                 if active:
-                    expected_mean=sum(declared)/10.0
+                    expected_mean=p.delete_one_mean(declared)
                     if any(not math.isclose(mean,expected_mean,rel_tol=1e-12,
                                             abs_tol=1e-30) for mean in means):
                         raise ValueError('native factor leave mean differs')

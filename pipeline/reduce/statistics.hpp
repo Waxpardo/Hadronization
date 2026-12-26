@@ -146,6 +146,16 @@ inline double Sum(const std::vector<double>& values) {
   return SumRange(values.begin(), values.end());
 }
 
+// Even a compensated sum divided by K can move a common leaf by one ulp.
+// Only identical leaves bypass the usual mean for a finite deletion column.
+inline double DeleteOneMean(const std::vector<double>& leaves) {
+  const double first = leaves.at(0);
+  if (std::all_of(leaves.begin(), leaves.end(),
+                  [first](double leaf) { return leaf == first; }))
+    return first;
+  return Sum(leaves) / static_cast<double>(leaves.size());
+}
+
 inline bool CompleteExposure(const std::vector<double>& exposure) {
   return exposure.size() == 10 && FiniteVector(exposure) &&
       std::all_of(exposure.begin(), exposure.end(),
@@ -166,7 +176,7 @@ inline std::vector<double> ExposureAwareFactors(double pooled,
       !std::isfinite(pooled) || !FiniteVector(complements))
     return {};
   if (EqualExposure(exposure)) {
-    const double mean = Sum(complements) / 10.0;
+    const double mean = DeleteOneMean(complements);
     std::vector<double> factors;
     for (const double leaf : complements)
       factors.push_back(std::sqrt(0.9) * (leaf - mean));
@@ -397,7 +407,7 @@ inline ReclassifiedRatioResult ReclassifiedActivityRatio(
     result.complements.push_back(leaf);
   }
   if (!FiniteVector(result.complements)) return result;
-  result.leaveMean = Sum(result.complements) / 10.0;
+  result.leaveMean = DeleteOneMean(result.complements);
   std::vector<double> terms;
   for (double leaf : result.complements)
     terms.push_back((leaf-result.leaveMean)*(leaf-result.leaveMean));
@@ -708,8 +718,7 @@ inline JackknifeResult PooledDeleteOne(
     std::vector<double> column;
     column.reserve(result.blocks);
     for (const auto& value : result.complements) column.push_back(value[component]);
-    result.leaveMean[component] = Sum(column) /
-                                  static_cast<double>(result.blocks);
+    result.leaveMean[component] = DeleteOneMean(column);
     if (unequalExposure) {
       result.exposureAwareFactors[component] =
           ExposureAwareFactors(result.center[component], column, exposure);

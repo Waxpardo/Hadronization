@@ -1205,7 +1205,7 @@ void Evaluate(const Data& data,const Queries& query,const std::string& path,
         return HR::Sum(squared);
       }
       if (!HR::FiniteVector(leaves)) return std::numeric_limits<double>::quiet_NaN();
-      const double mean=HR::Sum(leaves)/10.0;
+      const double mean=HR::DeleteOneMean(leaves);
       std::vector<double> squared;
       for (const double leaf:leaves) squared.push_back((leaf-mean)*(leaf-mean));
       return 0.9*HR::Sum(squared);
@@ -1258,7 +1258,7 @@ void Evaluate(const Data& data,const Queries& query,const std::string& path,
       if (leaves.empty()) return;
       if (leaves.size()!=10)throw std::runtime_error("native factor K10 domain differs");
       const bool finite=HR::FiniteVector(leaves);
-      const double mean=finite?HR::Sum(leaves)/10.0:
+      const double mean=finite?HR::DeleteOneMean(leaves):
           std::numeric_limits<double>::quiet_NaN();
       for (int block=1;block<=10;++block) {
         const double leaf=leaves[block-1];

@@ -1378,12 +1378,20 @@ def request_exposures(request):
             for tune in request['scope']['ordered_tunes']}
 
 
+def delete_one_mean(leaves):
+    """Preserve an exactly constant column when checking native factors."""
+    first = leaves[0]
+    if all(leaf == first for leaf in leaves):
+        return first
+    return math.fsum(leaves) / len(leaves)
+
+
 def ordinal_factor_oracle(center, leaves, counts):
     """Check native factors from binary64 centers and leaves via weighted pseudovalues."""
     if center is None or len(leaves) != 10 or len(counts) != 10 or not all(counts) or None in leaves:
         raise ValueError("available independent covariance needs ten nonempty groups and finite leaves")
     if len(set(counts)) == 1:
-        mean = math.fsum(leaves) / 10
+        mean = delete_one_mean(leaves)
         return [math.sqrt(.9) * (leaf - mean) for leaf in leaves]
     n = sum(counts)
     # Subtract the pooled center from each pseudovalue before summing, so
@@ -2127,7 +2135,7 @@ def _family_variance(family, i, point):
         raise ValueError("foreign deletion family carries leaves")
     if participates and not all(finite):
         raise ValueError("usable covariance family lacks finite leaves")
-    expected_mean = math.fsum(number(leaf) for leaf in leaves) / 10 if all(finite) else None
+    expected_mean = delete_one_mean(list(map(number, leaves))) if all(finite) else None
     if (actual_mean is None) != (expected_mean is None) or (
             expected_mean is not None and not math.isclose(
                 number(actual_mean), expected_mean, rel_tol=1e-12, abs_tol=1e-30)):
