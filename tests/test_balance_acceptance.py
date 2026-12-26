@@ -69,7 +69,7 @@ def make_fixture(path, first, tune, block, assignment=0, weight=1, *, particles=
               (first, 3, 521, 89, 1, 1, -4.1),
               (first, 4, -541, 89, 1, 1, -4),
               (first, 5, 443, 81, 1, 0, 0),
-              (first, 6, 4122, 81, 0, 1, 0),
+              (first, 6, 4122, -81, 0, 1, 0),
               (first, 7, -5122, 81, 1, 1, -5),
               (first, 8, 5122, 90, 1, 1, -5),
               (first, 9, -411, 89, 1, 1, 5),
@@ -168,7 +168,7 @@ class AcceptanceTests(unittest.TestCase):
             listing.write_text(f"2\n1\nfixed\ncustom\n{shard}\n")
             common = [particle(0, 421), particle(2, 443, open_flag=0, selected=0),
                       particle(3, 553, open_flag=0, selected=0), particle(4, -541),
-                      particle(5, -413, final=0, selected=0)]
+                      particle(5, -413, status=-81, final=0, selected=0)]
             for project in (False, True):
                 counts, sidecar = base/"counts.tsv", base/"sidecar.tsv"
                 options = ["--projections", sidecar] if project else []
@@ -184,17 +184,19 @@ class AcceptanceTests(unittest.TestCase):
                     (dict(pdg=443, selected=0), "open flag"),
                     (dict(pdg=211, open_flag=0, selected=0), "flavour content"),
                     (dict(selected=0), "selected flag"), (dict(selected=2), "selected flag"),
+                    (dict(pdg=421, status=-81), "final flag"),
+                    (dict(status=0), "final flag"), (dict(final=0), "final flag"),
                     (dict(final=2), "final flag"), (dict(index=-1), "heavy index"),
                     (dict(index=0), "duplicate heavy index"),
                     (dict(pdg=-(2**31)), "PDG"), (dict(status=-(2**31)), "status"),
                     (dict(eta=float("inf")), "coordinates"),
-                    (dict(final=0, eta=float("nan")), "coordinates"),
-                    (dict(final=0, open_flag=0, eta=8.), "open flag"),
+                    (dict(status=-81, final=0, eta=float("nan")), "coordinates"),
+                    (dict(status=-81, final=0, open_flag=0, eta=8.), "open flag"),
                 ]
                 if project:
                     cases.extend([(dict(pt=-1.), "coordinates"),
                                   (dict(pt=float("inf")), "coordinates"),
-                                  (dict(final=0, phi=float("nan")), "coordinates"),
+                                  (dict(status=-81, final=0, phi=float("nan")), "coordinates"),
                                   (dict(phi=4.), "coordinates")])
                 for changes, error in cases:
                     with self.subTest(projections=project, changes=changes):
@@ -203,6 +205,16 @@ class AcceptanceTests(unittest.TestCase):
                         self.assertEqual(result.returncode, 2, result.stderr)
                         self.assertIn(error, result.stderr)
                         self.assertFalse(counts.exists() or sidecar.exists())
+
+    def test_non_direct_final_trigger_without_partners(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            shard, counts, sidecar = base/"test.root", base/"counts.tsv", base/"sidecar.tsv"
+            make_fixture(shard, 10, 0, 1, particles=[(1, 421, 91, 1, 1, 0., 1., 0., 1)])
+            subprocess.run([self.executable, counts, "--projections", sidecar, shard], check=True)
+            rows = [row for row in counts.read_text().splitlines() if "\t421\t" in row]
+            self.assertEqual(rows, [f"MONASH\t1\t{p}\t8\t421\t0\t1" for p in range(3)])
+            self.assertIn("MONASH\t1\ttrigger\t421\t0\t0\t1\n", sidecar.read_text())
 
     def test_custom_manifest(self):
         with tempfile.TemporaryDirectory() as directory:

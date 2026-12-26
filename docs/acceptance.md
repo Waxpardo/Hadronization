@@ -74,8 +74,13 @@ reads scalar branches with the following types.
 | `heavy` | `event_id` as ULong64_t, `heavy_index`, `pdg`, `status` as Int_t, `final`, `open` as UChar_t and `eta` as Double_t |
 
 Order events by ID within each shard and group heavy rows in the same order.
-Heavy indices must be unique and nonnegative within an event. The scanner
-checks binary flags, open flavour against PDG content, and `selected`
+Heavy indices must be unique and nonnegative within an event. This schema
+uses signed PYTHIA status codes. Raw-v7 intake and the scanner require
+`heavyIsFinal == (heavyStatus > 0)` and `final == (status > 0)`, respectively,
+on every heavy row before selection. A status-91 D⁰ counts as a trigger
+inside its window even without partners. When exporting compatible shards
+from another format, map its status codes to the PYTHIA convention.
+The scanner also checks open flavour against PDG content and `selected`
 against the registry when present. [Projections](projections.md) require
 `heavy.selected` as UChar_t, `heavy.pt` and `heavy.phi` as Double_t, and
 `events.a15_eta1` as Int_t.

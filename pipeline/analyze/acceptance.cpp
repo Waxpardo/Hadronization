@@ -85,8 +85,10 @@ struct Particle {
 
   void validate(bool has_selected) {
     if (index < 0 || !pdg || pdg == std::numeric_limits<Int_t>::min() ||
-        status == std::numeric_limits<Int_t>::min() || final > 1)
-      throw std::runtime_error("invalid heavy index, PDG, status or final flag");
+        status == std::numeric_limits<Int_t>::min())
+      throw std::runtime_error("invalid heavy index, PDG or status");
+    if (final != (status > 0))
+      throw std::runtime_error("heavy final flag disagrees with PYTHIA status");
     if (!std::isfinite(eta) || !std::isfinite(pt) || pt < 0 ||
         !std::isfinite(phi) || std::abs(phi) > pi)
       throw std::runtime_error("invalid heavy coordinates");

@@ -21,7 +21,7 @@ except ImportError:
 
 
 def fixture(path, tune, tune_id, *, campaign=1, encoded_campaign=None,
-            central_mult=3, selected=1, is_open=1, index=6,
+            central_mult=3, selected=1, is_open=1, index=6, status=81, final=1,
             audit_events=None, audit=None, all_counts=None, charged=None):
     if encoded_campaign is None:
         encoded_campaign = campaign
@@ -52,7 +52,7 @@ def fixture(path, tune, tune_id, *, campaign=1, encoded_campaign=None,
     for suffix in ('eta10', 'eta40'):
         scalar(tree, 'multiplicity_primary_charged_' + suffix + '_v1', 'i', 'I',
                central_mult if suffix == 'eta10' else 3)
-    for name, val in [('Index', index), ('Pdg', 411), ('Status', 81), ('IsFinal', 1), ('Open', is_open),
+    for name, val in [('Index', index), ('Pdg', 411), ('Status', status), ('IsFinal', final), ('Open', is_open),
                       ('IsMeson', 1), ('IsBaryon', 0),
                       ('Charge3', 3), ('Central', selected), ('Eta', -1.25), ('Phi', 2.25), ('Pt', 3.)]:
         obj = ROOT.std.vector('int' if isinstance(val, int) else 'double')()
@@ -116,7 +116,7 @@ class IntakeTests(unittest.TestCase):
             files = []
             for i, tune in enumerate(tunes):
                 path = raw/f'{i}.root'
-                fixture(path, tune, 2-i)
+                fixture(path, tune, 2-i, status=91 if i else -81, final=i)
                 files.append(dict(tune=tune, tune_ordinal=2-i, events=3, path=path.name, sha256=digest(path)))
             manifest = base/'inputs.json'
             manifest.write_text(json.dumps(dict(tunes=tunes, files=files)))
@@ -139,7 +139,9 @@ class IntakeTests(unittest.TestCase):
             base = Path(tmp)
             cases = [(dict(encoded_campaign=2), 'event ID'), (dict(tune_id=1), 'event ID'),
                      (dict(central_mult=5), 'multiplicity'), (dict(selected=0), 'registry'),
-                     (dict(is_open=0), 'registry'), (dict(index=-1), 'invalid heavy row')]
+                     (dict(is_open=0), 'registry'), (dict(index=-1), 'invalid heavy row'),
+                     (dict(status=-81), 'final flag'), (dict(status=0), 'final flag'),
+                     (dict(final=0), 'final flag'), (dict(final=2), 'final flag')]
             for i, (params, message) in enumerate(cases):
                 with self.subTest(params=params):
                     path = base/f'raw-{i}.root'

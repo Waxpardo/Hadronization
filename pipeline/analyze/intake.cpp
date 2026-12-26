@@ -199,8 +199,9 @@ void convert(int argc, char** arg) {
     require(isMeson.size()==n && isBaryon.size()==n && pts.size()==n && sel.size()==n && p.size()==n && s.size()==n && f.size()==n && o.size()==n && q.size()==n
             && e.size()==n && a.size()==n,"heavy vector lengths differ");
     for (size_t j=0; j<n; ++j) {
-      require(indices[j]>=0 && (!j || indices[j]>indices[j-1]) && p[j] && (f[j]==0 || f[j]==1)
+      require(indices[j]>=0 && (!j || indices[j]>indices[j-1]) && p[j]
               && (o[j]==0 || o[j]==1) && std::isfinite(e[j]) && std::isfinite(a[j]),"invalid heavy row");
+      require(f[j]==(s[j]>0), "heavy final flag disagrees with PYTHIA status");
       require(p[j]!=std::numeric_limits<int>::min()
               && (isMeson[j]==0 || isMeson[j]==1) && isBaryon[j]==1-isMeson[j],
               "invalid heavy hadron type");
