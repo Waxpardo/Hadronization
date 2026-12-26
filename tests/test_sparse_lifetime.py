@@ -79,7 +79,12 @@ class SparseLifetime(unittest.TestCase):
         expected = list(collection._cells(histogram))
         components = [merge._empty_like(histogram, 'activity_block_%02d' % block)
                       for block in range(1, 11)]
-        merge._native().Accumulate(histogram, components, 0)
+        native = merge._native()
+        native.Accumulate(histogram, components, 0)
+        self.assertTrue(histogram.__python_owns__)
+        native.AccumulateSelected(histogram, components, 0, [0]*10)
+        self.assertTrue(histogram.__python_owns__)
+        native.SerializedSize(components[0], 8 * 1024 * 1024)
         self.assertTrue(all(component.__python_owns__ for component in components))
         references = [weakref.ref(component) for component in components]
         file.Close()

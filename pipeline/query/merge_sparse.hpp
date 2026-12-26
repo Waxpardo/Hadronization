@@ -16,22 +16,24 @@ namespace PhaseAMerge {
 inline char* RefuseGrowth(char*, size_t, size_t) {
     throw std::runtime_error("sparse component exceeds serialization bound");
 }
-inline int SerializedSize(THnSparseD* hist, int limit) {
-    if (limit <= 0 || limit > 512*1024*1024 || hist->GetChunkSize() > 16384 ||
-        hist->GetNdimensions() > 24)
+// PyROOT 6.30 transfers ownership of mutable pointer arguments to C++.
+// These functions only borrow their inputs for the duration of the call.
+inline int SerializedSize(THnSparseD& hist, int limit) {
+    if (limit <= 0 || limit > 512*1024*1024 || hist.GetChunkSize() > 16384 ||
+        hist.GetNdimensions() > 24)
         throw std::runtime_error("unsupported sparse serialization bound/geometry");
     TBufferFile buffer(TBuffer::kWrite, limit);
     buffer.SetReAllocFunc(RefuseGrowth);
-    hist->Streamer(buffer);
+    hist.Streamer(buffer);
     return buffer.Length();
 }
-inline void AccumulateSelected(THnSparseD* source, const std::vector<THnSparseD*>& blocks,
+inline void AccumulateSelected(const THnSparseD& source, const std::vector<THnSparseD*>& blocks,
         int tune, const std::vector<int>& allowed) {
     if (!allowed.empty() && allowed.size() != blocks.size())
         throw std::runtime_error("sparse component selected-block geometry differs");
-    std::vector<int> coord(source->GetNdimensions());
-    for (Long64_t bin=0; bin<source->GetNbins(); ++bin) {
-        const double value=source->GetBinContent(bin, coord.data());
+    std::vector<int> coord(source.GetNdimensions());
+    for (Long64_t bin=0; bin<source.GetNbins(); ++bin) {
+        const double value=source.GetBinContent(bin, coord.data());
         if (coord[0] != tune+1) continue;
         if (coord[1] < 1 || coord[1] > int(blocks.size()))
             throw std::runtime_error("sparse block outside original domain");
@@ -39,10 +41,10 @@ inline void AccumulateSelected(THnSparseD* source, const std::vector<THnSparseD*
         auto* target=blocks.at(coord[1]-1);
         const auto out=target->GetBin(coord.data(), true);
         target->SetBinContent(out, target->GetBinContent(out)+value);
-        target->SetBinError2(out, target->GetBinError2(out)+source->GetBinError2(bin));
+        target->SetBinError2(out, target->GetBinError2(out)+source.GetBinError2(bin));
     }
 }
-inline void Accumulate(THnSparseD* source, const std::vector<THnSparseD*>& blocks, int tune) {
+inline void Accumulate(const THnSparseD& source, const std::vector<THnSparseD*>& blocks, int tune) {
     AccumulateSelected(source, blocks, tune, {});
 }
 inline std::vector<Long64_t> Entries(TFile* file, const std::string& family,
