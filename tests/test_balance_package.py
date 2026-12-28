@@ -10,6 +10,7 @@ from pipeline.plot import balance as workflow
 from pipeline.plot.balance import INPUT, PAPER_PAGES, ROLE, TABLES, digest
 from pipeline.plot import run as plot
 from pipeline.reduce.balance import observables
+from pipeline.reduce.balance.estimator import Series, result
 from pipeline.results import SavedResults
 
 
@@ -133,4 +134,35 @@ class BalanceFigures(unittest.TestCase):
         # Two agreeing columns can still disagree with the original raw ratio and C.
         with patch.dict(via, center=2.5), patch.dict(row['K_corrected'], center=2.5):
             with self.assertRaisesRegex(ValueError, 'corrected K'):
+                workflow.table_rows(data)
+
+    @unittest.skipUnless((workflow.ROOT/'data/results/manifest.json').is_file(), 'no shipped figures')
+    def test_table_errors_must_follow_the_matched_counts(self):
+        with gzip.open(SavedResults().file('figures/'+INPUT)) as stream:
+            data = json.load(stream)
+        group = data['observables'][0]
+        partner = next(s for s in group['species'] if s['yield']['standard_error'])
+        records = data['comparisons']
+        row = next(r for r in records if r['K_corrected']['standard_error'])
+        for owner, name in [(group, 'total'), (group, 'baryon_fraction'), (partner, 'yield'),
+                            (partner, 'fraction'), (row, 'K_raw')]:
+            with self.subTest(name=name), patch.dict(owner[name], standard_error=123):
+                with self.assertRaisesRegex(ValueError, name+' standard_error'):
+                    workflow.table_rows(data)
+
+        # Agreement between two forms or every copy of C is insufficient.
+        wrong = dict(standard_error=123, variance=123**2)
+        with patch.dict(row['K_corrected'], wrong), patch.dict(row['K_raw_over_C'], wrong):
+            with self.assertRaisesRegex(ValueError, 'K_corrected standard_error'):
+                workflow.table_rows(data)
+        changed = [dict(r, C=dict(r['C'], **wrong)) for r in records]
+        with self.assertRaisesRegex(ValueError, 'C standard_error'):
+            workflow.table_rows(dict(data, comparisons=changed))
+
+        # A finite spread cannot override a failed denominator screen.
+        unstable = next(r['K_raw'] for r in records
+                        if r['K_raw']['center_status'] == 'UNSTABLE_DENOMINATOR'
+                        and None not in r['K_raw']['delete_one'])
+        with patch.dict(unstable, result(Series(unstable['center'], tuple(unstable['delete_one'])))):
+            with self.assertRaisesRegex(ValueError, 'K_raw standard_error'):
                 workflow.table_rows(data)

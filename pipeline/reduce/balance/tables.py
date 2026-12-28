@@ -7,7 +7,7 @@ from .observables import V1_GROUPS, PARTNERS, SECTORS, TRIGGERS, TRIGGER_METRICS
 from pipeline.analyze.selection import CLASSES
 from .published import SCIENTIFIC_REQUEST, PUBLISHED_MERGE, RAW_REBUILD
 
-from .analysis import _count_series
+from .analysis import _count_series, _trigger_comparisons, _trigger_group, _yield_series
 from .estimator import (K, Series, T9_ONE_SIDED_95, T9_TWO_SIDED_95, independent_comparison,
                         closure, ratio, ratio_support, result, with_support)
 from .catalog import CATALOG_PIN
@@ -139,6 +139,36 @@ def _check_ratio(name, numerator, denominator, *estimates):
                 raise ValueError(f'inconsistent {name} ratio')
 
 
+def _check_estimate(name, saved, expected, key, support=None):
+    # Older empty channels stored their zero spread before support screening.
+    if support == 'ZERO_SUPPORT' and saved['standard_error'] == 0:
+        saved = with_support(saved, support)
+    for field in ('center', 'delete_one', 'standard_error', 'variance', 'center_status', 'uncertainty_status'):
+        if saved[field] != expected[field]:
+            raise ValueError(f'inconsistent {name} {field} for {key}')
+
+
+def _checked_group(group, states, display, template, den):
+    """Replay the estimator on ordered counts before quoting any uncertainties."""
+    key = group['tune'], group['class_id'], group['trigger_pdg']
+    partners = {s['associate_pdg']: s for s in group['species']}
+    blocks = {p: s['blocks_os_ss_trigger'] for p, s in partners.items()}
+    yields = {p: _yield_series(raw, template) for p, raw in blocks.items()}
+    counts = {p: _count_series([os - ss for os, ss, _ in raw], template)
+              for p, raw in blocks.items()}
+    expected, balance = _trigger_group(key, yields, counts, blocks, {}, _count_series(den, template),
+                                       display, states)
+    for name in V1_GROUPS:
+        _check_estimate(name, group[name], expected[name], key)
+    for row in expected['species']:
+        pdg, support = row['associate_pdg'], row['support_status']
+        if partners[pdg]['support_status'] != support:
+            raise ValueError(f'inconsistent partner support for {key}, PDG {pdg}')
+        for name in PARTNERS:
+            _check_estimate(name, partners[pdg][name], row[name], (*key, pdg), support)
+    return balance
+
+
 def table_rows(data):
     validate_source(data)
     states, groups = paper_groups(data)
@@ -146,6 +176,7 @@ def table_rows(data):
     by_pdg = {(c, t, u, s['associate_pdg']): s
               for (c, t, u), group in groups.items() for s in group['species']}
     shown = {key: set(g['displayed_associate_pdgs']) for key, g in groups.items()}
+    balances = {}
     closure_rows, partners, corrections, ratios = [], [], [], []
     for cls in range(12):
         for trigger in TRIGGERS:
@@ -171,6 +202,7 @@ def table_rows(data):
                        for b, m in zip(baryons, mesons)):
                     raise ValueError(f'inconsistent baryon and meson shares for {key}')
                 den = [b[2] for b in species[0]['blocks_os_ss_trigger']]
+                balances[key] = _checked_group(group, states, display, template, den)
                 mixed_species = [s for s in species if s['associate_pdg'] in mixed]
                 legacy = group['total'] if trigger in SECTORS['beauty'] else count_yield(
                     [s for s in species if s['associate_pdg'] not in mixed], den, template)
@@ -197,7 +229,7 @@ def table_rows(data):
         p = record['meson_associate_pdg']
         return class_order[cls], trigger, list(ALIASES).index(tune), p not in shown[cls, trigger, tune], abs(p)
 
-    seen = {}
+    seen, comparisons = {}, {}
     for record in sorted(data['comparisons'], key=comparison_key):
         cls, tune, sector = (record[field] for field in ('class_id', 'tune', 'sector'))
         b, m = SECTORS[sector]
@@ -225,6 +257,7 @@ def table_rows(data):
         _check_ratio('raw K', left['yield'], right['yield'], raw)
         _check_ratio('corrected K', left['fraction'], right['fraction'], direct)
         _check_ratio('corrected K', raw, factor, direct, reconstructed)
+        comparisons[key, p] = record
         ratios.append(dict(**label, os_lambda_pdg=a, os_meson_pdg=p,
                            os_lambda_name=states[a]['name'], os_meson_name=states[p]['name'],
                            displayed=p in shown[cls, m, tune],
@@ -234,6 +267,18 @@ def table_rows(data):
                            **values('K_raw', raw), **values('C', factor),
                            **values('K_corrected', direct), **values('K_raw_over_C', reconstructed),
                            identity='undefined' if direct['center'] is None else 'equal_within_roundoff'))
+    # Both division orders can have the same spurious spread. Reuse the
+    # integer-count precision checks and the joint denominator screens.
+    for key in seen:
+        cls, tune, sector = key
+        b, m = SECTORS[sector]
+        for expected in _trigger_comparisons(tune, cls, sector, balances[cls, b, tune],
+                                             balances[cls, m, tune]):
+            p = expected['meson_associate_pdg']
+            record = comparisons[key, p]
+            _check_estimate('C', record['C'], expected['C'], key)
+            for name in TRIGGER_METRICS:
+                _check_estimate(name, record[name], expected[name], (*key, p), expected['support_status'])
     if (len(closure_rows), len(partners), len(corrections), len(ratios)) != (144, 8640, 72, 4320):
         raise ValueError('Balance table domain differs')
     return dict(closure=closure_rows, partners=partners, corrections=corrections, ratios=ratios,
