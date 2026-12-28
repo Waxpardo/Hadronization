@@ -21,19 +21,32 @@ class CliContract(unittest.TestCase):
                               cwd=cwd, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE)
 
-    def test_root_relative_doctor_and_help_surface(self):
+    def test_root_relative_doctor(self):
         doctor = self.run_cli("doctor")
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         self.assertIn("REQUIRED repository: OK", doctor.stdout)
         self.assertIn("REQUIRED Python: OK", doctor.stdout)
         self.assertIn("RUNTIME ROOT=", doctor.stdout)
-        help_result = self.run_cli("--help")
-        self.assertEqual(help_result.returncode, 0)
-        for command in ("doctor", "generate", "analyze", "query", "collection",
-                        "merge", "reduce", "plot", "verify", "clean"):
-            self.assertIn(command, help_result.stdout)
-        for entry in ("results list or plot list", "Raw or analyzed tune samples", "run --replay --help"):
-            self.assertIn(entry, help_result.stdout)
+
+    def test_help_groups_commands_and_shows_examples(self):
+        result = self.run_cli("--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sections = result.stdout.split("\n\n")
+        for title, commands in [
+                ("Everyday tasks", "results plot run data sample"),
+                ("Campaign stages", "generate analyze query collection fine merge condor reduce package"),
+                ("Studies and reference analysis",
+                 "study intake balance-scan projections balance compare inference reference balance-root"),
+                ("Maintenance", "doctor verify clean")]:
+            with self.subTest(title=title):
+                section, = [s for s in sections if s.startswith(title + "\n")]
+                self.assertCountEqual([line.split()[0] for line in section.splitlines()[1:]],
+                                      commands.split())
+        for example in ("results list", "plot list", "plot render --page balancing.trigger-ratio-charm --output",
+                        "results inspect --tree points --rows 1", "run --help", "run --replay --help"):
+            self.assertIn("./hadronization " + example, result.stdout)
+        for command in ("doctor", "generate", "verify", "clean"):
+            self.assertIn("usage: hadronization " + command, self.run_cli(command, "--help").stdout)
 
     def test_run_help_preserves_invoked_command(self):
         for command in (["run"], ["study", "run"]):

@@ -196,32 +196,53 @@ SCIENCE = {
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        prog="hadronization", description="Compare heavy-flavour hadronisation tunes.",
+        prog="hadronization", usage="%(prog)s [-h] COMMAND ...",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Saved results and figures        results list or plot list\n"
-               "Raw or analyzed tune samples     run --help\n"
-               "Paper replay from retained data  run --replay --help")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    for command, description in [
-            ("run", "compare raw or analyzed samples, or replay with --replay"),
-            ("plot", "list, render and verify specific figures"),
-            ("results", "list, inspect, export and verify saved results"),
-            ("data", "inspect and verify retained data"),
-            ("sample", "define and run independent samples")]:
-        sub.add_parser(command, help=description, add_help=False)
-    health = sub.add_parser("doctor", help="check runtime capabilities")
+        epilog="""Saved results
+  ./hadronization results list
+  ./hadronization plot list
+  WORK=$(mktemp -d)
+  ./hadronization plot render --page balancing.trigger-ratio-charm --output "$WORK/plot"
+  ./hadronization results inspect --tree points --rows 1
+
+Tune comparisons and reference replay
+  ./hadronization run --help
+  ./hadronization run --replay --help""")
+    sub = parser.add_subparsers(prog=parser.prog, dest="command", required=True, metavar="COMMAND",
+                                help=argparse.SUPPRESS)
+    lines = ["Compare heavy-flavour hadronisation tunes.", "", "Everyday tasks"]
+
+    def add(command, description, *, add_help=True):
+        lines.append(f"  {command:14}  {description}")
+        return sub.add_parser(command, add_help=add_help)
+
+    add("results", "list, inspect, export and verify saved results", add_help=False)
+    add("plot", "list, render and verify figures", add_help=False)
+    add("run", "compare raw or analyzed samples, or replay with --replay", add_help=False)
+    add("data", "inspect and verify retained data", add_help=False)
+    add("sample", "define and run independent samples", add_help=False)
+
+    lines.extend(["", "Campaign stages"])
+    producer = add("generate", "plan nominal generation or submit with --submit")
+    producer.add_argument("--submit", action="store_true", help="contact the configured scheduler")
+    producer.add_argument("--purpose", choices=("inventory", "continuation", "recovery", "new"))
+    for command, (_, description) in STAGES.items():
+        add(command, description, add_help=False)
+
+    lines.extend(["", "Studies and reference analysis"])
+    for command, (_, description) in SCIENCE.items():
+        add(command, description, add_help=False)
+
+    lines.extend(["", "Maintenance"])
+    health = add("doctor", "check runtime capabilities")
     health.add_argument("--task", type=lambda value: "reference" if value == "paper" else value,
                         choices=("study", "inspect", "figures", "render", "reference"),
                         help="check task dependencies, including a Git checkout for reference replay")
-    producer = sub.add_parser("generate", help="describe nominal generation work")
-    producer.add_argument("--submit", action="store_true", help="contact the configured scheduler")
-    producer.add_argument("--purpose", choices=("inventory", "continuation", "recovery", "new"))
-    for command, (_, description) in {**STAGES, **SCIENCE}.items():
-        sub.add_parser(command, help=description, add_help=False)
-    sub.add_parser("verify", help="run the regression suite")
-    mode = sub.add_parser("clean", help="remove reproducible residue").add_mutually_exclusive_group()
+    add("verify", "run the regression suite")
+    mode = add("clean", "preview cleanup or remove files with --apply").add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
+    parser.description = "\n".join(lines)
     return parser
 
 
