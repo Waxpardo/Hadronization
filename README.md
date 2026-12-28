@@ -67,7 +67,7 @@ WORK=$(mktemp -d)
   --output "$WORK/study" --figures "$WORK/study-figures"
 ```
 
-This removes both heavy-particle η cuts and retains the finite charged estimator. Other charged intervals require the [corresponding charged data](docs/acceptance.md). To replay the reference analysis from retained inputs, use [`run --replay`](docs/reproducibility.md#reproduce-from-retained-merged-data).
+This removes both heavy-particle η cuts and retains the finite charged estimator. Other charged intervals require the [corresponding charged data](docs/acceptance.md). Add `--no-csv` for exploratory studies to keep the full numerical results and [export tables later](docs/studies.md#verify-and-reuse-results). To replay the reference analysis from retained inputs, use [`run --replay`](docs/reproducibility.md#reproduce-from-retained-merged-data).
 
 ## Documentation
 

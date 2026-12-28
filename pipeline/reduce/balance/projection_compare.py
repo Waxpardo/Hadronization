@@ -112,9 +112,7 @@ def _index(data, size, windows):
 
 
 def export(document, reference, path):
-    path = Path(path)
-    if (path.exists() or path.is_symlink() or ROOT in path.resolve().parents):
-        raise ValueError('choose a new comparison CSV outside the checkout')
+    """Validate the input tables and optionally write independent tune contrasts."""
     if document['schema'] != 'hadronization_sample_projections_v1':
         raise ValueError('invalid projections schema')
     if document['axes'] != {a:list(edges) for a,edges in AXES.items()}:
@@ -125,6 +123,13 @@ def export(document, reference, path):
     if len(tunes) < 2:
         raise ValueError('projection comparison requires at least two tunes')
     windows = selection(document)
+    if path is None:
+        for data in tunes.values():
+            _index(data, size, windows)
+        return
+    path = Path(path)
+    if path.exists() or path.is_symlink() or ROOT in path.resolve().parents:
+        raise ValueError('choose a new comparison CSV outside the checkout')
     ref, ref_zero = _index(tunes[reference], size, windows)
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         staged = Path(directory)/'comparison.csv'

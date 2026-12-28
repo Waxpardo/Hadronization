@@ -225,6 +225,18 @@ class StudyConsistencyTest(unittest.TestCase):
                 self.assertIn(error, stderr.getvalue())
                 self.assertFalse(output.exists())
 
+            # An older manifest without a CSV policy still requires its CSVs.
+            (directory/'balance-1.csv').unlink()
+            with self.assertRaisesRegex(ValueError, 'study members'):
+                verify(directory, seal(balance, None))
+            record = json.loads(manifest.read_bytes())
+            for policy in (0, 'false', None):
+                manifest.write_text(json.dumps(dict(record, include_csv=policy)))
+                with self.assertRaisesRegex(ValueError, 'CSV policy'):
+                    verify(directory, digest(manifest))
+            manifest.write_text(json.dumps(dict(record, include_csv=False)))
+            verify(directory, digest(manifest))
+
     def test_signed_blocks_trigger_exposure_and_deletions(self):
         from pipeline import study
         from pipeline.reduce.balance import projections, sample

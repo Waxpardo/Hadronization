@@ -13,7 +13,7 @@ import tempfile
 from pipeline.analyze.selection import Selection, options, selection, check_recipes, read_header, RECIPES
 from pipeline.dataset import check_digest
 from pipeline.reduce.balance.sample import analyse, fixed_edges
-from pipeline.reduce.balance.compare import write_csv
+from pipeline.reduce.balance.compare import validated_estimates, write_csv
 from pipeline.files import ROOT, sha as digest, unique_mapping
 from pipeline.plot.cli import page_option, study_filters, study_views, render_study
 from pipeline.reduce.balance.controls import PROFILES
@@ -154,9 +154,14 @@ def verify(directory, pin):
         raise ValueError('invalid or changed study')
     if len(set(profiles)) != len(profiles) or any(i not in PROFILES for i in profiles):
         raise ValueError('invalid or duplicate profile')
-    required = {f'balance-{i}.{ext}' for i in profiles for ext in ('json', 'csv')}
+    required = {f'balance-{i}.json' for i in profiles}
+    include_csv = manifest.get('include_csv', True)
+    if type(include_csv) is not bool:
+        raise ValueError('invalid study CSV policy')
+    if include_csv:
+        required.update(f'balance-{i}.csv' for i in profiles)
     if manifest['schema'] == 'hadronization_study_v1':
-        if not required <= files.keys():
+        if not include_csv or not required <= files.keys():
             raise ValueError('missing profile')
         return manifest
     if manifest['schema'] != SCHEMA:
@@ -168,7 +173,7 @@ def verify(directory, pin):
     projections = manifest['projection_counts_sha256'] is not None
     if projections:
         required.add('projections.json')
-        if manifest['reference'] is not None:
+        if include_csv and manifest['reference'] is not None:
             required.add('projection-comparisons.csv')
     if required != files.keys():
         raise ValueError('study members differ from request')
@@ -370,7 +375,8 @@ def reduce_counts(args, windows, work, product, tunes, size):
         check_windows(projections, windows)
         if args.reference:
             from pipeline.reduce.balance.projection_compare import export
-            export(projections, args.reference, product / 'projection-comparisons.csv')
+            destination = product / 'projection-comparisons.csv' if args.include_csv else None
+            export(projections, args.reference, destination)
     for profile in args.profiles:
         parent = product / f'balance-{profile}.json'
         with counts.open(encoding='utf8',newline='') as stream:
@@ -386,7 +392,12 @@ def reduce_counts(args, windows, work, product, tunes, size):
         balance['counts_sha256'] = count_pin
         with parent.open('x') as stream:
             json.dump(balance, stream, separators=(',', ':'), allow_nan=False)
-        write_csv(balance, digest(parent), parent.with_suffix('.csv'), args.reference)
+        if args.include_csv:
+            write_csv(balance, digest(parent), parent.with_suffix('.csv'), args.reference)
+        else:
+            # Keep domain and exposure checks even when deferring the export.
+            for _ in validated_estimates(balance, args.reference):
+                pass
         del balance
     return count_pin, projection_pin
 
@@ -414,7 +425,8 @@ def run(args):
             tunes=tunes, events_per_tune=size, reference=args.reference,
             selection=windows.metadata(), profiles=args.profiles, fixed_nch=args.fixed_nch,
             block_rule=info.get('block_rule', 'fixed'), events_requested=args.events_per_tune,
-            published=args.published, input_kind='raw' if args.raw else 'analyzed')
+            published=args.published, input_kind='raw' if args.raw else 'analyzed',
+            include_csv=args.include_csv)
         target = product / 'manifest.json'
         target.write_text(json.dumps(record, indent=2, sort_keys=True))
         pin = digest(target)
@@ -446,6 +458,8 @@ def main(argv=None, *, run_prog='hadronization study run'):
     run_cmd.add_argument('--profiles', type=int, choices=PROFILES, nargs='+', default=[0],
         help='balance windows: 0 requested, 1 all associates, 2 both all. Projections use requested cuts.')
     run_cmd.add_argument('--balance-only', action='store_true')
+    run_cmd.add_argument('--no-csv', dest='include_csv', action='store_false',
+                         help='keep full JSON results and defer CSV exports to compare and study contrasts')
     run_cmd.add_argument('--fixed-nch', type=int, nargs=10, metavar='N')
     run_cmd.add_argument('--output', type=Path, required=True)
     run_cmd.add_argument('--figures', type=Path, help='render all or selected pages to a separate new directory or .pdf after verification')

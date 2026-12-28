@@ -162,13 +162,19 @@ count digests and file inventory. The product retains
 checkout and command for replay. The command removes temporary shards
 and count tables. Verification checks product integrity against the supplied pin.
 
+For exploratory runs, add `--no-csv` to `run` to defer the CSV exports.
+The same JSON inputs, estimates, uncertainties and deletions remain available
+for plotting and verification. The manifest records `include_csv: false`.
+Older manifests and default runs require the complete CSV inventory.
+Use the commands below to export later without rescanning events.
+
 Each `balance-N.json` stores signed counts, estimates and deletions. Its CSV
 includes absolute A–D results and optional tune-minus-reference differences.
 `projections.json` stores the five projection tables. With a reference,
 `projection-comparisons.csv` includes both differences and ratios. Use
 `study contrasts` only when projections are present.
 
-To change the reference for the first example without rescanning, set
+To export with a different reference for the first example, set
 `BALANCE_SHA` from the verified manifest's `files` entry for `balance-0.json`.
 
 ```sh
@@ -177,3 +183,7 @@ To change the reference for the first example without rescanning, set
 ./hadronization compare --balance "$OUT/balance-0.json" --sha256 "$BALANCE_SHA" \
   --reference JUNCTIONS --output "$WORK/new-balance.csv"
 ```
+
+Use the original reference to reproduce the default exports. Omit
+`--reference` from `compare` for absolute values alone. Write new files
+outside the verified study directory.

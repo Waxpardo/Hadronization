@@ -131,10 +131,18 @@ class StudySelections(unittest.TestCase):
         self.assertEqual((float(contrast['difference']), float(contrast['ratio'])), (-1.5, .25))
 
     def test_inclusive_activity_reorders_events_and_rebuilds_pairs(self):
-        _, balances, projections = self.build(
+        out, balances, projections = self.build(
             dict(trigger_eta='all', associate_eta='all', activity_eta='all'),
-            '--trigger-eta=all', '--associate-eta=all', '--activity-eta=all',
+            '--trigger-eta=all', '--associate-eta=all', '--activity-eta=all', '--no-csv',
             '--fixed-nch', *map(str, range(10)))
+        self.assertFalse(list(out.glob('*.csv')))
+        manifest = out/'manifest.json'
+        self.assertFalse(json.loads(manifest.read_bytes())['include_csv'])
+        contrast = out.parent/'deferred.csv'
+        study.main(['contrasts', str(out), '--sha256', study.digest(manifest),
+                    '--reference', 'base', '--output', str(contrast)])
+        with contrast.open() as stream:
+            self.assertEqual(next(csv.DictReader(stream))['reference'], 'base')
         # The formerly low-activity, lone D0 events move above the dense ones.
         self.check_pairs(balances['base'], 421, -4122, [2, 0, 1], cls=4)
         self.check_pairs(balances['base'], 421, -4122, [0, 0, 1], cls=2)
