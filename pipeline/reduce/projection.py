@@ -2169,7 +2169,8 @@ def _validate_factors(cov, selected, request, v4):
     independent = request["schema"] == REQUEST_SCHEMA_INDEPENDENT
     families = cov["independent_families"]
     mask = cov["valid_mask"]
-    unique(families, "independent covariance families", lambda x: x["tune_id"], nonempty=any(mask))
+    family_tunes = unique(families, "independent covariance families",
+                          lambda family: family["tune_id"], nonempty=any(mask))
     exposures = request_exposures(request) if independent else None
     factor_variance = [0.0] * len(selected)
     for family in families:
@@ -2177,18 +2178,21 @@ def _validate_factors(cov, selected, request, v4):
         for i, point in enumerate(selected):
             factor_variance[i] += _family_variance(family, i, point)
 
-    # Independent samples retain all tunes. Earlier v4 results can also
-    # retain finite columns for a point whose uncertainty was withheld.
-    needed = {tune for point, valid in zip(selected, mask) if independent or valid
-              for tune in _point_tunes(point)}
+    needed = set()
+    for point, valid in zip(selected, mask):
+        if independent or valid:
+            needed.update(_point_tunes(point))
+
+    # Earlier v4 results can retain finite leaves even when uncertainty is withheld.
+    if v4 and not independent:
+        for family in families:
+            if any(any(row) for row in family["finite_mask"]):
+                needed.add(family["tune_id"])
     if v4:
-        if not independent:
-            needed.update(f["tune_id"] for f in families if any(any(row) for row in f["finite_mask"]))
         _validate_factor_diagonal(cov, selected, factor_variance, independent)
-    actual = [family["tune_id"] for family in families]
-    if independent and actual != sorted(needed):
+    if independent and [family["tune_id"] for family in families] != sorted(needed):
         raise ValueError("independent covariance family order differs")
-    if set(actual) != needed:
+    if family_tunes != needed:
         raise ValueError("independent covariance family domain differs")
 
 
@@ -2197,14 +2201,21 @@ def _validate_covariance(p, request, by_key):
     if unique(p["covariance"], "covariance results", lambda x: x["id"]) != set(groups):
         raise ValueError("requested covariance group domain differs")
     for cov in p["covariance"]:
-        g = groups[cov["id"]]
-        if (cov["ordered_point_keys"] != g["ordered_point_keys"] or
-                cov["representation"] != g["representation"] or (cov["K"], cov["dof"]) != (10, 9)):
+        group = groups[cov["id"]]
+        if (cov["ordered_point_keys"] != group["ordered_point_keys"] or
+                cov["representation"] != group["representation"] or
+                (cov["K"], cov["dof"]) != (10, 9)):
             raise ValueError("joint covariance domain/policy differs")
-        selected = [by_key[canonical(k)] for k in cov["ordered_point_keys"]]
+        selected = [by_key[canonical(key)] for key in cov["ordered_point_keys"]]
         mask = [_has_uncertainty(point) for point in selected]
-        state = "AVAILABLE_FULL" if all(mask) else "AVAILABLE_PARTIAL" if any(mask) else "UNAVAILABLE"
-        if cov["valid_mask"] != mask or cov["status"] != state or cov["units_by_point"] != [x["units"] for x in selected]:
+        if all(mask):
+            state = "AVAILABLE_FULL"
+        elif any(mask):
+            state = "AVAILABLE_PARTIAL"
+        else:
+            state = "UNAVAILABLE"
+        if (cov["valid_mask"] != mask or cov["status"] != state or
+                cov["units_by_point"] != [point["units"] for point in selected]):
             raise ValueError("joint covariance validity mask/status differs")
         if cov["representation"] == "DENSE":
             _validate_dense_covariance(cov["dense_rows"], selected, mask)
