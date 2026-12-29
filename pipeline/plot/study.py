@@ -41,9 +41,8 @@ class Page:
     panels: list
 
     def styles(self):
-        # Keep each short study's colours stable when one tune is selected.
-        order = tuple(self.document['tunes'])
-        styles = _styles(order if len(order) <= 4 else self.tunes)
+        # Use the complete study order even on filtered and paginated views.
+        styles = _styles(self.document['tunes'])
         return {name: styles[name] for name in self.tunes}
 
     def comparisons(self):
@@ -107,7 +106,11 @@ def catalogue(directory, record, *, tunes=None, profiles=None, pages=None, refer
                              for p in pages):
             continue
         path = Path(directory)/('projections.json' if profile is None else f'balance-{profile}.json')
-        document = json.loads(path.read_bytes(), object_pairs_hook=unique_mapping)
+        if 'schema' in record:
+            from pipeline.study import read_member
+            document = read_member(path, record, profile)
+        else:
+            document = json.loads(path.read_bytes(), object_pairs_hook=unique_mapping)
         views = {}
         for tune in names:
             items = (projection_views(document, document['tunes'][tune]) if profile is None
@@ -138,7 +141,8 @@ def catalogue(directory, record, *, tunes=None, profiles=None, pages=None, refer
                 seen.add(stem)
                 yield Page(stem, title, profile, group, reference if overlay else None, document, aligned)
     if pages and set(pages) != seen:
-        raise ValueError(f'unknown page for this selection {sorted(set(pages)-seen)}. Use --list')
+        raise ValueError(f'unknown page for this selection {sorted(set(pages)-seen)}. '
+                         'Use plot list --results STUDY --sha256 SHA with the same filters')
     if not seen:
         raise ValueError('no study pages selected')
 
@@ -155,9 +159,13 @@ def contrast(a, b, *, projection=False, ratio=False, table=None):
         return _difference({**defaults, **a}, {**defaults, **b})
     from pipeline.reduce.balance import estimator, projection_compare
     operation = estimator.ratio if ratio else estimator.difference
-    center, se, status, _ = projection_compare.contrast(table, a, b, operation)
-    return dict(center=center, standard_error=se, center_status='AVAILABLE' if status.startswith('AVAILABLE')
-                else next((r['center_status'] for r in (a, b) if r['center_status'] != 'AVAILABLE'), 'AVAILABLE'),
+    center, se, status, reasons = projection_compare.contrast(table, a, b, operation)
+    state = 'AVAILABLE'
+    if 'DENOMINATOR_STATISTICALLY_UNRESOLVED' in reasons.split('|'):
+        state = 'UNSTABLE_DENOMINATOR'
+    elif not status.startswith('AVAILABLE'):
+        state = next((r['center_status'] for r in (a, b) if r['center_status'] != 'AVAILABLE'), state)
+    return dict(center=center, standard_error=se, center_status=state, reasons=reasons,
                 uncertainty_status=status, support_status=a['support_status'],
                 reference_support_status=b['support_status'])
 
@@ -269,15 +277,22 @@ def _plot_panel(page, index, axes, styles):
 
 
 def _styles(tunes):
+    from colorsys import hsv_to_rgb
     from pipeline.plot.style import LABELS as ALIASES, TUNE_STYLES
     palette = [v[:2] for v in TUNE_STYLES.values()] + [('#00866a', 'v')]
-    styles = {}
+    styles = {name: TUNE_STYLES[ALIASES[name]][:2] for name in tunes if name in ALIASES}
+    unused = [style for style in palette if style not in styles.values()]
     for name in tunes:
-        if name in ALIASES:
-            styles[name] = TUNE_STYLES[ALIASES[name]][:2]
-    for name in tunes:
-        if name not in styles:
-            styles[name] = next(v for v in palette if v not in styles.values())
+        if name in styles:
+            continue
+        if unused:
+            styles[name] = unused.pop(0)
+        else:
+            # Spread additional variants around the colour wheel in study order.
+            i = len(styles) - len(palette)
+            rgb = hsv_to_rgb((.78 + .618034 * i) % 1, .78, .68)
+            color = '#' + ''.join(f'{round(255*c):02x}' for c in rgb)
+            styles[name] = color, 'p<>h'[i % 4]
     return styles
 
 

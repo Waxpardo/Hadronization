@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import subprocess
+from argparse import Namespace
 from array import array
 from pathlib import Path
 import shutil
@@ -20,7 +21,7 @@ except ImportError:
     ROOT = None
 
 
-def fixture(path, tune, tune_id, *, campaign=1, encoded_campaign=None,
+def fixture(path, tune, tune_id, *, campaign=1, encoded_campaign=None, logical=0, seed=None,
             central_mult=3, selected=1, is_open=1, index=6, status=81, final=1,
             audit_events=None, audit=None, all_counts=None, charged=None):
     if encoded_campaign is None:
@@ -39,8 +40,10 @@ def fixture(path, tune, tune_id, *, campaign=1, encoded_campaign=None,
         tree.Branch(name, obj, name + '/' + leaf)
         return obj
 
-    for name, value in [('complete', 1), ('logical_id', 0), ('attempt', 0), ('campaign_ordinal', campaign)]:
+    for name, value in [('complete', 1), ('logical_id', logical), ('attempt', 0), ('campaign_ordinal', campaign)]:
         scalar(meta, name, 'i', 'I', value)
+    if seed is not None:
+        scalar(meta, 'seed', 'i', 'I', seed)
     for name in ('successful_events', 'tree_entries'):
         scalar(meta, name, 'Q', 'l', 3)
     if audit_events is not None:
@@ -75,7 +78,7 @@ def fixture(path, tune, tune_id, *, campaign=1, encoded_campaign=None,
         if i == audit_events:
             for obj in vectors:
                 obj.clear()
-        event[0] = (encoded_campaign << 48) + (tune_id << 46) + i
+        event[0] = (encoded_campaign << 48) + (tune_id << 46) + (logical << 32) + i
         tree.Fill()
     if all_counts is not None:
         name = 'multiplicity_primary_charged_all_v1'
@@ -116,7 +119,7 @@ class IntakeTests(unittest.TestCase):
             files = []
             for i, tune in enumerate(tunes):
                 path = raw/f'{i}.root'
-                fixture(path, tune, 2-i, status=91 if i else -81, final=i)
+                fixture(path, tune, 2-i, status=91 if i else -81, final=i, seed=1+i)
                 files.append(dict(tune=tune, tune_ordinal=2-i, events=3, path=path.name, sha256=digest(path)))
             manifest = base/'inputs.json'
             manifest.write_text(json.dumps(dict(tunes=tunes, files=files)))
@@ -134,10 +137,30 @@ class IntakeTests(unittest.TestCase):
                 rows = [(h.charge3, h.pt, h.phi, h.eta) for h in shard.Get('heavy')]
                 self.assertEqual(rows, [(3, 3., 2.25, -1.25)] * 2)
 
+    def test_repeated_seed_with_distinct_event_ids(self):
+        for tunes in (['A'], ['A', 'B']):
+            with self.subTest(tunes=tunes), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                raw = base/'raw'
+                raw.mkdir()
+                files = []
+                for i, tune in enumerate(['A', tunes[-1]]):
+                    path = raw/f'{i}.root'
+                    fixture(path, tune, tunes.index(tune), logical=i, seed=42)
+                    files.append(dict(tune=tune, events=3, path=path.name, sha256=digest(path)))
+                manifest = base/'manifest.json'
+                manifest.write_text(json.dumps(dict(tunes=tunes, files=files)))
+                args = Namespace(raw=raw, output=base/'out', manifest=manifest,
+                                 manifest_sha=digest(manifest), events_per_tune=None)
+                with self.assertRaisesRegex(ValueError, 'Repeated raw seed 42'):
+                    intake.convert(args)
+                self.assertFalse(args.output.exists())
+
     def test_invalid_raw_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             cases = [(dict(encoded_campaign=2), 'event ID'), (dict(tune_id=1), 'event ID'),
+                     (dict(seed=0), 'invalid raw seed'), (dict(seed=900000001), 'invalid raw seed'),
                      (dict(central_mult=5), 'multiplicity'), (dict(selected=0), 'registry'),
                      (dict(is_open=0), 'registry'), (dict(index=-1), 'invalid heavy row'),
                      (dict(status=-81), 'final flag'), (dict(status=0), 'final flag'),
@@ -206,6 +229,22 @@ class IntakeTests(unittest.TestCase):
                 self.assertEqual([(e.a15_custom, e.a15_eta1, e.a15_eta4)
                                   for e in f.Get('events')], [(2, 1, 3)] * 2)
 
+    def test_audit_heavy_flags_beyond_eta4(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for pdg, flag in [(411, 0), (-5132, 0), (211, 1)]:
+                audit = audit_rows()
+                audit['Pdg'][4], audit['IsHeavy'][4], audit['Eta'][4] = pdg, flag, 5.
+                path = base/f'{pdg}.root'
+                fixture(path, 'a', 0, central_mult=1, audit_events=2, audit=audit)
+                for bounds in (['all'], ['4', '6']):
+                    with self.subTest(pdg=pdg, bounds=bounds):
+                        out = base/f'out-{pdg}-{bounds[0]}.root'
+                        proc = subprocess.run([self.binary, path, out, 'a', '3', '2', '0',
+                                               '1', '0', '0', *bounds], text=True, capture_output=True)
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertIn('heavy flag disagrees with PDG', proc.stderr)
+
     def test_incomplete_or_inconsistent_activity(self):
         audit = audit_rows()
         valid = dict(audit_events=2, audit=audit, central_mult=1)
@@ -261,7 +300,6 @@ class IntakeTests(unittest.TestCase):
                 rows.append(dict(tune=tune, events=3, path=path.name, sha256=digest(path)))
             manifest = base/'manifest.json'
             manifest.write_text(json.dumps(dict(tunes=tunes, files=rows)))
-            from argparse import Namespace
             args = Namespace(raw=raw, output=base/'out', manifest=manifest,
                              manifest_sha=digest(manifest), events_per_tune=None)
             with self.assertRaisesRegex(ValueError, 'campaign name and ordinal'):

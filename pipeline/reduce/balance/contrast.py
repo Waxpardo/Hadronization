@@ -5,7 +5,8 @@ import gzip
 import json
 from pathlib import Path
 
-from .estimator import K, Series, result
+from .controls import _catalog
+from .estimator import K, Series, pair_support, result
 
 
 def difference(left, right):
@@ -27,6 +28,13 @@ def keyed(rows):
     return groups
 
 
+def supported_totals(rows, charges):
+    """Only multiply-heavy pairs can shift unrestricted number closure."""
+    return {(r['tune'], r['class_id'], r['trigger_pdg']) for r in rows
+            if charges[r['trigger_pdg']][r['associate_pdg']] > 1
+            and pair_support(r['blocks_os_ss_trigger']) == 'POPULATED'}
+
+
 def contrasts(baseline, controls):
     for name in ('class_boundaries','class_boundary_deletions'):
         if controls[name] != baseline[name]:
@@ -35,6 +43,8 @@ def contrasts(baseline, controls):
     groups = [keyed(baseline['observables'])] + [
         keyed(profiles[i]['observables']) for i in ('1','2')]
     charge = [keyed(profiles[i]['charge_weighted_sum']) for i in ('1','2')]
+    _, charges = _catalog()
+    support = [supported_totals(profiles[i]['partners'], charges) for i in ('1','2')]
     for key in sorted(groups[0]):
         row = dict(zip(('tune','class_id','trigger_pdg'),key))
         def add(name, estimate):
@@ -48,6 +58,9 @@ def contrasts(baseline, controls):
                 add(f'{field}_{i}_minus_{j}',difference(series[i],series[j]))
         for i,g in enumerate(charge,1):
             add(f'charge_{i}',g[key]['total'])
+            if key not in support[i-1]:
+                row[f'total_{i}_se'] = None
+                row['total_2_minus_1_se'] = None
         yield row
 
 

@@ -81,7 +81,7 @@ def convert(args):
                         *flags, '-o', str(binary)], check=True)
         stage = Path(tmp) / 'analyzed'
         stage.mkdir()
-        files, sources, first_ids = [], set(), set()
+        files, sources, first_ids, seeds = [], set(), set(), set()
         campaigns, campaign_ordinals = {}, {}
         raw_tunes, raw_ordinals = {}, {}
         for path, record, start in rows:
@@ -104,7 +104,7 @@ def convert(args):
                 raise ValueError('Raw source changed during intake')
             values = result.rstrip('\n').split('\n')
             source = values.pop() if extra else None
-            first, logical, campaign = values
+            first, logical, seed, campaign = values
             campaign_ordinal = int(first) >> 48
             if (campaigns.setdefault(campaign_ordinal, campaign) != campaign
                     or campaign_ordinals.setdefault(campaign, campaign_ordinal) != campaign_ordinal):
@@ -117,6 +117,10 @@ def convert(args):
                 raise ValueError('Overlapping event IDs or repeated logical source')
             sources.add(key)
             first_ids.add(first)
+            if seed != '-':
+                if seed in seeds:
+                    raise ValueError(f'Repeated raw seed {seed} in {path}')
+                seeds.add(seed)
             files.append(dict(path=name, sha256=digest(stage/name), raw_sha256=record['sha256'],
                               selected_events=count))
             if extra:

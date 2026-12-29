@@ -34,6 +34,7 @@ class InferenceTest(unittest.TestCase):
                    total=estimate([2]*11), displayed_fraction=estimate([1.5]*11))
         result = reconstruct(obs, rows, charges, 1)
         self.assertEqual(result['excess'], (-1,)*11)
+        self.assertTrue(result['extra_support'])
         self.assertEqual(result['coverage'], (1.5,)*11)
         rows[1]['blocks_os_ss_trigger'][2] = [0, 1, 3]
         with self.assertRaisesRegex(ValueError, 'exposures'):
@@ -41,6 +42,22 @@ class InferenceTest(unittest.TestCase):
         rows[1]['blocks_os_ss_trigger'][2] = [0, 2, 1]
         with self.assertRaisesRegex(ValueError, 'weighted block closure'):
             reconstruct(obs, rows, charges, 1)
+
+    def test_unobserved_excess_has_no_interval_but_cancellation_has_support(self):
+        obs = dict(sector='beauty', displayed_associate_pdgs=[5122],
+                   total=estimate([1]*11), displayed_fraction=estimate([1]*11))
+        for count in (0, 1):
+            rows = [dict(associate_pdg=5122, blocks_os_ss_trigger=[[3, 0, 3]]*10),
+                    dict(associate_pdg=5512, blocks_os_ss_trigger=[[count, count, 3]]*10)]
+            group = reconstruct(obs, rows, {5122: 1, 5512: 2}, 1)
+            report = summarize(group['excess'], 144, supported=group['extra_support'])
+            self.assertEqual(report['center'], 0)
+            self.assertEqual(report['delete_10'], 0)
+            self.assertIsNone(report['most_influential_block'])
+            self.assertEqual(report['uncertainty_status'],
+                             'AVAILABLE_ZERO_DISPERSION' if count else 'WITHHELD_ZERO_SUPPORT')
+            for field in ('lower', 'upper', 'se'):
+                self.assertEqual(report[field], 0 if count else None)
 
     def test_missing_or_reordered_deletion(self):
         from pipeline.reduce.balance.inference import check_saved

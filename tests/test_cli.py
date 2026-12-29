@@ -28,6 +28,12 @@ class CliContract(unittest.TestCase):
         self.assertIn("REQUIRED Python: OK", doctor.stdout)
         self.assertIn("RUNTIME ROOT=", doctor.stdout)
 
+    def test_verify_selects_tests_from_another_directory(self):
+        result = self.run_cli("verify", "test_balance_estimator.JointEstimator.test_ordered_signed_deletions")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Ran 1 test", result.stderr)
+        self.assertNotEqual(self.run_cli("verify", "test_does_not_exist").returncode, 0)
+
     def test_help_groups_commands_and_shows_examples(self):
         result = self.run_cli("--help")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -78,7 +84,7 @@ class CliContract(unittest.TestCase):
                 shutil.copyfile(ROOT / name, path)
             tools = export / "bin"
             tools.mkdir()
-            for program in ("root-config", "c++", "gs", "pdfinfo", "pdffonts"):
+            for program in ("root-config", "c++", "gs", "pdfinfo", "pdffonts", "pdftotext"):
                 (tools / program).symlink_to(sys.executable)
             for module in ("ROOT", "matplotlib"):
                 (export / (module + ".py")).touch()
@@ -176,8 +182,9 @@ class CliContract(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("v4 ROOT differs from trusted physical hash", result.stderr)
 
-    def test_setup_is_idempotent_and_has_no_dataset_dependency(self):
-        script = r'''
+    def test_setup_propagates_failure_and_is_idempotent(self):
+        success = r'''
+set -e
 unset HADRONIZATION_DATASET
 source "$1"
 first="$PATH"
@@ -185,10 +192,20 @@ source "$1"
 test "$first" = "$PATH"
 test -z "${HADRONIZATION_DATASET+x}"
 '''
-        result = subprocess.run(["/bin/bash", "-c", script, "bash",
-                                 str(ROOT / "setup.sh")], text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        for shell in ("bash", "zsh"):
+            if not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell):
+                def run(script, **env):
+                    return subprocess.run([shell, "-c", script, shell, str(ROOT / "setup.sh")],
+                                          env={**os.environ, **env}, text=True, capture_output=True)
+
+                result = run('source "$1" && echo continued', PYTHON="/usr/bin/false")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("runtime resolution failed", result.stderr)
+                self.assertNotIn("continued", result.stdout)
+                result = run(success)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_clean_defaults_dry_and_protects_raw(self):
         with tempfile.TemporaryDirectory() as directory:

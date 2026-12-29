@@ -47,27 +47,79 @@ class CompareTests(unittest.TestCase):
     def test_study_metrics_are_explicit_and_complete(self):
         from pipeline.reduce.balance import observables
         from pipeline.plot import study_views
-        extra = observables.GroupMetric('A', 'balancing.future', 'all', 'future')
+        selected = {421: (-421, -411), 4122: (-4122,), 521: (-511,), 5122: (511,)}
+        extra = observables.GroupMetric('C', 'balancing.future', lambda t, p: p in selected[t], 'future')
         tune = NAMES[0]
-        source = self.balance['tunes'][tune]
+        counts = ['\t'.join(HEADER)]
+        for block in range(1, 11):
+            for t, p, n in ((0, 0, 10), (421, 0, 10), (421, -421, block), (421, -4122, 10),
+                            (421, -411, 2), (421, 411, 1), (4122, 0, 10), (4122, -421, 10),
+                            (4122, -4122, 3), (4122, 4122, 3), (521, 0, 10), (521, -511, 10),
+                            (5122, 0, 10), (5122, 521, 10)):
+                counts.append(f'{tune}\t{block}\t0\t1\t{t}\t{p}\t{n}')
+
         def views(document):
             return {slug: panels for slug, title, panels in study_views.balance_views(document, tune)}
+
         recipe = ('future', 'Future', 'future', 'Future metric', None)
-        with patch.dict(observables.GROUPS, future=extra), \
+        with patch.dict(observables.GROUPS, dict(observables.V1_GROUPS, future=extra), clear=True), \
                 patch.object(study_views, 'METRICS', (*study_views.METRICS, recipe)):
-            self.assertNotIn('future', views(self.balance))
-            rows = [dict(row, future=row['total']) for row in source['observables']]
-            study = dict(self.balance, tunes={tune: dict(source, observables=rows)})
-            self.assertNotIn('future', views(study))
-            extended = dict(study, additional_group_metrics=['future'])
-            selected = views(extended)
-            self.assertEqual(selected['future'][0].points, selected['a-full-balance'][0].points)
+            original = dict(self.balance)
+            original.pop('additional_group_metrics', None)
+            self.assertNotIn('future', views(original))
+            study = analyse(io.StringIO('\n'.join(counts)), [tune], 100)
+            self.assertEqual(study['additional_group_metrics'], ['future'])
+            rows = study['tunes'][tune]['observables']
+            saved = next(r['future'] for r in rows if r['trigger_pdg'] == 421 and not r['class_id'])
+            # Each block contributes b + 1 selected net pairs and 10 other pairs.
+            self.assertEqual(saved['center'], 65/165)
+            self.assertEqual(saved['delete_one'], [(65 - (b+1))/(165 - (b+11)) for b in range(1, 11)])
+            pooled = {r['trigger_pdg']: r for r in comparison_rows(study)
+                      if r['observable'] == 'future' and not r['class_id']}
+            self.assertEqual(pooled[421]['standard_error'], saved['standard_error'])
+            self.assertEqual(pooled[4122]['support_status'], 'POPULATED')  # OS == SS
+            self.assertEqual(pooled[4122]['standard_error'], 0)
+            self.assertEqual(pooled[521]['center'], 1)
+            self.assertEqual(pooled[5122]['support_status'], 'ZERO_SUPPORT')
+            self.assertEqual(pooled[5122]['uncertainty_status'], 'WITHHELD_ZERO_SUPPORT')
+            self.assertEqual(views(study)['future'][0].points[0]['center'], saved['center'])
+            self.assertNotIn('future', views(dict(study, additional_group_metrics=[])))
             for names in (['future', 'future'], ['unknown'], ['total']):
                 with self.assertRaisesRegex(ValueError, 'additional group metric'):
                     views(dict(study, additional_group_metrics=names))
             del rows[-1]['future']
             with self.assertRaisesRegex(ValueError, 'missing group metric future'):
-                views(extended)
+                views(study)
+
+    def test_variance_requires_ordered_deletions_or_verified_count_precision(self):
+        from test_balance_analysis import SparseBalanceTests
+
+        data = self.balance['tunes'][NAMES[0]]
+        groups = list(data['observables'])
+        index = next(i for i, r in enumerate(groups) if not r['class_id'] and r['trigger_pdg'] == 421)
+        groups[index] = dict(groups[index], total=dict(groups[index]['total'], variance=4., standard_error=2.))
+        saved = dict(self.balance, tunes={NAMES[0]: dict(data, observables=groups)})
+        with self.assertRaisesRegex(ValueError, 'variance differs'):
+            list(comparison_rows(saved))
+
+        # Ratios evaluated from exact counts can have zero spread despite
+        # differing leaves, or real dispersion despite identical float leaves.
+        n = 2**54
+        for blocks in (
+            [[(421, 0, 21), (4122, 0, 33), (421, -421, i), (4122, -421, 3*i)]
+             for i in range(1, 11)],
+            [[(421, 0, 10), (4122, 0, 10), (421, -421, n), (4122, -421, n),
+              (4122, 421, extra), (4122, -411, extra)] for extra in [1] + [0]*9],
+        ):
+            data = SparseBalanceTests.analyse_blocks(blocks)
+            study = dict(self.balance, tunes={'sparse': data}, events_per_tune=1000)
+            raw = SparseBalanceTests.comparison(data)['K_raw']
+            exported = next(r for r in list(comparison_rows(study)) if not r['class_id']
+                            and r['observable'] == 'K_raw' and r['associate_pdg'] == -421)
+            self.assertEqual(exported['standard_error'], raw['standard_error'])
+            raw.update(variance=1., standard_error=1., uncertainty_status='AVAILABLE')
+            with self.assertRaisesRegex(ValueError, 'variance differs'):
+                list(comparison_rows(study))
 
     def test_independent_errors_and_stable_order(self):
         rows = list(comparison_rows(self.balance, reference='new-default'))

@@ -168,7 +168,10 @@ class StudyPreflightTest(unittest.TestCase):
 class StudyConsistencyTest(unittest.TestCase):
     def test_resealed_members_match_requested_study(self):
         from pipeline import study
-        from pipeline.reduce.balance.projections import AXES
+        from pipeline.plot.study_views import balance_views
+        from pipeline.reduce.balance.compare import comparison_rows
+        from pipeline.reduce.balance.projections import AXES, reduce_tune
+        from pipeline.reduce.balance.sample import HEADER
 
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)/'study'
@@ -196,6 +199,13 @@ class StudyConsistencyTest(unittest.TestCase):
                     projection_counts_sha256='b'*64 if proj else None)))
                 return digest(manifest)
 
+            # Full members are required for successful verification, even when
+            # the inventory and all of the reduction headers already agree.
+            counts = ['\t'.join(HEADER)] + [f'A\t{i}\t1\t0\t0\t0\t1' for i in range(1, 11)]
+            actual = study.analyse(io.StringIO('\n'.join(counts)), ['A'], 10, 1, cuts)
+            actual['counts_sha256'] = 'a'*64
+            valid = dict(projection, tunes={'A': reduce_tune({
+                ('eta1',0,0,0): [1]*10, ('eta4',0,0,0): [1]*10}, cuts)})
             for member in ('balance', 'projection'):
                 changes = [('schema', dict(schema='wrong')), ('tune domain', dict(tunes={'B': sample})),
                            ('events_per_tune', dict(events_per_tune=20)), ('fixed_nch', dict(fixed_nch=None)),
@@ -210,12 +220,13 @@ class StudyConsistencyTest(unittest.TestCase):
                 for error, change in changes:
                     with self.subTest(member=member, error=error):
                         pin = (seal(dict(balance, **change), projection) if member == 'balance'
-                               else seal(balance, dict(projection, **change)))
+                               else seal(actual, dict(projection, **change)))
                         with self.assertRaisesRegex(ValueError, error):
                             verify(directory, pin)
 
             output = Path(tmp)/'contrasts.csv'
-            for proj, error in ((projection, 'at least two tunes'), (None, 'without --balance-only')):
+            balance = actual
+            for proj, error in ((valid, 'at least two tunes'), (None, 'without --balance-only')):
                 if proj is None:
                     (directory/'projections.json').unlink()
                 pin = seal(balance, proj)
@@ -236,6 +247,29 @@ class StudyConsistencyTest(unittest.TestCase):
                     verify(directory, digest(manifest))
             manifest.write_text(json.dumps(dict(record, include_csv=False)))
             verify(directory, digest(manifest))
+
+            # Construct new pins so inventory matching cannot mask bad tables.
+            hist = valid['tunes']['A']['multiplicity']
+            hist.append(hist[0])
+            seal(balance, valid)
+            record = json.loads(manifest.read_bytes())
+            manifest.write_text(json.dumps(dict(record, include_csv=False)))
+            with self.assertRaisesRegex(ValueError, 'duplicate projection'):
+                verify(directory, digest(manifest))
+            (directory/'projections.json').unlink()
+
+            # Deferred export, CSV and figures must apply the same checks.
+            invalid = balance['tunes']['A']['observables'][0]['total']
+            invalid.update(center=1, center_status='AVAILABLE', standard_error=1, variance=1,
+                           uncertainty_status='AVAILABLE_ZERO_DISPERSION', delete_one=[None]*10)
+            for rows in (balance_views(balance, 'A'), comparison_rows(balance)):
+                with self.assertRaisesRegex(ValueError, 'estimate precision'):
+                    list(rows)
+            seal(balance, None)
+            record = json.loads(manifest.read_bytes())
+            manifest.write_text(json.dumps(dict(record, include_csv=False)))
+            with self.assertRaisesRegex(ValueError, 'estimate precision'):
+                verify(directory, digest(manifest))
 
     def test_signed_blocks_trigger_exposure_and_deletions(self):
         from pipeline import study

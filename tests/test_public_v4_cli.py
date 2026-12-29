@@ -33,6 +33,32 @@ class PublicV4AnalysisBinding(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
         self.work = Path(self.scratch.name).resolve()
 
+    def test_source_snapshot_distinguishes_committed_modified_and_new_files(self):
+        def git(*args):
+            subprocess.run(['git', '-C', str(self.work), *args], check=True)
+
+        git('init', '-q')
+        sources = self.work / 'pipeline'
+        sources.mkdir()
+        original = sources / 'example.py'
+        original.write_text('value = 1\n')
+        git('add', 'pipeline')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+            'commit', '--no-gpg-sign', '-qm', 'source')
+        with patch.object(self.api, 'ROOT', self.work):
+            clean = self.api._source_snapshot(True)
+            self.api._verify_source_snapshot(clean)
+            original.write_text('value = 2\n')
+            with self.assertRaisesRegex(ValueError, 'tracked source changed'):
+                self.api._verify_source_snapshot(clean)
+            (sources / 'new file.py').write_text('value = 3\n')
+            git('add', 'pipeline/new file.py')
+            changed, new = self.api._source_snapshot(False)['tracked_source_files']
+            self.assertNotEqual(changed['git_blob'], changed['committed_git_blob'])
+            self.assertIsNone(new['committed_git_blob'])
+            with self.assertRaisesRegex(ValueError, 'clean committed'):
+                self.api._source_snapshot(True)
+
     def arguments(self, config, explicit):
         args = ['run', '--collection-index', str(self.work / 'index.json'),
             '--collection-index-sha', 'a'*64,

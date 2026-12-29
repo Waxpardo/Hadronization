@@ -2,6 +2,7 @@
 import argparse
 import csv
 import hashlib
+from functools import lru_cache
 from itertools import product
 import json
 import math
@@ -10,9 +11,12 @@ from pathlib import Path
 import tempfile
 from typing import NamedTuple, Optional
 
-from .controls import PROFILES, _catalog
-from .estimator import K, corrected_precision, pair_support, ratio_support, with_support
-from .observables import PARTNERS, TRIGGER_METRICS, class_bounds, displayed_channels, study_groups
+from .controls import PROFILES, _catalog, _evaluate
+from .estimator import K, check_estimate, corrected_precision, pair_support, ratio_support, with_support
+from .observables import (
+    PARTNERS, TRIGGER_METRICS, check_partner_counts, class_bounds, displayed_channels,
+    group_channels, study_groups,
+)
 from .sample import fixed_edges
 from pipeline.analyze.selection import CLASSES, selection
 from pipeline.files import ROOT, sha as digest, unique_mapping
@@ -62,22 +66,11 @@ def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def _estimate(row, support_status='', **channel_support):
-    center, error = row['center'], row['standard_error']
-    center_status, error_status = row['center_status'], row['uncertainty_status']
-    reasons = row['reasons']
-    if (not isinstance(center_status, str) or not center_status
-            or not isinstance(error_status, str) or not error_status
-            or (center is not None and not _number(center))
-            or (center_status == 'AVAILABLE' and center is None)
-            or (error is not None and (not _number(error) or error < 0 or center is None))
-            or error_status.startswith('AVAILABLE') != (error is not None)
-            or not isinstance(reasons, list)
-            or any(not isinstance(reason, str) or not reason for reason in reasons)):
-        raise ValueError('invalid estimate value or status')
+def _estimate(row, support_status='', *, replay=None, **channel_support):
+    check_estimate(row, support_status, replay=replay)
     # Archived v1 balances retain the original zero spread on empty channels.
     row = with_support(row, support_status)
-    estimate = dict(center=center, standard_error=row['standard_error'], center_status=center_status,
+    estimate = dict(center=row['center'], standard_error=row['standard_error'], center_status=row['center_status'],
                     uncertainty_status=row['uncertainty_status'], reasons='; '.join(row['reasons']),
                     jackknife_standard_error=row.get('jackknife_standard_error', row['standard_error']),
                     support_status=support_status, **channel_support)
@@ -111,7 +104,7 @@ def _difference(left, right):
                 reference_denominator_support_status=right.get('denominator_support_status', ''))
 
 
-def _estimates(tune, data, partners, recipe, metrics):
+def _estimates(tune, data, states, partners, recipe, metrics):
     classes = range(len(CLASSES))
     sectors = {row['id']: row for row in recipe['sectors']}
     triggers = {trigger: name for name, row in sectors.items()
@@ -125,6 +118,7 @@ def _estimates(tune, data, partners, recipe, metrics):
                       for pdg in partners[trigger]}
     species = _index(data['partners'], tune, ('class_id', 'trigger_pdg', 'associate_pdg'),
                      associate_keys)
+    check_partner_counts(species)
     for (cls, trigger, pdg), row in species.items():
         if row['support_status'] != pair_support(row['blocks_os_ss_trigger']):
             raise ValueError(f'invalid support status for {tune}, class {cls}, PDG {pdg}')
@@ -139,6 +133,7 @@ def _estimates(tune, data, partners, recipe, metrics):
     corrections = _index(data['corrections'], tune, ('class_id', 'sector'),
                          set(product(classes, sectors)))
     total_support = {}
+    channels = group_channels(metrics, partners, displayed)
     for (cls, trigger), row in observables.items():
         sector = triggers[trigger]
         ids = row['displayed_associate_pdgs']
@@ -146,33 +141,47 @@ def _estimates(tune, data, partners, recipe, metrics):
                 or len(ids) != len(displayed[trigger]) or set(ids) != displayed[trigger]):
             raise ValueError(f'invalid group metadata for {tune}, class {cls}, trigger {trigger}')
         # Pair presence, including OS−SS cancellations, determines support.
-        populated = {a: species[cls, trigger, a]['kind'] for a in partners[trigger]
+        populated = {a for a in partners[trigger]
                      if species[cls, trigger, a]['support_status'] == 'POPULATED'}
-        domains = {
-            'all': bool(populated),
-            'displayed': not displayed[trigger].isdisjoint(populated),
-            'baryon': 'baryon' in populated.values(),
-            'meson': 'meson' in populated.values(),
-        }
-        support = {k: 'POPULATED' if present else 'ZERO_SUPPORT' for k, present in domains.items()}
-        total_support[cls, trigger] = support['all']
+        total_support[cls, trigger] = 'POPULATED' if populated else 'ZERO_SUPPORT'
         for name, metric in metrics.items():
             if name not in row:
                 raise ValueError(f'missing group metric {name} for {tune}, class {cls}, trigger {trigger}')
             key = Identity(metric.table, name, cls, sector, trigger)
-            yield key, _estimate(row[name], support[metric.domain])
+            present = not populated.isdisjoint(channels[trigger][name])
+            yield key, _estimate(row[name], 'POPULATED' if present else 'ZERO_SUPPORT')
         yield Identity('A', 'charge_weighted_sum', cls, sector, trigger), _estimate(
-            weighted[cls, trigger]['total'], support['all'])
+            weighted[cls, trigger]['total'], total_support[cls, trigger])
     for (cls, trigger, pdg), row in species.items():
         support = row['support_status']
         for name, (table, _) in PARTNERS.items():
             yield Identity(table, name, cls, triggers[trigger], trigger, pdg), _estimate(row[name], support)
+
+    @lru_cache(maxsize=None)
+    def replay_ratios(cls):
+        # Available classes have unchanged membership under every deletion.
+        # Reuse the producer only when a stored variance differs from float leaves.
+        counts, groups = {}, {}
+        for t, ids in partners.items():
+            groups[tune, cls, t] = observables[cls, t]
+            for p in ids:
+                blocks = species[cls, t, p]['blocks_os_ss_trigger']
+                for i, (os, ss, den) in enumerate(blocks, 1):
+                    counts[tune, i, cls, t, p] = os
+                    counts[tune, i, cls, t, -p] = ss
+                    counts[tune, i, cls, t, 0] = den
+        result = _evaluate(counts, groups, partners, states)
+        rows = {(r['sector'], r['baryon_associate_pdg']): r for r in result['comparisons']}
+        rows.update({(r['sector'], None): r for r in result['corrections']})
+        return rows
+
     for (cls, sector), row in corrections.items():
         bt, mt = sectors[sector]['numerator_trigger'], sectors[sector]['denominator_trigger']
         support = ratio_support(total_support[cls, bt], total_support[cls, mt])
         if any(row.get(key, status) != status for key, status in support.items()):
             raise ValueError(f'inconsistent correction support for {tune}, class {cls}, sector {sector}')
-        yield Identity('D', 'C', cls, sector, bt, None, mt), _estimate(row['C'], **support)
+        yield Identity('D', 'C', cls, sector, bt, None, mt), _estimate(
+            row['C'], replay=lambda: replay_ratios(cls)[sector, None]['C'], **support)
     for (cls, sector, baryon, meson), row in comparisons.items():
         if row['C'] != corrections[cls, sector]['C']:
             raise ValueError(f'inconsistent correction for {tune}, class {cls}, sector {sector}')
@@ -184,7 +193,8 @@ def _estimates(tune, data, partners, recipe, metrics):
         # Older records lack the channel labels and may screen the two forms differently.
         corrected = corrected_precision(row['K_corrected'], row['K_raw_over_C'])
         for name, estimate in zip(TRIGGER_METRICS, (row['K_raw'], *corrected)):
-            yield Identity('D', name, cls, sector, bt, baryon, mt, meson), _estimate(estimate, **support)
+            yield Identity('D', name, cls, sector, bt, baryon, mt, meson), _estimate(
+                estimate, replay=lambda: replay_ratios(cls)[sector, baryon][name], **support)
 
 
 def validated_estimates(balance, reference=None):
@@ -201,7 +211,7 @@ def validated_estimates(balance, reference=None):
     if reference is not None and reference not in tunes:
         raise ValueError(f'reference tune {reference!r} is absent from the sample')
     metrics = study_groups(balance)
-    _, partners = _catalog()
+    states, partners = _catalog()
     recipe = json.loads((ROOT / 'config/trigger-comparison.json').read_text(encoding='utf-8'))
     cuts = balance.get('fixed_nch')
     edges = fixed_edges(cuts) if cuts is not None else None
@@ -214,7 +224,7 @@ def validated_estimates(balance, reference=None):
                 or not _counts(classes[1:], len(CLASSES) - 1, size)):
             raise ValueError(f'event exposure differs for {tune}')
         unequal = len(set(blocks)) != 1
-        for key, estimate in _estimates(tune, data, partners, recipe, metrics):
+        for key, estimate in _estimates(tune, data, states, partners, recipe, metrics):
             if unequal and estimate['standard_error'] is not None:
                 raise ValueError(f'estimated errors require equal nonempty deletion groups for {tune}')
             yield tune, key, estimate

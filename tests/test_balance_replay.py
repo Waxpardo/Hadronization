@@ -144,38 +144,49 @@ class PaperParity(unittest.TestCase):
 
     def test_required_balance_is_separate_from_historical_parity(self):
         from pipeline.plot import balance
-        from pipeline.plot.balance import PAPER_PAGES
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root/'pdfs').mkdir()
-            (root/'pngs').mkdir()
-            with gzip.open(root/'drawing-record.tsv.gz','wb') as f:
+        from pipeline.plot.balance import PAPER_PAGES, RENDER_PAGES
+
+        def write(folder, manifest):
+            (folder/'manifest.json').write_text(json.dumps(manifest))
+
+        def fixture(folder, pages):
+            (folder/'pdfs').mkdir(parents=True)
+            (folder/'pngs').mkdir()
+            with gzip.open(folder/'drawing-record.tsv.gz', 'wb') as f:
                 f.write(b'header\nPAGE\n')
             pairs = []
-            for name in [f'{i}.pdf' for i in range(71)] + list(PAPER_PAGES):
+            for name in [f'{i}.pdf' for i in range(71)] + list(pages):
                 pair = dict(pdf='pdfs/'+name, png='pngs/'+Path(name).stem+'.png')
                 for path in pair.values():
-                    (root/path).write_bytes(b'page')
+                    (folder/path).write_bytes(b'page')
                 pairs.append(pair)
-            manifest = dict(state='COMPLETE', balance=dict(pages=list(PAPER_PAGES)), image_pairs=pairs)
-            def write():
-                (root/'manifest.json').write_text(json.dumps(manifest))
-            write()
+            manifest = dict(state='COMPLETE', balance=dict(pages=list(pages)), image_pairs=pairs)
+            write(folder, manifest)
+            return manifest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp)/'published', Path(tmp)/'fresh'
+            fixture(old, PAPER_PAGES)
+            manifest = fixture(new, RENDER_PAGES)
             with patch.object(balance, 'PAGES', (*balance.PAGES, 'balancing.future.pdf')):
-                self.assertEqual(check_figures(root, root, require_balance=True),dict(pdf=71,png=71))
-            names = manifest['balance']['pages']
-            for replacement in (names[1:], [names[1], *names[1:]], ['balancing.future.pdf', *names[1:]]):
-                manifest['balance']['pages'] = replacement
-                write()
+                self.assertEqual(check_figures(old, new, require_balance=True), dict(pdf=71, png=71))
+            for wrong in (old, new):
                 with self.assertRaisesRegex(ValueError, 'balance'):
-                    check_figures(root, root, require_balance=True)
+                    check_figures(wrong, wrong, require_balance=True)
+            names = manifest['balance']['pages']
+            for replacement in (names[:-1], [*names[:-1], names[-2]], [*names[:-1], 'balancing.future.pdf']):
+                manifest['balance']['pages'] = replacement
+                write(new, manifest)
+                with self.assertRaisesRegex(ValueError, 'balance'):
+                    check_figures(old, new, require_balance=True)
             manifest['balance']['pages'] = names
+            pairs = manifest['image_pairs']
             original = pairs.pop(0)
-            write()
+            write(new, manifest)
             with self.assertRaisesRegex(ValueError, 'historical'):
-                check_figures(root, root, require_balance=True)
-            pairs.append(original)
-            pairs.pop(-2)
-            write()
+                check_figures(old, new, require_balance=True)
+            pairs.insert(0, original)
+            pairs.pop()
+            write(new, manifest)
             with self.assertRaisesRegex(ValueError, 'balance'):
-                check_figures(root, root, require_balance=True)
+                check_figures(old, new, require_balance=True)

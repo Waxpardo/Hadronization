@@ -3,16 +3,16 @@ import gzip
 import hashlib
 import json
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import Callable, NamedTuple, Union
 
 from pipeline.files import ROOT, unique_mapping
-from .estimator import ratio_support, with_support
+from .estimator import K, ratio_support, with_support
 
 
 class GroupMetric(NamedTuple):
     table: str
     role: str
-    domain: str
+    domain: Union[str, Callable[[int, int], bool]]
     column: str
 
 
@@ -26,7 +26,8 @@ V1_GROUPS = MappingProxyType({
     'baryon_fraction': GroupMetric('C', 'balancing.fractions', 'baryon', 'baryon'),
     'meson_fraction': GroupMetric('C', 'balancing.fractions', 'meson', 'meson'),
 })
-# Extend the study catalogue here. The paper and existing studies keep v1.
+# Add study fractions here with a domain predicate (trigger, signed associate).
+# The paper and existing studies keep v1.
 GROUPS = dict(V1_GROUPS)
 # Partner field -> study table and signed-point / paper alias.
 PARTNERS = MappingProxyType({'yield': ('common', 'Y'), 'fraction': ('C', 'b')})
@@ -48,6 +49,48 @@ def study_groups(document):
             or len(set(extra)) != len(extra) or not set(extra) <= available):
         raise ValueError('unknown, duplicate or invalid additional group metric')
     return {**V1_GROUPS, **{k: GROUPS[k] for k in extra}}
+
+
+def group_channels(metrics, partners, displayed):
+    """Resolve the same signed species for reduction and support checks."""
+    reserved = {'C', 'charge_weighted_sum', *PARTNERS, *TRIGGER_METRICS}
+    for name in metrics:
+        if not isinstance(name, str) or not name.strip() or name in reserved:
+            raise ValueError(f'invalid or reserved group metric {name!r}')
+    channels = {}
+    for trigger, partners_for_trigger in partners.items():
+        ids = sorted(partners_for_trigger)
+        domains = {'all': ids, 'displayed': sorted(displayed[trigger]), 'baryon': [], 'meson': []}
+        for pdg in ids:
+            domains[hadron_kind(pdg)].append(pdg)
+        channels[trigger] = {}
+        for name, metric in metrics.items():
+            select = metric.domain
+            subset = ([p for p in ids if select(trigger, p)] if callable(select)
+                      else domains.get(select))
+            if not subset:
+                raise ValueError(f'empty or unknown domain for {name}, trigger {trigger}')
+            channels[trigger][name] = subset
+    return channels
+
+
+def check_partner_counts(partners):
+    """Keys start with class and end with signed PDG, in both archive and study."""
+    exposure = {}
+    for key, row in partners.items():
+        blocks = row['blocks_os_ss_trigger']
+        if len(blocks) != K or any(len(b) != 3 or any(type(x) is not int or x < 0 for x in b)
+                                   for b in blocks):
+            raise ValueError(f'invalid OS, SS or trigger counts for {key}')
+        triggers = [b[2] for b in blocks]
+        if exposure.setdefault(key[:-1], triggers) != triggers:
+            raise ValueError(f'inconsistent partner trigger exposures for {key}')
+        if key[0] == 0:
+            # Net yields alone miss compensating changes to OS and SS.
+            bins = [partners[(c,) + key[1:]]['blocks_os_ss_trigger'] for c in range(1, 12)]
+            pooled = [tuple(map(sum, zip(*block))) for block in zip(*bins)]
+            if pooled != list(map(tuple, blocks)):
+                raise ValueError(f'pooled OS, SS or trigger counts differ for {key}')
 
 
 def displayed_channels(recipe):

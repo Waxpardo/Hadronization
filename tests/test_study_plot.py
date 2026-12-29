@@ -176,6 +176,19 @@ class StudyPlotTest(unittest.TestCase):
 
 
 class StudyCatalogueTest(unittest.TestCase):
+    def test_unresolved_projection_ratio_is_flagged(self):
+        from pipeline.plot import study
+        from pipeline.reduce.balance.projections import complements, estimate
+
+        den = complements([10]*10)
+        observed = estimate(complements([1]*10), den, 10, [])
+        reference = estimate(complements([9, 1] + [0]*8), den, 10, [])
+        self.assertEqual(reference['center_status'], 'AVAILABLE')
+        point = study.contrast(observed, reference, projection=True, ratio=True)
+        self.assertEqual(point['center'], 1.)
+        self.assertIsNone(point['standard_error'])
+        self.assertEqual(study.point_style(point), 'flagged')
+
     def test_projection_reference_policy_ignores_the_axis_title(self):
         from unittest.mock import Mock, patch
         from pipeline.plot import study as plots
@@ -215,7 +228,7 @@ class StudyCatalogueTest(unittest.TestCase):
                     list(catalogue(root, record))
 
     def test_support_and_arbitrary_tune_pagination(self):
-        from pipeline.plot.study import point_style, _groups
+        from pipeline.plot.study import Page, point_style, _groups
         estimate = dict(center=0, standard_error=0, center_status='AVAILABLE')
         self.assertEqual(point_style(dict(estimate, support_status='ZERO_SUPPORT')), 'absent')
         self.assertEqual(point_style(dict(estimate, support_status='POPULATED')), 'open')
@@ -227,6 +240,12 @@ class StudyCatalogueTest(unittest.TestCase):
         self.assertEqual(len(overlays), 3)
         self.assertTrue(all(names[-1] in group and len(group) <= 4 for group in overlays))
         self.assertEqual(set().union(*overlays), set(names))
+        styles = {}
+        for _, group in _groups(names, dict(tunes=names), names[-1]):
+            page = Page('test', '', 0, group, None, dict(tunes=names), [])
+            for name, style in page.styles().items():
+                self.assertEqual(styles.setdefault(name, style), style)
+        self.assertEqual(len(set(styles.values())), len(names))
 
     def test_legacy_zero_support_ratio_and_signed_beauty_channels(self):
         from test_balance_compare import balance, NAMES

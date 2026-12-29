@@ -248,6 +248,24 @@ class ExactPageSelection(unittest.TestCase):
 
 
 class ColdDrawingBoundary(unittest.TestCase):
+    def test_timestamp_collision_does_not_rewrite_canvas_bytes(self):
+        archive = ROOT / "data/results/figures/canvases.root"
+        if not archive.is_file():
+            self.skipTest("requires published canvas archive")
+        data = bytearray(archive.read_bytes())
+        first = int.from_bytes(data[8:12], "big")
+        canvas = first + int.from_bytes(data[first:first+4], "big")
+        payload = canvas + int.from_bytes(data[canvas+14:canvas+16], "big")
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "canvases.root"
+            path.write_bytes(data)
+            plot.canonical_root_archive(path, b"fixture")
+            expected = path.read_bytes()
+            data[first+10:first+14] = data[payload:payload+4]
+            path.write_bytes(data)
+            plot.canonical_root_archive(path, b"fixture")
+            self.assertTrue(expected == path.read_bytes())
+
     def _run_root_probe(self, source, *runs):
         """Compile once per test and start a fresh process for each argument tuple."""
         workspace = tempfile.TemporaryDirectory()
@@ -619,11 +637,20 @@ int main(int argc,char**argv) {
         q.y=.03;q.error=.003;q.binLow=i;q.binHigh=i+1.;q.state="DRAW";
         q.valueStatus="AVAILABLE";q.uncertaintyStatus="AVAILABLE";
         if(i==1){q.error=std::numeric_limits<double>::quiet_NaN();q.uncertaintyStatus="UNAVAILABLE";}
+        if(i==1 && kind<=1)q.uncertaintyStatus="WITHHELD_UNCERTAINTY";
         if(i==2){q.error=0.;q.uncertaintyStatus="AVAILABLE_ZERO_DISPERSION";}
         if(i==3){q.state="MISSING_VALUE";q.y=q.error=std::numeric_limits<double>::quiet_NaN();q.valueStatus="UNDEFINED";q.reasons="undefined";}
         if(i==4){q.state="LOG_NONPOSITIVE";q.y=-.03;}
         if(kind==4){q.state="MISSING_VALUE";q.y=q.error=std::numeric_limits<double>::quiet_NaN();}
         series.points.push_back(q);
+      }
+      if(kind<=1){
+        int count=0;
+        for(const auto& graph:ExpectedGraphs(page,panel,series,0,0))if(graph.open){
+          if(graph.marker()!=24)return 27;
+          count+=graph.x.size();
+        }
+        if(count!=(kind==0?2:0))return 28;
       }
       if(kind==4){panel.status="PRESENT_UNDEFINED";panel.note="Undefined denominator";}
       panel.series.push_back(series);page.panels.push_back(panel);

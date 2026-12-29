@@ -119,6 +119,83 @@ class ProjectionCompareTests(unittest.TestCase):
         compact = dict(center=0, standard_error=0, center_status='AVAILABLE', support_status='ABSENT')
         self.assertIsNone(study.contrast(observed, compact, projection=True)['standard_error'])
 
+    def test_full_projection_readers_reject_the_same_bad_rows(self):
+        from pipeline.plot.study_views import projection_views
+
+        sample = {('eta1',0,0,0): [1]*10, ('eta4',0,0,0): [1]*10}
+        data = projections.reduce_tune(sample)
+        doc = dict(schema='hadronization_sample_projections_v1', events_per_tune=10,
+                   axes={a:list(edges) for a,edges in projections.AXES.items()}, tunes={'A': data})
+        two = dict(doc, tunes={'A': data, 'B': data})
+        comparison.export(doc, None, None)
+        rows = data['multiplicity']
+        point = rows[0]
+        for change in (dict(standard_error=1, variance=1), dict(variance=1),
+                       dict(support_status='ABSENT'), dict(delete_one=[0]*9),
+                       dict(delete_one=[1]*9+[None]), dict(numerator_delete_one=[9]*9),
+                       dict(delete_one=[1]*9+[float('nan')])):
+            rows[0] = dict(point, **change)
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    list(projection_views(doc, data))
+                with self.assertRaises(ValueError):
+                    comparison.export(doc, None, None)
+                with self.assertRaises(ValueError):
+                    comparison.export(two, 'A', None)
+        rows[0] = point
+        rows.append(point)
+        with self.assertRaisesRegex(ValueError, 'duplicate projection'):
+            list(projection_views(doc, data))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'bad.csv'
+            with self.assertRaisesRegex(ValueError, 'duplicate projection'):
+                comparison.export(two, 'A', path)
+            self.assertFalse(path.exists())
+
+    def test_precision_and_additive_screen_match_the_same_deletions(self):
+        sample = {(axis, 0, 0, i): v for axis in ('eta1', 'eta4')
+                  for i, v in enumerate(([9, 1] + [0]*8, [1, 9] + [10]*8))}
+        data = projections.reduce_tune(sample)
+        doc = dict(schema='hadronization_sample_projections_v1', events_per_tune=100,
+                   axes={a:list(edges) for a,edges in projections.AXES.items()}, tunes={'A': data})
+        first = data['multiplicity'][0]
+        self.assertEqual(first['uncertainty_status'], 'AVAILABLE')
+        for change in (dict(standard_error=2., variance=4.), dict(numerator_delete_one=[9]*10)):
+            data['multiplicity'][0] = dict(first, **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                comparison.validated_tables(doc, data)
+        data['multiplicity'][0] = first
+        # Preserve both marginals, changing only the alignment with delete_one.
+        for row in data['multiplicity']:
+            row['numerator_delete_one'].reverse()
+        with self.assertRaisesRegex(ValueError, 'differs from counts'):
+            comparison.validated_tables(doc, data)
+        for table in comparison.IDENTITIES:
+            for row in data[table]:
+                del row['numerator_delete_one']
+        comparison.validated_tables(doc, data)
+        with self.assertRaisesRegex(ValueError, 'rebuild projections'):
+            comparison.validated_tables(doc, data, require_counts=True)
+
+    def test_moving_class_deletions_still_partition_the_pooled_counts(self):
+        cells = {(axis, 0, 0, i): [int(b == i) for b in range(10)]
+                 for axis in ('eta1', 'eta4') for i in range(10)}
+        cells['trigger', 421, 0, 0] = [1]*10
+        for p in (-4122, -421):
+            cells['fine_pair', 421, p, 0] = [1]*10
+            for i in range(10):
+                cells['ratio_pair', 421, p, i] = cells['eta4', 0, 0, i]
+        cells['os', 421, -421, 0] = [1]*10
+        cells['os', 421, 0, 0] = [2]*10
+        data = projections.reduce_tune(cells)
+        doc = dict(schema='hadronization_sample_projections_v1', events_per_tune=10,
+                   axes={a:list(edges) for a,edges in projections.AXES.items()}, tunes={'A': data})
+        comparison.validated_tables(doc, data)
+        row = next(r for r in data['baryon_meson'] if sum(r['numerator_delete_one']) != 9*r['numerator'])
+        row['numerator_delete_one'][0] += 1
+        with self.assertRaises(ValueError):
+            comparison.validated_tables(doc, data)
+
     def test_complete_csv_and_sparse_tails(self):
         from balance_projection_parity import Audit, MULT, check_export
 

@@ -1,28 +1,29 @@
 #!/usr/bin/env bash
 # Source this file to resolve the same verified runtime used by builds/workers.
 
-_hadronization_setup_fail() {
-  printf 'ERROR: setup.sh: %s\n' "$*" >&2
-  return 1 2>/dev/null || exit 1
+_hadronization_setup() {
+  local script_file repo_root runtime_exports
+  if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
+    script_file="${BASH_SOURCE[0]}"
+  elif [[ -n "${ZSH_VERSION:-}" ]]; then
+    script_file="${(%):-%x}"
+  else
+    printf 'ERROR: setup.sh: source this file in Bash or Zsh\n' >&2
+    return 1
+  fi
+
+  repo_root="$(cd -- "$(dirname -- "$script_file")" && pwd -P)" || return 1
+  runtime_exports="$("${PYTHON:-python3}" "$repo_root/pipeline/generate/runtime.py" shell)" || {
+    printf 'ERROR: setup.sh: runtime resolution failed\n' >&2
+    return 1
+  }
+  eval "$runtime_exports"
 }
 
-if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
-  _hadronization_setup_source="${BASH_SOURCE[0]}"
-elif [[ -n "${ZSH_VERSION:-}" ]]; then
-  _hadronization_setup_source="${(%):-%N}"
+# Cleanup must not turn a failed setup into a successful source command.
+if _hadronization_setup; then
+  unset -f _hadronization_setup
 else
-  _hadronization_setup_fail "cannot determine the sourced file location"
+  unset -f _hadronization_setup
+  return 1 2>/dev/null || exit 1
 fi
-_hadronization_setup_root="$({ cd "$(dirname "${_hadronization_setup_source}")" && pwd -P; })" ||
-  _hadronization_setup_fail "cannot resolve the repository root"
-_hadronization_runtime_python="${PYTHON:-$(command -v python3)}"
-[[ -n "${_hadronization_runtime_python}" ]] ||
-  _hadronization_setup_fail "python3 is required to resolve the runtime"
-_hadronization_exports="$(${_hadronization_runtime_python} \
-  "${_hadronization_setup_root}/pipeline/generate/runtime.py" shell)" ||
-  _hadronization_setup_fail "runtime resolution failed"
-eval "${_hadronization_exports}" || _hadronization_setup_fail "runtime exports failed"
-
-unset _hadronization_setup_source _hadronization_setup_root
-unset _hadronization_runtime_python _hadronization_exports
-unset -f _hadronization_setup_fail

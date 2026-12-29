@@ -5,6 +5,7 @@ table is independently checked against it on cold read. No input collection or
 engine sidecar is needed for interpretation.
 """
 from array import array
+from contextlib import contextmanager
 import csv
 import io
 import json
@@ -353,11 +354,53 @@ def _node_tree(ROOT,value):
     return tree,root_id
 
 
-def _decode_nodes(tree,root_id):
+@contextmanager
+def _columns(tree, fields):
+    """Bind once per table. Repeated PyROOT attribute lookup dominates large reads."""
+    import ROOT
+    types = {'s': 'string', 'u': 'ULong64_t', 'i': 'Long64_t', 'd': 'Double_t',
+             'b': 'Bool_t', 'ids': 'vector<ULong64_t>', 'keys': 'vector<string>'}
+    readers = {}
+    try:
+        for name, kind in fields.items():
+            branch = tree.GetBranch(name)
+            leaf = branch.GetLeaf(name) if branch else None
+            if (not leaf or leaf.GetTypeName() != types[kind] or leaf.GetLeafCount()
+                    or leaf.GetLenStatic() != 1 or branch.GetEntries() != tree.GetEntries()):
+                raise ValueError(f'invalid v4 ROOT column {tree.GetName()}.{name}')
+            if kind in ('d', 'b'):
+                readers[name] = leaf.GetValue
+                continue
+            if kind in ('u', 'i'):
+                buf = array('Q' if kind == 'u' else 'q', [0])
+                readers[name] = lambda b=buf: b[0]
+            elif kind == 's':
+                buf = ROOT.std.string()
+                readers[name] = lambda b=buf: str(b)
+            else:
+                buf = ROOT.std.vector('string' if kind == 'keys' else 'unsigned long long')()
+                readers[name] = lambda b=buf: b
+            if tree.SetBranchAddress(name, buf) < 0:
+                raise ValueError(f'cannot bind v4 ROOT column {tree.GetName()}.{name}')
+        yield readers
+    finally:
+        tree.ResetBranchAddresses()
+
+
+def _decode_nodes(tree, root_id):
+    with _columns(tree, dict(id='u', kind='s', text='s', children='ids', keys='keys')) as read:
+        return _node_value(tree, root_id, read)
+
+
+def _node_value(tree, root_id, read):
     values=[]
-    for row in tree:
-        identifier=int(row.id);kind=str(row.kind);text=str(row.text)
-        children=list(map(int,row.children));keys=list(map(str,row.keys))
+    for entry in range(tree.GetEntries()):
+        if tree.GetEntry(entry) <= 0:
+            raise ValueError('v4 ROOT typed node unreadable')
+        identifier, kind, text = read['id'](), read['kind'](), read['text']()
+        children, keys = read['children'](), read['keys']()
+        children = list(map(int, children)) if children.size() else []
+        keys = list(map(str, keys)) if keys.size() else []
         if identifier!=len(values) or any(i>=identifier for i in children):
             raise ValueError('v4 ROOT typed node order differs')
         if kind=='O':
@@ -480,11 +523,12 @@ def read(path,expected_root_sha256,expected_value_sha256):
                 raise ValueError('v4 ROOT direct branch domain differs: '+name)
             expected=_rows(value,name)
             count=0
-            for count,row in enumerate(expected,1):
-                if tree.GetEntry(count-1)<=0 or any(not _equal(field,kind,
-                        getattr(tree,field),row[field]) for field,kind in
-                        fields.items()):
-                    raise ValueError('v4 ROOT direct/DAG value differs: '+name)
+            with _columns(tree, fields) as read:
+                for count, row in enumerate(expected, 1):
+                    if tree.GetEntry(count-1) <= 0 or any(
+                            not _equal(field, kind, read[field](), row[field])
+                            for field, kind in fields.items()):
+                        raise ValueError('v4 ROOT direct/DAG value differs: '+name)
             if tree.GetEntries()!=count:
                 raise ValueError('v4 ROOT direct row domain differs: '+name)
         if p.file_digest(path)!=expected_root_sha256:

@@ -11,7 +11,7 @@ import tempfile
 
 from pipeline.files import read_json, sha
 from pipeline.query.publication import publish_directory
-from pipeline.results import (ACCEPTED_SHA256, PACKAGE_SCHEMA as SCHEMA, PAPER_PAGES,
+from pipeline.results import (ACCEPTED_SHA256, PACKAGE_SCHEMA as SCHEMA, PAPER_PAGES, RENDER_PAGES,
                               PUBLISHED_SHA256, SavedResults, guard_write_destinations)
 from pipeline.plot.run import (FIGURE_SCHEMA, IMAGE_LAYOUT, RENDERER_WORK,
                                VERIFIER_ATTESTATIONS, image_pair_records,
@@ -80,8 +80,9 @@ def file_map(numerical, figures, numerical_manifest, figures_manifest,
         verify_members(figures, figures_manifest["balance"], numerical_manifest["root_sha256"],
                        sha(numerical/"package-manifest.json"), archived=archived,
                        collection_sha=report["collection_index_sha256"])
-        if (figures_manifest["balance"]["pages"] != list(PAPER_PAGES)
-                or not set(PAPER_PAGES).issubset({Path(r["pdf"]).name for r in figures_manifest["image_pairs"]})):
+        required = PAPER_PAGES if archived else RENDER_PAGES
+        if (figures_manifest["balance"]["pages"] != list(required)
+                or not set(required).issubset({Path(r["pdf"]).name for r in figures_manifest["image_pairs"]})):
             raise ValueError("incomplete full-flavour figure set")
     elif (figures/"balance.json.gz").exists():
         raise ValueError("unbound full-flavour input")

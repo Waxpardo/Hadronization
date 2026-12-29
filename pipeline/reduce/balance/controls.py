@@ -123,7 +123,7 @@ def _validate_reference(baseline, reference, partners):
     return groups
 
 
-def _evaluate(counts, reference, partners, states, *, series_for=None):
+def _evaluate(counts, reference, partners, states, *, series_for=None, subsets=None):
     groups, net, raw, semantic = (defaultdict(dict) for _ in range(4))
     display, total_support, weighted = {}, {}, []
     denominators = {}
@@ -157,7 +157,7 @@ def _evaluate(counts, reference, partners, states, *, series_for=None):
         weighted.append(dict(tune=tune, class_id=cls, trigger_pdg=trigger,
                              total=with_support(result(ratio(charge_sum, den, den)), support)))
     observables, comparisons = _observables(groups, net, raw, semantic, None, display, states,
-                                            denominators=denominators)
+                                            denominators=denominators, subsets=subsets)
     partners_rows = []
     for row in observables:
         for species in row.pop('species'):

@@ -7,7 +7,7 @@ import tempfile
 
 from pipeline.files import ROOT, checkout_state, read_json, sha as digest
 from pipeline.locations import verify_records
-from pipeline.results import PAPER_PAGES, SavedResults
+from pipeline.results import PAPER_PAGES, RENDER_PAGES, SavedResults
 from pipeline.study import stage
 from pipeline.plot.balance import INPUT, TABLES, build, verify
 
@@ -27,14 +27,15 @@ def check_numerical(expected, directory):
 
 
 def check_figures(old, new, *, require_balance=False):
-    def pages(path):
+    """Compare the 71 ROOT pages after validating each side's own balance pages."""
+    def pages(path, balance_pages):
         info = read_json(path/'manifest.json')
         rows = info['image_pairs']
         result = {(r['pdf'], r['png']): r for r in rows}
         if info['state'] != 'COMPLETE' or len(result) != len(rows):
             raise ValueError('incomplete historical page domain')
         if 'balance' in info:
-            if info['balance']['pages'] != list(PAPER_PAGES):
+            if info['balance']['pages'] != list(balance_pages):
                 raise ValueError('unexpected balance page domain')
             for name in info['balance']['pages']:
                 key = 'pdfs/'+name, 'pngs/'+Path(name).stem+'.png'
@@ -47,7 +48,7 @@ def check_figures(old, new, *, require_balance=False):
             raise ValueError('incomplete historical page domain')
         return result
 
-    before, after = pages(old), pages(new)
+    before, after = pages(old, PAPER_PAGES), pages(new, RENDER_PAGES)
     if before.keys() != after.keys():
         raise ValueError('paper image identities differ')
     with gzip.open(old/'drawing-record.tsv.gz') as ref, gzip.open(new/'drawing-record.tsv.gz') as fresh:
@@ -260,7 +261,7 @@ def reproduce(args):
         receipt = dict(verified_package_sha256=psha, numerical_sha256=nsha, balance_sha256=bsha,
                        science_content_sha256=report['science_content_sha256'], points=report['points'],
                        identical_drawing_plans=71, byte_identical_images=images,
-                       balance_image_pairs=0 if args.compute_only else len(PAPER_PAGES),
+                       balance_image_pairs=0 if args.compute_only else len(RENDER_PAGES),
                        balance_matches_archive=None if args.compute_only else True)
         if rebuilt:
             receipt.update(input_mode='raw_rebuild', collection_index_sha256=merge['sha256'])

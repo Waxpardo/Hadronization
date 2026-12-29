@@ -137,7 +137,8 @@ def main(argv):
             directory = Path(args.results)
             metadata = study.read(directory/'manifest.json', args.sha256)
             if metadata['schema'] in (study.SCHEMA, 'hadronization_study_v1'):
-                return study_plot(args, study.verify(directory, args.sha256))
+                check = study.verify if args.action == 'verify' else study.verified_manifest
+                return study_plot(args, check(directory, args.sha256))
         return saved_plot(args)
     except (ValueError, ImportError, OSError, KeyError, TypeError, RuntimeError) as exc:
         top.error(str(exc))

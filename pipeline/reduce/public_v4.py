@@ -129,22 +129,24 @@ def _source_snapshot(full):
     dirty = bool(_git('status', '--porcelain'))
     if full and dirty:
         raise ValueError('full v4 release requires a clean committed source tree')
-    paths = [name for name in _git('ls-files').splitlines()
-             if name == 'hadronization' or name.startswith(
-                 ('config/', 'data/', 'pipeline/', 'tests/'))]
-    committed_paths = set(_git('ls-tree', '-r', '--name-only', 'HEAD').splitlines())
-    rows = []
+    scope = ('hadronization', 'config/', 'data/', 'pipeline/', 'tests/')
+    paths = _git('ls-files', '-z', '--', *scope).split('\0')[:-1]
+    committed = {}
+    for entry in _git('ls-tree', '-rz', head, '--', *scope).split('\0')[:-1]:
+        facts, name = entry.split('\t', 1)
+        committed[name] = facts.split()[2]
     for name in paths:
         file = ROOT / name
         if not file.is_file() or file.is_symlink():
             raise ValueError('tracked source file is absent or symlinked: ' + name)
-        actual_blob = subprocess.check_output(['git', '-C', str(ROOT),
-            'hash-object', str(file)], text=True).strip()
-        # The TEST_ONLY integration candidate may have newly staged source
-        # files before its one combined commit.  Preserve that distinction in
-        # the ledger; FULL still requires a clean committed tree above.
-        committed_blob = (_git('rev-parse', 'HEAD:' + name)
-                          if name in committed_paths else None)
+    # One Git process for the working files, preserving Git's attribute filters.
+    blobs = _git('hash-object', '--', *paths).splitlines()
+    if not paths or len(blobs) != len(paths):
+        raise ValueError('incomplete source blob inventory')
+    rows = []
+    for name, actual_blob in zip(paths, blobs):
+        file = ROOT / name
+        committed_blob = committed.get(name)
         if full and actual_blob != committed_blob:
             raise ValueError('full v4 source differs from committed blob: ' + name)
         rows.append(dict(path=name, bytes=file.stat().st_size,

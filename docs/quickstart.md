@@ -88,11 +88,21 @@ Open `$WORK/selected/pdfs/multiplicity.composite.pdf` or its PNG under `pngs/`. 
 | Displayed yield | `balancing.displayed` |
 | Displayed share of full balance | `balancing.coverage` |
 | Integrated trigger ratios | `balancing.trigger-ratio-charm`, `balancing.trigger-ratio-beauty` |
+| Integrated corrected ratios with jackknife errors | `balancing.trigger-table-charm`, `balancing.trigger-table-beauty` |
 | Trigger ratios for selected classes | `balancing.trigger-selected-charm`, `balancing.trigger-selected-beauty` |
 
 Use `plot list` for current recipes and `results list` for archived files. See [the paper figure guide](reproducibility.md#reading-the-results) for all A–D pages.
 
 ## Read or visualize saved numbers
+
+Render the two tables of $\widetilde K_a$ for the displayed associates, or omit both page options to render all 93 figures.
+
+```sh
+./hadronization plot render --page balancing.trigger-table-charm \
+  --page balancing.trigger-table-beauty --output "$WORK/ratios"
+```
+
+The PDF and PNG tables in `pdfs/` and `pngs/` use the pooled counts. For every associate, open [ratios.csv](../data/results/figures/tables/ratios.csv) or the regenerated `$WORK/ratios/tables/ratios.csv`. Filter on `class_id=0` for the integrated sample and optionally `displayed=True` for the paper channels. Read `K_corrected` with `K_corrected_se` and `K_corrected_status`. Quote a value with its error only for `valid` rows. A blank error is unavailable. The two signed partner IDs are `os_lambda_pdg` and `os_meson_pdg`. For beauty the partners are charge conjugates.
 
 Inspect ROOT keys and small tree excerpts with PyROOT. Supply a local file via `--root-file` to inspect an unbundled ROOT file. Export a signed observable without ROOT using its quantity or role.
 
@@ -131,6 +141,10 @@ trigger. The output keeps the signed associate identities.
 
 The JSON preserves exact binary64 hexadecimal numbers or null, full point
 keys, signed PDG IDs where applicable and jointly keyed covariance factors.
+For the archived paper's fine balancing yields, `support_status=ZERO_SUPPORT`
+keeps the center and deletion spread but sets the reported error and variance
+to null. The covariance slot is invalid and its factors are null.
+Equal nonzero OS and SS counts count as observed support.
 A visualization can select or rearrange these saved values without generating
 events. Changing the estimator, selection or species aggregation can require
 [reduction with exact query support](workflow.md#numerical-reduction).

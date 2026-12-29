@@ -2,7 +2,7 @@
 
 Compare PYTHIA hadronisation tunes using signed heavy-flavour yields, correlations, spectra, activity classes and trigger comparisons. The reference campaign has 100 million accepted events each for Monash, SJ and CP. The [saved results](docs/reproducibility.md#reading-the-results) include 71 original figures and 20 views of closure, displayed coverage, species fractions and trigger ratios.
 
-Open the [PDFs](data/results/figures/pdfs/), [PNGs](data/results/figures/pngs/), [balance tables](data/results/figures/tables/) or [numerical exports](data/results/numerical/exports/) directly. The full [render command](docs/reproducibility.md#open-or-render-saved-results) draws all 91 figures from the saved results.
+Open the [PDFs](data/results/figures/pdfs/), [PNGs](data/results/figures/pngs/), [balance tables](data/results/figures/tables/) or [numerical exports](data/results/numerical/exports/) directly. A full [render](docs/reproducibility.md#open-or-render-saved-results) produces 93 figures from the saved results, including two new [tables of corrected trigger ratios](docs/quickstart.md#read-or-visualize-saved-numbers).
 
 ## Choose a workflow
 

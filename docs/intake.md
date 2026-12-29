@@ -48,6 +48,12 @@ consumed file's digest, completion, tune, full successful count and tree size.
 It checks canonical event IDs and rejects repeated digests, overlapping IDs
 and repeated attempts for a selected logical source.
 
+When present, `job_metadata.seed` must be an `Int_t` from 1 to 900,000,000.
+Intake rejects repeated seeds across all consumed files, including different
+tunes, because comparisons assume independent samples. Older files without
+this branch remain readable and skip the seed check. Distinct seeds alone
+do not establish statistical independence.
+
 Raw-v7 IDs encode campaign, tune slot, logical source, attempt and successful
 event index. Each file holds at most 2²⁰ events. Each campaign has slots 0–3.
 The default slot is the tune's zero-based list index. Set `"tune_ordinal": 2`
@@ -87,11 +93,13 @@ a signed interval.
 Audit coverage requires `job_metadata.multiplicity_audit_events` to cover the
 selected prefix of **each** file. The tree must contain `multAuditParticleIndex`,
 `multAuditPdg`, `multAuditStatus`, `multAuditIsHeavy`, `multAuditPt` and
-`multAuditEta`. Intake checks aligned vectors, particle ordering, flags and
-kinematics, then requires exact reproduction of η1 and η4 for every selected
-event. The audit lists final charged particles. Count those without charm or
-beauty, with pT > 0.15 GeV/c and η inside the closed window. The accepted
-300M sample lacks this audit coverage and the all-η counter.
+`multAuditEta`. Intake checks aligned vectors, particle ordering and
+kinematics. It checks heavy flags against conventional PDG constituent
+codes even outside η4, then requires exact reproduction of η1 and η4 for
+every selected event. The audit lists final charged particles. Count those
+without charm or beauty, with pT > 0.15 GeV/c and η inside the closed
+window. The accepted 300M sample lacks this audit coverage and the all-η
+counter.
 
 ## Output
 

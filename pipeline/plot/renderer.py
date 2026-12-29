@@ -240,10 +240,14 @@ def canonical_root_archive(path, drawing_record):
     end = int.from_bytes(data[12:16], "big")
     if version >= 1_000_000 or begin < 64 or begin >= end or end != len(data):
         raise ValueError("canvas ROOT header layout differs")
-    raw_uuid = data[47:63]
-    if len(raw_uuid) != 16 or data.count(raw_uuid) != 2:
-        raise ValueError("canvas ROOT UUID layout differs")
-    dates = set()
+    # Only edit typed fields. A timestamp can also occur inside a compressed canvas.
+    def integer(pos, width=4):
+        return int.from_bytes(data[pos:pos+width], "big")
+
+    directory = begin + integer(28)
+    if integer(directory, 2) != 5 or data[directory+32:directory+48] != data[47:63]:
+        raise ValueError("canvas ROOT directory layout differs")
+    dates = [directory+2, directory+6]
     key_count = 0
     offset = begin
     while offset < end:
@@ -255,18 +259,33 @@ def canonical_root_archive(path, drawing_record):
         key_version = int.from_bytes(data[offset+4:offset+6], "big")
         if key_version not in (4, 1004):
             raise ValueError("canvas ROOT key version differs")
-        dates.add(data[offset+10:offset+14])
+        dates.append(offset+10)
         offset += size
         key_count += 1
-    if offset != end or key_count < 3 or len(dates) > key_count:
+    if offset != end or key_count < 3:
         raise ValueError("canvas ROOT key map is incomplete")
+    # The directory index contains a count and copies of the TKey headers.
+    index = integer(directory+26)
+    stop = index + integer(directory+10)
+    offset = index + integer(index+14, 2)
+    count = integer(offset)
+    offset += 4
+    if not begin < index < stop <= end or count > key_count:
+        raise ValueError("canvas ROOT key index differs")
+    for _ in range(count):
+        length = integer(offset+14, 2)
+        if length < 18 or offset+length > stop:
+            raise ValueError("canvas ROOT index entry differs")
+        dates.append(offset+10)
+        offset += length
+    if offset != stop:
+        raise ValueError("canvas ROOT key index is incomplete")
     canonical_date = (339869696).to_bytes(4, "big")  # 2000-01-01 UTC
     canonical_uuid = hashlib.sha256(drawing_record).digest()[:16]
-    result = data.replace(raw_uuid, canonical_uuid)
-    for date in dates:
-        if result.count(date) < 1:
-            raise ValueError("canvas ROOT datetime index differs")
-        result = result.replace(date, canonical_date)
+    result = bytearray(data)
+    result[47:63] = result[directory+32:directory+48] = canonical_uuid
+    for pos in dates:
+        result[pos:pos+4] = canonical_date
     temporary = path.with_name(path.name + ".canonicalizing")
     try:
         with temporary.open("xb") as stream:

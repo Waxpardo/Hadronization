@@ -80,7 +80,7 @@ def requirements(task):
         modules.append("ROOT")
     if task in ("figures", "render", "reference"):
         modules.append("matplotlib")
-        tools.extend(("gs", "pdfinfo", "pdffonts"))
+        tools.extend(("gs", "pdfinfo", "pdffonts", "pdftotext"))
     return modules, tools
 
 
@@ -152,12 +152,17 @@ def clean(apply_changes):
     return 0
 
 
-def verify():
+def verify(tests):
     python = os.environ.get("PYTHON") or sys.executable
     environment = os.environ.copy()
     environment.pop("HADRONIZATION_DATASET", None)
-    command = [python, "-m", "unittest", "discover", "-v", "-s",
-               str(ROOT / "tests"), "-p", "test_*.py"]
+    command = [python, "-B", "-m", "unittest"]
+    if tests:
+        environment["PYTHONPATH"] = os.pathsep.join(filter(None, (
+            str(ROOT / "tests"), environment.get("PYTHONPATH"))))
+        command.extend(["-v", *tests])
+    else:
+        command.extend(["discover", "-v", "-s", str(ROOT / "tests"), "-p", "test_*.py"])
     return subprocess.run(command, cwd=str(ROOT), env=environment).returncode
 
 
@@ -238,7 +243,9 @@ Tune comparisons and reference replay
     health.add_argument("--task", type=lambda value: "reference" if value == "paper" else value,
                         choices=("study", "inspect", "figures", "render", "reference"),
                         help="check task dependencies, including a Git checkout for reference replay")
-    add("verify", "run the regression suite")
+    check = add("verify", "run the full regression suite or selected tests")
+    check.add_argument("tests", nargs="*", metavar="TEST",
+                       help="module or dotted test name, e.g. test_selection test_balance_estimator")
     mode = add("clean", "preview cleanup or remove files with --apply").add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
@@ -288,7 +295,7 @@ def main():
     if command == "generate":
         return generate(options.submit, options.purpose or ("continuation" if options.submit else "inventory"))
     if command == "verify":
-        return verify()
+        return verify(options.tests)
     if command == "clean":
         return clean(options.apply)
     return 2

@@ -3,7 +3,8 @@ import hashlib
 import json
 import math
 import re
-from .observables import V1_GROUPS, PARTNERS, SECTORS, TRIGGERS, TRIGGER_METRICS, paper_groups
+from .observables import (V1_GROUPS, PARTNERS, SECTORS, TRIGGERS, TRIGGER_METRICS,
+                          check_partner_counts, paper_groups)
 from pipeline.analyze.selection import CLASSES
 from .published import SCIENTIFIC_REQUEST, PUBLISHED_MERGE, RAW_REBUILD
 
@@ -175,6 +176,7 @@ def table_rows(data):
     mixed = {p for p, s in states.items() if s['nb'] != s['nbbar'] and s['nc'] != s['ncbar']}
     by_pdg = {(c, t, u, s['associate_pdg']): s
               for (c, t, u), group in groups.items() for s in group['species']}
+    check_partner_counts(by_pdg)
     shown = {key: set(g['displayed_associate_pdgs']) for key, g in groups.items()}
     balances = {}
     closure_rows, partners, corrections, ratios = [], [], [], []

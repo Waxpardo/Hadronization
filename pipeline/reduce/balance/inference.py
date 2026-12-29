@@ -59,15 +59,18 @@ def check_saved(values, saved):
             raise ValueError('reconstructed estimate differs from accepted series')
 
 
-def summarize(values, family_size, **labels):
+def summarize(values, family_size, *, supported=True, **labels):
     center, *leaves = values
-    se = math.sqrt(variance(Series(center, tuple(leaves))))
-    width = CRITICAL[family_size] * se
+    spread = math.sqrt(variance(Series(center, tuple(leaves))))
+    width = CRITICAL[family_size] * spread
     changes = [abs(v-center) for v in leaves]
-    return dict(**labels, family_size=family_size, center=center, se=se,
-                lower=center-width, upper=center+width, leave_min=min(leaves),
+    status = ('WITHHELD_ZERO_SUPPORT' if not supported else
+              'AVAILABLE' if spread else 'AVAILABLE_ZERO_DISPERSION')
+    return dict(**labels, family_size=family_size, center=center, uncertainty_status=status,
+                se=spread if supported else None, lower=center-width if supported else None,
+                upper=center+width if supported else None, leave_min=min(leaves),
                 leave_max=max(leaves), max_abs_deletion=max(changes),
-                most_influential_block=changes.index(max(changes))+1,
+                most_influential_block=changes.index(max(changes))+1 if any(changes) else None,
                 **{f'delete_{i}': v for i, v in enumerate(leaves, 1)})
 
 
@@ -77,6 +80,7 @@ def reconstruct(obs, partners, charges, profile):
     if set(charges) != {a for a, in members}:
         raise ValueError('partner domain differs')
     trigger = None
+    extra_support = False
     net, extra, shown = ([0]*K for _ in range(3))
     display = set(obs['displayed_associate_pdgs'])
     if not display <= charges.keys():
@@ -92,6 +96,9 @@ def reconstruct(obs, partners, charges, profile):
             raise ValueError('species trigger exposures differ')
         trigger = exposures
         differences = [os-ss for os, ss, _ in blocks]
+        # Equal OS and SS counts are observed support, even at zero net yield.
+        if charges[pdg] > 1 and any(os or ss for os, ss, _ in blocks):
+            extra_support = True
         for i, difference in enumerate(differences):
             net[i] += difference
             extra[i] += (charges[pdg]-1)*difference
@@ -107,7 +114,7 @@ def reconstruct(obs, partners, charges, profile):
     check_saved(s, obs['total'])
     check_saved(coverage, obs['displayed_fraction'])
     return dict(exposure=trigger, total=s, coverage=coverage, excess=quotient(pooled(extra), triggers),
-                lambda_share=quotient(lambda_net, totals))
+                extra_support=extra_support, lambda_share=quotient(lambda_net, totals))
 
 
 def infer(baseline, controls):
@@ -170,12 +177,17 @@ def infer(baseline, controls):
                       class_id=cls, trigger_pdg=trigger)
         deficit = subtract((1,)*(K+1), finite['total'])
         recovered = subtract(assoc['total'], finite['total'])
-        for metric, label, values in (
-                ('finite_deficit', '0', deficit), ('associate_recovery', '1-0', recovered),
-                ('residual_excess', '1', assoc['excess']),
-                ('recovered_fraction', '1-0', quotient(recovered, deficit)),
-                ('trigger_expansion_shift_S', '2-1', subtract(both['total'], assoc['total']))):
-            yield summarize(values, 144, metric=metric, profile=label, **labels)
+        # With unrestricted associates, S = 1 - excess in every block.
+        # Without multiply-heavy pairs this identity alone fixes these ratios.
+        supported = assoc['extra_support']
+        for metric, label, values, support in (
+                ('finite_deficit', '0', deficit, True),
+                ('associate_recovery', '1-0', recovered, True),
+                ('residual_excess', '1', assoc['excess'], supported),
+                ('recovered_fraction', '1-0', quotient(recovered, deficit), supported),
+                ('trigger_expansion_shift_S', '2-1', subtract(both['total'], assoc['total']),
+                 supported and both['extra_support'])):
+            yield summarize(values, 144, supported=support, metric=metric, profile=label, **labels)
         for p, group in enumerate((finite, assoc, both)):
             yield summarize(group['coverage'], 144, metric='displayed_fraction',
                             profile=str(p), **labels)

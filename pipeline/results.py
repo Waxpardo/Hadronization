@@ -18,8 +18,7 @@ from pipeline.dataset import (PARENTS, accepted_receipt, accepted_revision,
 
 ACCEPTED_SHA256 = "7e60805899d645740cb339052685473a21af2c636676ad4bbc9cb373f045d08e"
 PUBLISHED_SHA256 = "fac37c10ce4261c193d95c428cf1eaf0947ed7cac0140b01785f4ce23ae06410"
-# The accepted release fixes both membership and order. New recipes in PLOTS
-# are selectable by name without becoming part of the default paper render.
+# The published archive fixes both membership and order.
 PAPER_PAGES = tuple('balancing.' + name + '.pdf' for name in (
     'integrated', 'displayed', 'coverage', 'composition', 'baryon-evolution',
     'trigger-activity', 'trigger-ratio-charm', 'trigger-ratio-beauty',
@@ -28,6 +27,10 @@ PAPER_PAGES = tuple('balancing.' + name + '.pdf' for name in (
     'partner-fractions', 'channels-charm-mesons', 'channels-charm-baryons',
     'channels-beauty-mesons', 'channels-beauty-baryons',
 ))
+# Additional live recipes remain opt-in until explicitly included here.
+RENDER_PAGES = PAPER_PAGES + (
+    'balancing.trigger-table-charm.pdf', 'balancing.trigger-table-beauty.pdf',
+)
 PACKAGE_SCHEMA = "hadronization_portable_collaboration_package_v2"
 INDEPENDENT_PACKAGE_SCHEMA = "hadronization_independent_results_package_v1"
 TRIGGER_COMPARISON = "balancing.trigger_comparison"
@@ -451,6 +454,12 @@ def open_results(source='published', manifest_sha=None):
 
 def export_selection(value, roles=(), tunes=(), quantities=(), triggers=(), associates=(), *, allow_empty=False):
     """Export saved point keys and their signed, jointly keyed covariance factors."""
+    from pipeline.reduce.balance import published
+    from pipeline.reduce.balance.analysis import _published_blocks
+    from pipeline.reduce.balance.estimator import pair_support, with_support
+
+    paper = value["science_content_sha256"] == published.PUBLISHED_SCIENCE_SHA256
+    exposures = {}
     available = {point["key"]["curve"]["role_id"] for point in value["points"]}
     if set(roles) - available:
         raise ValueError("unknown numerical role(s): " + ", ".join(sorted(set(roles) - available)))
@@ -461,9 +470,15 @@ def export_selection(value, roles=(), tunes=(), quantities=(), triggers=(), asso
                 (roles, "role_id"), (tunes, "tune_id"), (quantities, "quantity"),
                 (triggers, "trigger_pdg"), (associates, "associate_pdg"))):
             continue
-        points.append({field: point[field] for field in (
+        row = {field: point[field] for field in (
             "semantic_id", "key", "units", "center", "center_status",
-            "standard_error", "variance", "uncertainty_status", "reasons")})
+            "standard_error", "variance", "uncertainty_status", "reasons")}
+        if (paper and curve["role_id"] in published.ROLES
+                and curve["quantity"] == "os_minus_ss_per_trigger"):
+            key = curve["tune_id"], curve["class_id"], curve["trigger_pdg"]
+            row["support_status"] = pair_support(_published_blocks(point, key, exposures))
+            row = with_support(row)
+        points.append(row)
     if not points and not allow_empty:
         raise ValueError("no saved numerical points match the requested filters")
     indexes = {json.dumps(point["key"], sort_keys=True): point for point in points}
@@ -473,10 +488,12 @@ def export_selection(value, roles=(), tunes=(), quantities=(), triggers=(), asso
                  for slot, key in enumerate(group["ordered_point_keys"])]
         slots = [(slot, point) for slot, point in slots if point is not None]
         for slot, point in slots:
+            supported = point.get("support_status") != "ZERO_SUPPORT"
+            valid = group["valid_mask"][slot] and supported
             factors.append({
                 "group_id": group["id"], "slot": slot, "semantic_id": point["semantic_id"],
-                "valid": group["valid_mask"][slot],
-                "families": [export_family(family, slot, group["valid_mask"][slot])
+                "valid": valid,
+                "families": [export_family(family, slot, valid, supported=supported)
                              for family in group["independent_families"]],
             })
     return {
@@ -487,8 +504,8 @@ def export_selection(value, roles=(), tunes=(), quantities=(), triggers=(), asso
     }
 
 
-def export_family(family, slot, point_valid):
-    usable = family["usable_mask"][slot]
+def export_family(family, slot, point_valid, *, supported=True):
+    usable = supported and family["usable_mask"][slot]
     factors = [None] * len(family["block_ids"])
     if 'signed_factors' in family:
         return {
@@ -496,7 +513,7 @@ def export_family(family, slot, point_valid):
             "usable": usable, "block_ids": family["block_ids"], "total_events": family["total_events"],
             "group_events": family["group_events"],
             "leaves": [row[slot] for row in family["complements"]],
-            "factors": [row[slot] for row in family["signed_factors"]],
+            "factors": [row[slot] for row in family["signed_factors"]] if supported else factors,
         }
     if point_valid and usable:
         mean = float.fromhex(family["leave_mean"][slot])

@@ -9,7 +9,7 @@
 | Open the shipped PDF or PNG files | Any PDF or image viewer |
 | Check the published package bytes or list published figures and numerical roles | Configured results package and Python 3.9 or later |
 | Read and export saved ROOT values or run the uncertainty example | Python with PyROOT from a matching ROOT installation |
-| Render or verify selected figures | ROOT with `root-config` and PyROOT, a C++17 compiler, Matplotlib, Ghostscript (`gs`) and Poppler (`pdffonts` and `pdfinfo`) |
+| Render or verify selected figures | ROOT with `root-config` and PyROOT, a C++17 compiler, Matplotlib, Ghostscript (`gs`) and Poppler (`pdffonts`, `pdfinfo` and `pdftotext`) |
 | Download public merged sparse files | Python, GitHub access and disk space |
 | Project merged sparse files | Downloaded ROOT files and Python with PyROOT |
 
@@ -30,7 +30,7 @@ describes their use for generation.
 | PYTHIA | Version 8.317 for generation. Provide headers, library, XML data and `pythia8-config`. |
 | Bash or zsh | Required to source `setup.sh`. |
 | Ghostscript | Required for both image formats. The `gs` command embeds PDF fonts and exports full-page PNGs at 300 dpi. |
-| Poppler | Required for image verification. `pdffonts` checks fonts; `pdfinfo` checks page count and physical dimensions. |
+| Poppler | `pdffonts` checks fonts and `pdfinfo` checks page count and dimensions. The two corrected trigger tables also use `pdftotext` to check cell contents. |
 | HTCondor | Required only for scheduler execution. Preparation alone does not submit jobs. |
 | TeX | Optional for compiled tables. Exports use `booktabs`, `longtable`, `pdflscape` and `siunitx`. |
 
@@ -72,6 +72,7 @@ Before rendering, check the image tools:
 gs --version
 pdffonts -v
 pdfinfo -v
+pdftotext -v
 ```
 
 The renderer records the Ghostscript version and raster-export executable hash in its manifest. A missing tool, an unembedded font or a failed PNG export stops publication. Each PDF must contain exactly one page.
@@ -111,12 +112,12 @@ python3 pipeline/generate/study_contract.py check
 
 `verify` runs Python unittest discovery under `tests/`. Tests compile C++ and create temporary synthetic ROOT products when their dependencies exist. Some tests skip without ROOT, PYTHIA, Linux facilities or separately configured fixture collections. Read skipped cases and the final exit status. A successful reduced environment run does not certify an unavailable production runtime.
 
-Start with one focused module, then run the full suite in the target runtime.
+Analysis and plotting check their inputs and outputs without running the development suite. While editing, select modules or individual tests by name. Run the full suite in the target runtime before release.
 
 ```sh
-python3 -B -m unittest discover -s tests -p 'test_tune_study.py'
+./hadronization verify test_tune_study test_study_plot
 ```
 
-Substitute `test_selection.py` for η cuts, `test_query_model.py` for configuration, `test_projection_interface.py` for request and covariance checks, `test_study_plot.py` for views, or `test_rebuild.py` for raw reconstruction. Run the [independent numerical checks](reproducibility.md) separately. Discovery selects only `test_*.py`.
+Use `test_selection` for η cuts, `test_query_model` for configuration, `test_projection_interface` for covariance checks or `test_rebuild` for raw reconstruction. Run the [independent numerical checks](reproducibility.md) separately.
 
 The [file reference](file-reference.md#tests) identifies the test modules. The [reproducibility guide](reproducibility.md) describes a fresh-cache check and a small synthetic chain.

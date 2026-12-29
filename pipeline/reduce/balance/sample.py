@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .controls import BLOCKS, HEADER, PROFILES, TRIGGERS, _catalog, _evaluate
 from .estimator import K, Series, T9_TWO_SIDED_95
-from .observables import displayed_channels
+from .observables import GROUPS, V1_GROUPS, displayed_channels, group_channels
 from pipeline.analyze.selection import check_recipes, Selection, read_header
 from pipeline.files import ROOT, sha as digest
 
@@ -91,7 +91,7 @@ def fixed_edges(cuts):
     return tuple(reversed(cuts))
 
 
-def reduce_tune(tune, events, pairs, size, states, partners, display, cuts=None):
+def reduce_tune(tune, events, pairs, size, states, partners, display, cuts=None, *, subsets=None):
     exposure = [sum(n for (i, _), n in events.items() if i == b) for b in BLOCKS]
     if sum(exposure) != size:
         raise ValueError(f'{tune} has {sum(exposure)} events, expected {size}')
@@ -127,7 +127,7 @@ def reduce_tune(tune, events, pairs, size, states, partners, display, cuts=None)
 
     domain = {(tune, c, t): {'displayed_associate_pdgs': display[t]}
               for c in range(12) for t in TRIGGERS}
-    data = _evaluate(raw, domain, partners, states, series_for=additive)
+    data = _evaluate(raw, domain, partners, states, series_for=additive, subsets=subsets)
     return dict(block_events=exposure, thresholds=edges, boundary_reasons=flags, class_events=[populations[c] for c in range(12)],
                 **data)
 
@@ -140,6 +140,8 @@ def analyse(stream, tunes, size, profile=0, cuts=None, *, requested=None):
     allowed = {s*a for domain in partners.values() for a in domain for s in (-1, 1)}
     recipe = json.loads((ROOT/'config/trigger-comparison.json').read_text())
     display = displayed_channels(recipe)
+    extra = {name: metric for name, metric in GROUPS.items() if name not in V1_GROUPS}
+    subsets = group_channels(extra, partners, display) if extra else None
     reader = csv.reader(stream, delimiter='\t', quoting=csv.QUOTE_NONE)
     windows = read_header(reader, HEADER)
     if requested is not None and windows != requested:
@@ -149,12 +151,14 @@ def analyse(stream, tunes, size, profile=0, cuts=None, *, requested=None):
         if not tune or tune not in tunes or tune in results:
             raise ValueError('unexpected or noncontiguous tune')
         events, pairs = _read(rows, profile, allowed)
-        results[tune] = reduce_tune(tune, events, pairs, size, states, partners, display, cuts)
+        results[tune] = reduce_tune(tune, events, pairs, size, states, partners, display, cuts,
+                                    subsets=subsets)
         del events, pairs
     if set(results) != set(tunes):
         raise ValueError('missing tune')
     return dict(schema='hadronization_sample_balance_v1', events_per_tune=size, fixed_nch=cuts,
                 activity=windows.field, acceptance=windows.profile(profile).name(), tunes=results,
+                **(dict(additional_group_metrics=list(extra)) if extra else {}),
                 **(dict(selection=windows.profile(profile).metadata()) if windows != Selection() else {}))
 
 

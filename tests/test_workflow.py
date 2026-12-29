@@ -12,6 +12,43 @@ from pipeline.results import SavedResults
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ExportSupport(unittest.TestCase):
+    def test_empty_and_cancelling_channels_have_distinct_precision(self):
+        from pipeline.results import export_selection
+        from pipeline.reduce.balance.published import PUBLISHED_SCIENCE_SHA256
+
+        zero = float(0).hex()
+        exposure = float(10_000_000).hex()
+        curve = dict(role_id='balancing.integrated.charm', tune_id='MONASH',
+                     class_id=0, trigger_pdg=421, quantity='os_minus_ss_per_trigger')
+        key = dict(curve=curve)
+        blocks = [dict(tune_id='MONASH', block_id=i, events=10_000_000,
+                       event_weight_terms=10_000_000, sumw=exposure, sumw2=exposure,
+                       sumabsw=exposure) for i in range(1, 11)]
+        point = dict(semantic_id='channel', key=key, units='', center=zero,
+                     center_status='AVAILABLE', standard_error=zero, variance=zero,
+                     uncertainty_status='AVAILABLE_ZERO_DISPERSION', reasons=[], block_values=blocks)
+        family = dict(tune_id='MONASH', source_family_digest='test', usable_mask=[True],
+                      block_ids=list(range(1, 11)), complements=[[zero]]*10,
+                      signed_factors=[[zero]]*10, total_events=100_000_000, group_events=10_000_000)
+        group = dict(id='group', ordered_point_keys=[key], valid_mask=[True],
+                     independent_families=[family])
+        for pairs in (0, 1):
+            for block in blocks:
+                block['additive_components'] = [
+                    dict(id=name, value=float(n).hex())
+                    for name, n in [('pair_os', pairs), ('pair_ss', pairs), ('trigger', 10)]]
+            result = export_selection(dict(science_content_sha256=PUBLISHED_SCIENCE_SHA256,
+                                           points=[point], covariance=[group]))
+            saved = result['points'][0]
+            self.assertEqual(saved['standard_error'], zero if pairs else None)
+            self.assertEqual(saved['support_status'], 'POPULATED' if pairs else 'ZERO_SUPPORT')
+            cov = result['covariance'][0]
+            self.assertEqual(cov['valid'], bool(pairs))
+            self.assertEqual(cov['families'][0]['usable'], bool(pairs))
+            self.assertEqual(cov['families'][0]['factors'], [zero if pairs else None]*10)
+
+
 @unittest.skipUnless((ROOT/'data/results/manifest.json').exists(), 'requires published data')
 class PaperWorkflow(unittest.TestCase):
     def cli(self, *args):
@@ -23,6 +60,8 @@ class PaperWorkflow(unittest.TestCase):
         live = self.cli('plot', 'list')
         self.assertEqual(sum(map(len, shipped.values())), 91)
         self.assertTrue(shipped.items() <= live.items())
+        self.assertEqual(live.keys() - shipped.keys(),
+                         {'balancing.trigger-table-charm', 'balancing.trigger-table-beauty'})
         self.assertEqual(shipped['balancing.trigger-ratio-charm'], ['balancing.trigger-ratio-charm.pdf'])
         with patch.object(workflow, 'PAGES', ('balancing.future.pdf',)):
             self.assertEqual(saved.figure_roles(), shipped)

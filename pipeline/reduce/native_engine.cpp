@@ -566,6 +566,8 @@ class Evaluator {
     const double ss=Pair(point.profile,tune,omit,*bounds,point.trigger,
                          -point.associate,1,-1);
     const double net=os-ss;
+    const double trigger=Trigger(point.profile,tune,omit,*bounds,point.trigger);
+    if (trigger==0.0) return std::nullopt;
     if (point.role=="balancing.baryon_meson.activity") {
       const double refOs=Pair(point.profile,tune,omit,*bounds,point.trigger,
                               point.referencePdg,-1,-1);
@@ -575,9 +577,7 @@ class Evaluator {
       return denominator==0.0?std::nullopt:
           std::optional<double>(net/denominator);
     }
-    const double denominator=Trigger(point.profile,tune,omit,*bounds,point.trigger);
-    return denominator==0.0?std::nullopt:
-        std::optional<double>(net/denominator);
+    return net/trigger;
   }
 
   std::optional<HR::ActivityClassBoundary> Class(const std::string& tune,
@@ -676,6 +676,18 @@ class Evaluator {
               NumericalBound(cell,numeratorFamily));
         }
         series.push_back(std::move(numerator));
+      }
+      if (point.role=="balancing.baryon_meson.activity") {
+        // Both yields must exist before their common trigger cancels.
+        HR::DenominatorSeries trigger;
+        trigger.id=(reference?"REFERENCE_":"SOURCE_")+tune+"_SHARED_TRIGGER";
+        trigger.algebraicallySurvives=false;
+        for (int block=1;block<=10;++block) {
+          const auto cell=TriggerBlock(point,tune,block,*boundary);
+          trigger.blocks.push_back(cell.value);
+          trigger.absoluteErrorBounds.push_back(NumericalBound(cell,"triggers"));
+        }
+        series.push_back(std::move(trigger));
       }
     };
     HR::JackknifeResult audit;

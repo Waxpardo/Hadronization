@@ -493,6 +493,18 @@ struct ExpectedGraph {
   const Series* series;
   bool dense;
   std::vector<double> x, y, ex, ey;
+  bool open = false;
+
+  int marker() const {
+    if (!open) return Marker(series->marker);
+    // ROOT open counterparts of the paper circle, square and triangle.
+    return series->marker == "filled_square" ? 25 :
+           series->marker == "filled_up_triangle" ? 26 : 24;
+  }
+  double markerSize() const {
+    if (open && (dense || series->marker == "none")) return .75;
+    return ScientificMarkerSize(*series, dense);
+  }
 };
 void AddExpectedPoint(ExpectedGraph& graph, double x, double y,
                       double ex = 0, double ey = 0) {
@@ -509,6 +521,13 @@ std::vector<ExpectedGraph> ExpectedGraphs(const Page& page,
   const bool dense = histogram && series.points.size() > 40;
   ExpectedGraph points{GraphName(panelIndex, seriesIndex, "points"),
                        GraphTitle(series, "points"), &series, dense, {}, {}, {}, {}};
+  ExpectedGraph open{GraphName(panelIndex, seriesIndex, "open"),
+                     GraphTitle(series, "open"), &series, dense, {}, {}, {}, {}, true};
+  const auto withoutPrecision = [&](const Point& p) {
+    return page.role != "multiplicity.composite" && panel.reusePanel.empty() &&
+           (p.uncertaintyStatus == "AVAILABLE_ZERO_DISPERSION" ||
+            p.uncertaintyStatus == "WITHHELD_UNCERTAINTY");
+  };
   std::vector<ExpectedGraph> runs;
   bool breakRun = true;
   for (const Point& point : series.points) {
@@ -516,8 +535,11 @@ std::vector<ExpectedGraph> ExpectedGraphs(const Page& page,
       breakRun = true;
       continue;
     }
-    AddExpectedPoint(points, point.x, point.y, 0,
-                     std::isfinite(point.error) ? point.error : 0);
+    if (withoutPrecision(point))
+      AddExpectedPoint(open, point.x, point.y);
+    else
+      AddExpectedPoint(points, point.x, point.y, 0,
+                       std::isfinite(point.error) ? point.error : 0);
     if (breakRun) {
       const std::size_t runIndex = runs.size();
       runs.push_back({GraphName(panelIndex, seriesIndex, "line", runIndex),
@@ -544,7 +566,7 @@ std::vector<ExpectedGraph> ExpectedGraphs(const Page& page,
       AddExpectedPoint(line, point.x, point.y);
     }
   }
-  if (points.x.empty()) return {};
+  if (points.x.empty() && open.x.empty()) return {};
   std::vector<ExpectedGraph> result;
   if ((dense || !panel.reusePanel.empty()) &&
       panel.uncertaintyDisplay != "CENTERS_ONLY") {
@@ -572,7 +594,8 @@ std::vector<ExpectedGraph> ExpectedGraphs(const Page& page,
   }
   if (series.mode != "points")
     result.insert(result.end(), runs.begin(), runs.end());
-  result.push_back(std::move(points));
+  if (!points.x.empty()) result.push_back(std::move(points));
+  if (!open.x.empty()) result.push_back(std::move(open));
   if (!panel.reusePanel.empty()) return result;
   if (dense) {
     ExpectedGraph markers{GraphName(panelIndex, seriesIndex, "dense_markers"),
@@ -586,7 +609,7 @@ std::vector<ExpectedGraph> ExpectedGraphs(const Page& page,
     const std::size_t stride = std::max<std::size_t>(1, visible.size() / 18);
     for (std::size_t index = 0; index < visible.size(); index += stride) {
       const Point& point = *visible[index];
-      if (Drawable(panel, point))
+      if (Drawable(panel, point) && !withoutPrecision(point))
         AddExpectedPoint(markers, point.x, point.y);
     }
     result.push_back(std::move(markers));
@@ -622,10 +645,8 @@ void VerifyGraph(const TGraphErrors& actual, const ExpectedGraph& expected, bool
   const bool styleMatches=
        actual.GetLineColor() == expectedColor &&
        actual.GetMarkerColor() == expectedColor &&
-       actual.GetMarkerStyle() == Marker(expected.series->marker) &&
-       StoredFloatClose(actual.GetMarkerSize(),
-                        inset ? 0.0 : ScientificMarkerSize(*expected.series,
-                                             expected.dense)) &&
+       actual.GetMarkerStyle() == expected.marker() &&
+       StoredFloatClose(actual.GetMarkerSize(), inset ? 0.0 : expected.markerSize()) &&
        actual.GetLineStyle() == expected.series->lineStyle &&
        actual.GetLineWidth() == (inset ? 2 : ScientificLineWidth(*expected.series));
   if (!styleMatches) {
@@ -635,8 +656,8 @@ void VerifyGraph(const TGraphErrors& actual, const ExpectedGraph& expected, bool
             << actual.GetMarkerColor() << "," << actual.GetMarkerStyle()
             << "," << actual.GetMarkerSize() << "," << actual.GetLineStyle()
             << "," << actual.GetLineWidth() << " expected=" << expectedColor
-            << "," << expectedColor << "," << Marker(expected.series->marker)
-            << "," << (inset ? 0.0 : ScientificMarkerSize(*expected.series,expected.dense))
+            << "," << expectedColor << "," << expected.marker()
+            << "," << (inset ? 0.0 : expected.markerSize())
             << "," << expected.series->lineStyle << ","
             << (inset ? 2 : ScientificLineWidth(*expected.series));
     throw std::runtime_error(message.str());
@@ -2912,7 +2933,7 @@ void VerifyCanvasArchive(const std::filesystem::path& output,
                          drawOption.end());
         const bool errorGraph = found->second->title.rfind("points:", 0) == 0;
         const bool band = found->second->title.rfind("band:", 0) == 0;
-        const bool markers = found->second->title.rfind("dense_markers:", 0) == 0;
+        const bool markers = found->second->open || found->second->title.rfind("dense_markers:", 0) == 0;
         const std::string expectedOption = band ? "3" : errorGraph ?
             (panel.uncertaintyDisplay == "CENTERS_ONLY" ? "px" :
              inset || found->second->dense ? "px" : "pz") :
@@ -3276,6 +3297,10 @@ void DrawPage(const Page& page, const std::filesystem::path& output,
         graphs.emplace_back(std::make_unique<TGraphErrors>());
         auto& graph = *graphs.back();
         Style(graph, series, item.dense);
+        if (item.open) {
+          graph.SetMarkerStyle(item.marker());
+          graph.SetMarkerSize(item.markerSize());
+        }
         graph.SetName(item.name.c_str()); graph.SetTitle(item.title.c_str());
         for (std::size_t i = 0; i < item.x.size(); ++i) {
           graph.SetPoint(i, item.x[i], item.y[i]);
@@ -3288,7 +3313,7 @@ void DrawPage(const Page& page, const std::filesystem::path& output,
         } else if (item.title.rfind("points:", 0) == 0) {
           graph.Draw(panel.uncertaintyDisplay == "CENTERS_ONLY" || dense || inset
                          ? "PX SAME" : "PZ SAME");
-        } else if (item.title.rfind("dense_markers:", 0) == 0) {
+        } else if (item.open || item.title.rfind("dense_markers:", 0) == 0) {
           graph.Draw("P SAME");
         } else graph.Draw("L SAME");
       }

@@ -471,6 +471,21 @@ class NativeV4Metadata(unittest.TestCase):
                              [True]*10)
             self.assertFalse(persisted['usable_mask'][0])
 
+    def test_root_reader_preserves_wide_ids_and_rejects_signed_substitution(self):
+        from array import array
+        import ROOT as root_api
+        tree = root_api.TTree('ids', 'ids')
+        tree.SetDirectory(0)
+        identifier = array('Q', [2**63 + 1])
+        tree.Branch('id', identifier, 'id/l')
+        tree.Fill()
+        with archive_v4._columns(tree, {'id': 'u'}) as read:
+            self.assertGreater(tree.GetEntry(0), 0)
+            self.assertEqual(read['id'](), 2**63 + 1)
+        with self.assertRaisesRegex(ValueError, 'invalid v4 ROOT column'):
+            with archive_v4._columns(tree, {'id': 'i'}):
+                self.fail('unsigned ID accepted as signed')
+
     def test_v4_direct_root_tables_and_typed_dag_survive_cold_reopen(self):
         request,value,routes=self._fixture_v4()
         with tempfile.TemporaryDirectory() as directory:

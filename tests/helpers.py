@@ -2,11 +2,9 @@ import csv
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE_HEAD = "a2a2f6551d98b989ce67b75fce4bcf87e386ba0f"
 TUNES = ("MONASH", "JUNCTIONS", "CLOSEPACKING")
 TUNE_INDEX = {name: index for index, name in enumerate(TUNES)}
 
@@ -27,11 +25,6 @@ def load_json(relative):
 def csv_rows(relative):
     with (ROOT / relative).open(newline="", encoding="utf-8") as handle:
         return list(csv.DictReader(handle))
-
-
-def git_blob(relative):
-    return subprocess.check_output(
-        ["git", "-C", str(ROOT), "show", "{}:{}".format(BASE_HEAD, relative)])
 
 
 def parse_card(path):

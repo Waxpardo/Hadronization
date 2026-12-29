@@ -1,11 +1,12 @@
 """Export tune-minus-reference and tune/reference projection estimates."""
 import csv
+import math
 import os
 from itertools import product
 from pathlib import Path
 import tempfile
 
-from .estimator import K, Series, difference, independent_comparison, ratio, with_support
+from .estimator import K, Series, check_estimate, difference, independent_comparison, ratio, with_support
 from .observables import class_bounds
 from .projections import AXES, RATIOS, REFERENCES, SPECTRA, ZERO, complements, estimate
 from pipeline.analyze.selection import selection
@@ -85,12 +86,121 @@ def index_table(table, rows, windows):
     return indexed
 
 
+def _check_counts(tables, blocks, thresholds):
+    """Cross-check the ordered count vectors used to screen reference ratios."""
+    def counts(row):
+        return (row['numerator'], *row['numerator_delete_one'])
 
-def _index(data, size, windows):
+    def total(rows):
+        return tuple(map(sum, zip(*(counts(r) for r in rows))))
+
+    def check(row, den, *, width=1., additive=True):
+        values = counts(row)
+        if additive and sum(values[1:]) != (K-1)*values[0]:
+            raise ValueError('inconsistent additive projection deletions')
+        if den[0] != row['denominator']:
+            raise ValueError('inconsistent projection denominator')
+        for i, (n, x) in enumerate(zip(values, (row['center'], *row['delete_one']))):
+            # Trigger and class denominators were not saved for deletions.
+            # Each nonzero bin determines the shared integer normalization.
+            if den[i] is None:
+                if x == 0 and n == 0:
+                    continue
+                den[i] = 0 if x is None or x == 0 else round(n / x / width)
+            d = den[i]
+            expected = n / d / width if d else None
+            if x != expected and (x is None or expected is None
+                                  or not math.isclose(x, expected, rel_tol=1e-15)):
+                raise ValueError('projection estimate differs from counts')
+
+    exposure = complements(blocks)
+    hist = tables['multiplicity']
+    for activity in {a for a, _ in hist}:
+        rows = [r for (a, _), r in hist.items() if a == activity]
+        if total(rows) != exposure:
+            raise ValueError('inconsistent multiplicity deletions')
+        for row in rows:
+            check(row, exposure)
+    for pdg in SPECTRA:
+        den = None
+        for axis in ('pt', 'eta', 'phi'):
+            rows = [r for (p, a, _), r in tables['spectra'].items() if p == pdg and a == axis]
+            marginal = total(rows)
+            if den is not None and marginal != den:
+                raise ValueError('inconsistent spectrum count marginals')
+            den = marginal
+            for row in rows:
+                check(row, den)
+
+    sums = tables['summed_baryon_meson']
+    triggers = {t: [sums[t, 'meson_yield']['denominator']] + [None]*K for t in REFERENCES}
+    for (t, name), row in sums.items():
+        if name == 'baryon_to_meson':
+            check(row, counts(sums[t, 'meson_yield']))
+        else:
+            check(row, triggers[t])
+    edges = AXES['dphi']
+    for (t, _, _, i), row in tables['correlations'].items():
+        check(row, triggers[t], width=edges[i+1]-edges[i])
+
+    for den in triggers.values():
+        # Very large denominators can lose integer precision on inversion.
+        if (any(d is not None and not 0 <= d <= den[0] and not math.isclose(d, den[0], rel_tol=1e-15)
+                for d in den[1:])
+                or (None not in den and not math.isclose(sum(den[1:]), (K-1)*den[0], rel_tol=1e-15))):
+            raise ValueError('inconsistent trigger deletions')
+
+    # Moving cuts redistribute pairs across classes. Only the pooled vector
+    # remains additive, and each deletion still partitions its own population.
+    ratios = tables['baryon_meson']
+    denominators = {
+        (0, t, m): total(tables['correlations'][t, m, 'OS_MINUS_SS', i] for i in range(len(edges)-1))
+        for t, m in REFERENCES.items()
+    }
+    for (c, t, _, m), row in ratios.items():
+        den = denominators.setdefault((c, t, m), [row['denominator']] + [None]*K)
+        fixed = not c or all(e and class_bounds(e, c) == class_bounds(thresholds[0], c)
+                             for e in thresholds[1:])
+        check(row, den, additive=fixed)
+    for channel in map(tuple, RATIOS):
+        parts = (ratios[(c, *channel)] for c in range(1, 12))
+        if total(parts) != counts(ratios[(0, *channel)]):
+            raise ValueError('inconsistent projection class deletions')
+
+
+def validated_tables(document, data, *, require_counts=False):
+    """Check one complete tune for export, verification or drawing."""
+    if document['schema'] != 'hadronization_sample_projections_v1':
+        raise ValueError('invalid projections schema')
+    if document['axes'] != {a:list(edges) for a,edges in AXES.items()}:
+        raise ValueError('projection axes differ')
+    windows, size = selection(document), document['events_per_tune']
     blocks = data['block_events']
-    if len(blocks) != K or any(type(n) is not int or n < 0 for n in blocks) or sum(blocks) != size:
+    if (type(size) is not int or size < 1 or len(blocks) != K
+            or any(type(n) is not int or n < 0 for n in blocks) or sum(blocks) != size):
         raise ValueError('invalid projection block exposures')
+    unequal = len(set(blocks)) != 1
     by_table = {table: index_table(table, data[table], windows) for table in IDENTITIES}
+    # Older projections can support differences only. A partially saved vector
+    # would otherwise silently downgrade every ratio on the same page.
+    counts_saved = require_counts or 'numerator_delete_one' in data['spectra'][0]
+    for table in by_table.values():
+        for key, row in table.items():
+            n, den, support = row['numerator'], row['denominator'], row['support_count']
+            label = 'ABSENT' if not support else 'CANCELLED' if n == 0 else 'OBSERVED'
+            if (type(n) is not int or type(den) is not int or type(support) is not int
+                    or support < abs(n) or row['support_status'] != label
+                    or (den == 0) != (row['center'] is None)
+                    or (den and (n == 0) != (row['center'] == 0))):
+                raise ValueError('inconsistent projection support')
+            counts = row.get('numerator_delete_one')
+            if counts_saved != ('numerator_delete_one' in row) or (counts_saved and (
+                    not isinstance(counts, list) or len(counts) != K or any(type(x) is not int for x in counts))):
+                raise ValueError('invalid numerator deletions, rebuild projections from the scan')
+            check_estimate(row, label)
+            table[key] = with_support(row)
+            if unequal and table[key]['standard_error'] is not None:
+                raise ValueError('estimated projection errors require equal nonempty deletion groups')
     hist = by_table['multiplicity']
     expected_activity = {'a15_'+k for k in windows.marginals}
     if {k[0] for k in hist} != expected_activity:
@@ -105,32 +215,38 @@ def _index(data, size, windows):
                 any(type(r['numerator']) is not int or r['numerator'] < 0 or r['denominator'] != size
                     for r in rows)):
             raise ValueError('invalid multiplicity support')
-    # Implicit zeros use the same pooled and deleted event denominators and
-    # availability rules as explicitly emitted empty bins.
+    if counts_saved:
+        _check_counts(by_table, blocks, data['thresholds'])
+    return by_table
+
+
+def _index(document, data):
+    # Implicit zeros share the pooled and deleted event denominators.
+    tables = validated_tables(document, data, require_counts=True)
+    blocks = data['block_events']
     reasons = ['UNEQUAL_OR_EMPTY_BLOCKS'] if len(set(blocks)) != 1 else []
-    return by_table, estimate(complements(ZERO), complements(blocks), 0, reasons)
+    return tables, estimate(complements(ZERO), complements(blocks), 0, reasons)
 
 
 def export(document, reference, path):
     """Validate the input tables and optionally write independent tune contrasts."""
-    if document['schema'] != 'hadronization_sample_projections_v1':
-        raise ValueError('invalid projections schema')
-    if document['axes'] != {a:list(edges) for a,edges in AXES.items()}:
-        raise ValueError('projection axes differ')
-    tunes, size = document['tunes'], document['events_per_tune']
-    if reference not in tunes or type(size) is not int or size < 1:
-        raise ValueError('invalid reference or exposure')
-    if len(tunes) < 2:
-        raise ValueError('projection comparison requires at least two tunes')
-    windows = selection(document)
+    tunes = document['tunes']
+    if reference is not None:
+        if reference not in tunes:
+            raise ValueError('invalid reference or exposure')
+        if len(tunes) < 2:
+            raise ValueError('projection comparison requires at least two tunes')
     if path is None:
         for data in tunes.values():
-            _index(data, size, windows)
+            validated_tables(document, data, require_counts=reference is not None)
         return
+    if reference is None:
+        raise ValueError('projection comparison requires a reference')
+    windows = selection(document)
     path = Path(path)
     if path.exists() or path.is_symlink() or ROOT in path.resolve().parents:
         raise ValueError('choose a new comparison CSV outside the checkout')
-    ref, ref_zero = _index(tunes[reference], size, windows)
+    ref, ref_zero = _index(document, tunes[reference])
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         staged = Path(directory)/'comparison.csv'
         with staged.open('w', newline='', encoding='utf8') as stream:
@@ -142,11 +258,11 @@ def export(document, reference, path):
             for name, data in tunes.items():
                 if name == reference:
                     continue
-                current, zero = _index(data, size, windows)
+                current, zero = _index(document, data)
                 for table, fields in IDENTITIES.items():
                     for key in sorted(ref[table].keys() | current[table].keys()):
-                        a = with_support(current[table].get(key, zero))
-                        b = with_support(ref[table].get(key, ref_zero))
+                        a = current[table].get(key, zero)
+                        b = ref[table].get(key, ref_zero)
                         row = dict(zip(fields,key), tune=name, reference=reference, table=table,
                                    tune_center=a['center'], reference_center=b['center'],
                                    tune_support=a['support_status'], reference_support=b['support_status'],

@@ -18,7 +18,9 @@ The signed archive preserves the pre-refinement balance digest, original renderi
 
 ## Open or render saved results
 
-The shipped package and the default render both contain 91 PDF/PNG pairs. Use `results list` to inspect saved files and `plot list` to select pages for a new render. Both use `pdfs/` and `pngs/` within the figure directory. Each PNG is a 300 dpi raster of its final PDF. A new render uses the signed counts and joint block estimates in the archive and leaves the original images intact.
+The shipped package contains 91 PDF/PNG pairs. The default render produces 93 pairs, adding two tables of corrected trigger ratios. Use `results list` to inspect saved files and `plot list` to select pages for a new render. Both use `pdfs/` and `pngs/` within the figure directory. Each PNG is a 300 dpi raster of its final PDF. A new render uses the signed counts and joint block estimates in the archive and leaves the original images intact.
+
+For a full replay, check for 71 identical drawing plans and 22 balance image pairs in `replay.json`. Verification reads back the two corrected trigger PDFs and checks the sector, tune order, values and uncertainties against the numerical tables.
 
 Set WORK to an existing writable directory outside the checkout. Choose new destinations and save the printed render digest as PIN.
 
@@ -135,6 +137,7 @@ The eight **bold** names cover the closure, displayed fraction, baryonic evoluti
 | D · **`trigger-activity`** | Ratio C of the two full sums, separately for charm and beauty | [PDF](../data/results/figures/pdfs/balancing.trigger-activity.pdf) · [PNG](../data/results/figures/pngs/balancing.trigger-activity.png) | [corrections.csv](../data/results/figures/tables/corrections.csv) |
 | D · **`trigger-ratio-charm`** | Integrated raw and corrected K by displayed charm associate | [PDF](../data/results/figures/pdfs/balancing.trigger-ratio-charm.pdf) · [PNG](../data/results/figures/pngs/balancing.trigger-ratio-charm.png) | [ratios.csv](../data/results/figures/tables/ratios.csv) |
 | D · **`trigger-ratio-beauty`** | Integrated raw and corrected K by displayed beauty associate | [PDF](../data/results/figures/pdfs/balancing.trigger-ratio-beauty.pdf) · [PNG](../data/results/figures/pngs/balancing.trigger-ratio-beauty.png) | [ratios.csv](../data/results/figures/tables/ratios.csv) |
+| D · `trigger-table-charm`, `trigger-table-beauty` | Integrated $\widetilde K_a$ and one statistical standard error by associate and tune | [Render both tables](quickstart.md#read-or-visualize-saved-numbers) | [ratios.csv](../data/results/figures/tables/ratios.csv) |
 | D · **`trigger-selected-charm`** | Λc associates in the pooled and three selected classes | [PDF](../data/results/figures/pdfs/balancing.trigger-selected-charm.pdf) · [PNG](../data/results/figures/pngs/balancing.trigger-selected-charm.png) | [ratios.csv](../data/results/figures/tables/ratios.csv) |
 | D · **`trigger-selected-beauty`** | Λb associates in the pooled and three selected classes | [PDF](../data/results/figures/pdfs/balancing.trigger-selected-beauty.pdf) · [PNG](../data/results/figures/pngs/balancing.trigger-selected-beauty.png) | [ratios.csv](../data/results/figures/tables/ratios.csv) |
 
@@ -211,6 +214,12 @@ the 1,188 paired acceptance estimates, run
 A saved controls JSON can replace the study directory when omitting
 `--study-sha`. The charged activity definition remains finite even when
 both heavy-particle η cuts are removed. The intervals are exploratory.
+For unrestricted associates, number closure can depart from unity through
+multiply-heavy partners. Without such pairs, `residual_excess` and
+`recovered_fraction` retain their centers and deletions but report
+`WITHHELD_ZERO_SUPPORT` with blank error and interval. The trigger-window
+shift in closure requires this support in both profiles. The paired contrast
+CSV also leaves the corresponding unrestricted total and shift errors blank.
 
 ## Compare the portable study against the accepted numerical archive
 

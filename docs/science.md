@@ -182,6 +182,10 @@ For each balance channel, check the OS and SS counts in all ten blocks.
 
 Older tables can label both cases valid with SE zero. In the original 4,320 corrected ratios, 17 of the 18 zero-spread results had no numerator pairs. The other had observed support.
 
+In a signed-weight sample, a zero sum of trigger weights can arise from
+cancellation. An undefined pooled normalization prevents a yield estimate.
+An undefined deletion prevents a jackknife error even when the pooled yield exists.
+
 This block jackknife estimates finite-sample variability under the original block design. It does not measure model uncertainty. There is no production switch to ordinary subsampling in the public CLI.
 
 ## Comparison between trigger species

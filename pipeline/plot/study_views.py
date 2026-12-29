@@ -173,6 +173,9 @@ def channel_groups(channels):
 
 def projection_views(document, data):
     """Preserve the original page numbering, then append the other saved projections."""
+    if 'schema' in document:
+        from pipeline.reduce.balance.projection_compare import validated_tables
+        data = {name: rows.values() for name, rows in validated_tables(document, data).items()}
     groups = defaultdict(dict)
 
     def add(table, group, title, ylabel, axis, x, point):

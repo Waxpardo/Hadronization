@@ -277,16 +277,11 @@ Inspect its syntax before use:
 
 ### `./hadronization verify`
 
-Run the development suite. Tests compile code and create temporary synthetic products.
-
-**Side effects:** Local-mutating.
-
-No command-specific options.
-
-Inspect its syntax before use:
+Run the full development suite with no arguments. Supply one or more module names or dotted `module.Class.method` names to run a subset. Tests compile code and create temporary synthetic products.
 
 ```sh
-./hadronization verify --help
+./hadronization verify test_selection test_balance_estimator
+./hadronization verify
 ```
 
 ### `./hadronization clean`

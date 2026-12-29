@@ -183,10 +183,52 @@ def with_support(estimate, support_status=None):
     if support_status in ('ZERO_SUPPORT', 'ABSENT') and estimate['standard_error'] is not None:
         return dict(estimate, standard_error=None, variance=None,
                     jackknife_standard_error=estimate['standard_error'],
-                    jackknife_variance=estimate.get('variance', estimate['standard_error'] ** 2),
+                    jackknife_variance=(estimate['variance'] if 'variance' in estimate
+                                        else estimate['standard_error'] ** 2),
                     uncertainty_status='WITHHELD_ZERO_SUPPORT',
                     reasons=sorted(set(estimate.get('reasons', ())) | {'ZERO_SUPPORT'}))
     return estimate
+
+
+def check_estimate(row, support, *, replay=None):
+    """Check precision against ordered deletions, allowing verified count-scale corrections."""
+    def finite(value):
+        return type(value) in (int, float) and math.isfinite(value)
+
+    center, leaves, reasons = row['center'], row['delete_one'], row['reasons']
+    state, precision = row['center_status'], row['uncertainty_status']
+    if (not isinstance(leaves, list) or len(leaves) != K
+            or any(x is not None and not finite(x) for x in leaves)
+            or not isinstance(reasons, list) or any(not isinstance(r, str) or not r for r in reasons)
+            or (center is not None and not finite(center))
+            or state not in (('UNAVAILABLE_INPUT', 'POOLED_DENOMINATOR_ZERO') if center is None
+                             else ('AVAILABLE', 'UNSTABLE_DENOMINATOR'))):
+        raise ValueError('invalid estimate center, status or deletions')
+
+    error, var = row['standard_error'], row['variance']
+    empty = support in ('ZERO_SUPPORT', 'ABSENT')
+    if precision in ('AVAILABLE', 'AVAILABLE_ZERO_DISPERSION'):
+        # Historical empty channels may retain the original zero spread.
+        if (state != 'AVAILABLE' or None in leaves or reasons or not finite(error)
+                or not finite(var) or var < 0 or error < 0
+                or not math.isclose(error, math.sqrt(var), rel_tol=1e-12)
+                or (error == 0) != (precision == 'AVAILABLE_ZERO_DISPERSION')
+                or (empty and error != 0)):
+            raise ValueError('inconsistent available estimate precision')
+        if not math.isclose(var, variance(Series.from_result(row)), rel_tol=1e-12):
+            # A double ratio can hide or invent dispersion through rounding.
+            # Only the original integer counts can justify such a discrepancy.
+            expected = replay() if replay else None
+            if expected is None or any(row[k] != expected[k] for k in ('center', 'delete_one', 'variance')):
+                raise ValueError('estimate variance differs from ordered deletions')
+    elif (precision not in ('WITHHELD_INPUT', 'WITHHELD_DENOMINATOR', 'WITHHELD_ZERO_SUPPORT')
+          or error is not None or var is not None):
+        raise ValueError('inconsistent withheld estimate precision')
+    if precision == 'WITHHELD_ZERO_SUPPORT' and (
+            not empty or 'ZERO_SUPPORT' not in reasons or state != 'AVAILABLE' or None in leaves
+            or any(x != leaves[0] for x in leaves)
+            or row.get('jackknife_standard_error') != 0 or row.get('jackknife_variance') != 0):
+        raise ValueError('inconsistent zero-support precision')
 
 
 def count_precision(*estimates, counts):

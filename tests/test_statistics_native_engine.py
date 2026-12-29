@@ -412,15 +412,15 @@ class NativeEngineContract(unittest.TestCase):
             'SOURCE\t'+'\t'.join([sha,'b'*64,'c'*64]),
             'ACTIVITY_FIELD\ta15_eta4','PROFILE\tinclusive',
             'TRIGGER_SCOPE\t5122']
-        for associate in (-531,531,-521,521):
+        for associate in (-5232,5232,521,-521):
             primitive.append('PAIR_SCOPE\t5122\t{}'.format(associate))
         for block in range(1,11):
             primitive.extend((
                 'ACTIVITY\tMONASH\t{}\t1\t0x1p+0\t0x1p+0'.format(block),
                 'TRIGGER\tinclusive\tMONASH\t{}\t1\t5122\t0x1p+0\t0x1p+0'.format(block),
-                'PAIR\tinclusive\tMONASH\t{}\t1\t5122\t-531\t-1\t0\t0x1p+0\t0x1p+0'.format(block),
-                'PAIR\tinclusive\tMONASH\t{}\t1\t5122\t531\t1\t0\t0x1.8p+1\t0x1.2p+3'.format(block),
-                'PAIR\tinclusive\tMONASH\t{}\t1\t5122\t-521\t-1\t0\t0x1p+2\t0x1p+4'.format(block),
+                'PAIR\tinclusive\tMONASH\t{}\t1\t5122\t-5232\t-1\t0\t0x1p+0\t0x1p+0'.format(block),
+                'PAIR\tinclusive\tMONASH\t{}\t1\t5122\t5232\t1\t0\t0x1.8p+1\t0x1.2p+3'.format(block),
+                'PAIR\tinclusive\tMONASH\t{}\t1\t5122\t521\t-1\t0\t0x1p+2\t0x1p+4'.format(block),
                 'EXPOSURE\tMONASH\t{}\t1'.format(block)))
         source=self.base/'p8-sign-primitives.tsv'
         source.write_text('\n'.join(primitive+['END'])+'\n')
@@ -431,7 +431,7 @@ class NativeEngineContract(unittest.TestCase):
             'REQUEST\t'+'e'*64+'\t'+'f'*64,
             'AXES\t2\t1\t110','FAMILY\tMONASH\t'+'d'*64,
             'CLASS\t0\t1\t0\t100',
-            'POINT\t0\tbalancing.baryon_meson.activity\tbaryon_meson_reference_ratio\tMONASH\t-\tinclusive\t0\t5122\t-531\t-521\tNONE\t-\t-1\tTEST_ONLY_DIAGNOSTIC',
+            'POINT\t0\tbalancing.baryon_meson.activity\tbaryon_meson_reference_ratio\tMONASH\t-\tinclusive\t0\t5122\t-5232\t521\tNONE\t-\t-1\tTEST_ONLY_DIAGNOSTIC',
             'END'])+'\n')
         output=self.base/'p8-sign-result.tsv'
         blocks=self.base/'p8-sign-blocks.tsv'
@@ -455,7 +455,7 @@ class NativeEngineContract(unittest.TestCase):
                          [('shared_trigger',10.),('reference_os_minus_ss',40.)])
         source.write_text(source.read_text().replace(
             'EXPOSURE\tMONASH\t1\t1',
-            'PAIR\tinclusive\tMONASH\t1\t1\t5122\t521\t1\t0\t0x1p+2\t0x1p+4\nEXPOSURE\tMONASH\t1\t1'))
+            'PAIR\tinclusive\tMONASH\t1\t1\t5122\t-521\t1\t0\t0x1p+2\t0x1p+4\nEXPOSURE\tMONASH\t1\t1'))
         # A single SS fill changes the parent but does not erase the valid numerator.
         second=self.base/'p8-sign-changed.tsv'
         rerun=subprocess.run([str(self.binary),str(source),sha,str(query),str(second)],
@@ -463,6 +463,61 @@ class NativeEngineContract(unittest.TestCase):
         self.assertEqual((rerun.returncode,rerun.stderr),(0,''))
         self.assertEqual(float.fromhex(second.read_text().splitlines()[2].split('\t')[3]),
                          -20/36)
+
+    def test_p8_signed_shared_trigger_must_exist_in_each_tune(self):
+        sha='a'*64
+        binding='\t'.join([sha,'b'*64,'c'*64])
+        source=self.base/'p8-weighted-primitives.tsv'
+        query=self.base/'p8-weighted-points.tsv'
+        output=self.base/'p8-weighted-result.tsv'
+        query.write_text('\n'.join([
+            'hadronization_native_points_v1','BIND\t'+binding,
+            'REQUEST\t'+'e'*64+'\t'+'f'*64,'AXES\t1\t1\t110',
+            'FAMILY\tMONASH\t'+'d'*64,'FAMILY\tJUNCTIONS\t'+'c'*64,
+            'CLASS\t0\t1\t0\t100',
+            'POINT\t0\tbalancing.baryon_meson.activity\tbaryon_meson_reference_ratio\tMONASH\t-\tinclusive\t0\t5122\t-5232\t521\tNONE\t-\t-1\tTEST_ONLY_DIAGNOSTIC',
+            'POINT\t1\tbalancing.baryon_meson.activity\tbaryon_meson_ratio_to_reference_tune\tMONASH\tJUNCTIONS\tinclusive\t0\t5122\t-5232\t521\tNONE\t-\t-1\tTEST_ONLY_DIAGNOSTIC',
+            'POINT\t2\tbalancing.baryon_meson.activity\tbaryon_meson_ratio_to_reference_tune\tJUNCTIONS\tMONASH\tinclusive\t0\t5122\t-5232\t521\tNONE\t-\t-1\tTEST_ONLY_DIAGNOSTIC',
+            'END'])+'\n')
+
+        def evaluate(weight,bounded=True):
+            lines=['hadronization_native_primitives_v1','SOURCE\t'+binding,
+                   'ACTIVITY_FIELD\ta15_eta4','PROFILE\tinclusive','TRIGGER_SCOPE\t5122']
+            lines += [f'PAIR_SCOPE\t5122\t{pdg}' for pdg in (-5232,5232,521,-521)]
+            if bounded:
+                lines += ['SUPPORT_UPPER\tactivity\t60','SUPPORT_UPPER\tpairs\t40',
+                          'SUPPORT_UPPER\ttriggers\t40','SUPPORT_UPPER\tkinematics\t0']
+            for tune in ('MONASH','JUNCTIONS'):
+                for block in range(1,11):
+                    # Unit-weight trigger with both OS pairs, a second trigger
+                    # with no pairs, and a weight-11 event with no trigger.
+                    w=weight if (tune,block)==('MONASH',1) else 0.
+                    lines.extend((
+                        f'EXPOSURE\t{tune}\t{block}\t3',
+                        f'ACTIVITY\t{tune}\t{block}\t0\t{(12+w).hex()}\t{(122+w*w).hex()}',
+                        f'TRIGGER\tinclusive\t{tune}\t{block}\t0\t5122\t{(1+w).hex()}\t{(1+w*w).hex()}',
+                        f'PAIR\tinclusive\t{tune}\t{block}\t0\t5122\t-5232\t-1\t0\t0x1p+0\t0x1p+0',
+                        f'PAIR\tinclusive\t{tune}\t{block}\t0\t5122\t521\t-1\t0\t0x1p+0\t0x1p+0'))
+            source.write_text('\n'.join(lines+['END'])+'\n')
+            run=subprocess.run([self.binary,source,sha,query,output],capture_output=True,text=True)
+            self.assertEqual((run.returncode,run.stderr),(0,''))
+            return [line.split('\t') for line in output.read_text().splitlines()
+                    if line.startswith('R\t')]
+
+        for bounded,offset in ((False,0.),(True,0.),(True,2.**-47)):
+            with self.subTest(bounded=bounded,offset=offset):
+                for row in evaluate(-10.+offset,bounded):
+                    self.assertEqual(row[2:5],['UNDEFINED','-','WITHHELD_UNCERTAINTY'])
+                for row,slot in zip(evaluate(-9.+offset,bounded),(7,7,8)):
+                    self.assertEqual((row[2],float.fromhex(row[3]),row[4]),
+                                     ('AVAILABLE',1.,'WITHHELD_UNCERTAINTY'))
+                    if offset==0.:
+                        leaves=row[slot].split(';')
+                        self.assertEqual(float.fromhex(leaves[0]),1.)
+                        self.assertEqual(leaves[1:],['-']*9)
+        # A sign change alone is allowed for a cancelled parent.
+        for row in evaluate(-9.5):
+            self.assertEqual(row[4],'AVAILABLE_ZERO_DISPERSION')
 
     def test_dzero_p8_uses_signed_valence_os_ss_and_antidzero_parent(self):
         sha='a'*64

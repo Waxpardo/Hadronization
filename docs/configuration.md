@@ -809,7 +809,10 @@ If this setting is absent, the renderer uses `linear`.
 Nonpositive ratio centers cannot appear on logarithmic axes.
 The numerical ROOT and drawing records retain their signed values and uncertainties.
 
-A figure note identifies omitted nonpositive centers.
+Use the signed numerical results to check bins omitted on log scales.
+In current ROOT plots, open markers flag drawn centers with withheld
+uncertainty or zero jackknife spread. Check the saved status to distinguish them.
+The original multiplicity display is unchanged.
 The multiplicity comparison retains its upper display limit of 2.5.
 
 Each displayed ground state precedes its star and prime partners with the same charge.

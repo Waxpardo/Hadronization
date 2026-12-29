@@ -50,6 +50,15 @@ struct MultiplicityAudit {
               codes[j] != std::numeric_limits<int>::min() && states[j] > 0 &&
               (flags[j] == 0 || flags[j] == 1) && std::isfinite(pts[j]) &&
               pts[j] >= 0 && std::isfinite(etas[j]), "invalid multiplicity audit particle");
+      // Check constituent content even outside both stored eta windows.
+      // Nuclear PDG codes encode mass and charge instead of quark digits.
+      const int id = std::abs(codes[j]);
+      if (id < 1000000000) {
+        const bool baryon = (id / 1000) % 10 != 0;
+        const auto content = Hadronization::DecodeHeavyContent(codes[j], !baryon, baryon);
+        require(flags[j] == (content.hasCharm() || content.hasBeauty()),
+                "multiplicity audit heavy flag disagrees with PDG");
+      }
       if (!Hadronization::CountsNchPrimaryChargedV1(true, true, flags[j], pts[j], etas[j],
                                                     std::numeric_limits<double>::infinity()))
         continue;
@@ -79,6 +88,14 @@ void convert(int argc, char** arg) {
   TTreeReaderValue<Int_t> complete(m,"complete"), logical(m,"logical_id"), attempt(m,"attempt");
   TTreeReaderValue<Int_t> campaignOrdinal(m,"campaign_ordinal");
   TTreeReaderValue<ULong64_t> total(m,"successful_events"), entries(m,"tree_entries");
+  std::optional<TTreeReaderValue<Int_t>> seed;
+  if (auto* branch = meta->GetBranch("seed")) {
+    const auto* leaf = branch->GetLeaf("seed");
+    require(branch->GetEntries() == 1 && leaf && !leaf->GetLeafCount() &&
+            leaf->GetLenStatic() == 1 && std::string(leaf->GetTypeName()) == "Int_t",
+            "incomplete or incompatible raw seed");
+    seed.emplace(m, "seed");
+  }
   constexpr const char* allName = "multiplicity_primary_charged_all_v1";
   constexpr const char* etaName = "activityChargedEtaV1";
   auto* packedEta = tree->GetBranch(etaName);
@@ -99,6 +116,7 @@ void convert(int argc, char** arg) {
           && !read(campaign).empty() && read(complete) == 1 && read(total) == expected
           && read(entries) == expected && tree->GetEntries() == Long64_t(expected)
           && count && count <= expected && expected <= (1ULL << 20), "raw metadata differs");
+  if (seed) require(read(*seed) >= 1 && read(*seed) <= 900000000, "invalid raw seed");
   for (const char* name : {"event_id", "event_weight", "multiplicity_primary_charged_eta10_v1",
        "multiplicity_primary_charged_eta40_v1", "heavyIndex", "heavyPdg", "heavyStatus",
        "heavyIsMeson", "heavyIsBaryon", "heavyIsFinal", "heavyOpen", "heavyCharge3", "heavyCentral", "heavyEta", "heavyPhi", "heavyPt"}) {
@@ -218,7 +236,8 @@ void convert(int argc, char** arg) {
   }
   require(sources.Fill()>=0 && blocks.Fill()>=0 && ranges.Fill()>=0 && out.Write()>0
           && !out.TestBit(TFile::kWriteError),"cannot write shard");
-  std::cout << first << '\n' << read(logical) << '\n' << read(campaign) << '\n';
+  std::cout << first << '\n' << read(logical) << '\n'
+            << (seed ? std::to_string(read(*seed)) : "-") << '\n' << read(campaign) << '\n';
   if (all || custom) std::cout << (charged ? etaName : stored ? allName : "multAudit") << '\n';
 }
 }

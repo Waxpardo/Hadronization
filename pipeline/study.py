@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 import csv
+import hashlib
 import json
 import platform
 import shutil
@@ -42,9 +43,12 @@ def provenance():
 
 
 def read(path, pin):
-    if path.is_symlink() or digest(path) != pin:
+    if path.is_symlink():
+        raise ValueError(f'invalid study symlink {path}')
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError(f'input digest mismatch for {path}')
-    return json.loads(path.read_bytes(), object_pairs_hook=unique_mapping)
+    return json.loads(raw, object_pairs_hook=unique_mapping)
 
 
 def independent_manifest(source, pin):
@@ -108,9 +112,8 @@ def check_windows(document, requested, profile=None):
         raise ValueError(f'balance windows differ from request for profile {profile}')
 
 
-def check_member(path, manifest, windows, profile=None):
+def check_member(document, path, manifest, windows, profile=None):
     """Bind each reduction to its own count stream and the study exposure."""
-    document = json.loads(path.read_bytes(), object_pairs_hook=unique_mapping)
     check_windows(document, windows, profile)
     if profile is None:
         schema = 'hadronization_sample_projections_v1'
@@ -137,16 +140,17 @@ def check_member(path, manifest, windows, profile=None):
     cuts = document.get('fixed_nch')
     if cuts != manifest.get('fixed_nch'):
         raise ValueError(f'{path.name} fixed_nch differs')
-    edges = [list(fixed_edges(cuts))] * (K + 1) if cuts is not None else None
+    edges = [fixed_edges(cuts)] * (K + 1) if cuts is not None else None
     for tune, data in tunes.items():
         blocks = data['block_events']
         if len(blocks) != K or any(type(n) is not int or n < 0 for n in blocks) or sum(blocks) != size:
             raise ValueError(f'{path.name} block exposure differs for {tune}')
-        if edges is not None and data['thresholds'] != edges:
+        if edges is not None and list(map(tuple, data['thresholds'])) != edges:
             raise ValueError(f'{path.name} fixed thresholds differ for {tune}')
 
 
-def verify(directory, pin):
+def verified_manifest(directory, pin):
+    """Check every member's identity before opening any selected result."""
     manifest = read(directory / 'manifest.json', pin)
     files = inventory(directory)
     profiles = manifest['profiles']
@@ -181,11 +185,34 @@ def verify(directory, pin):
             or files.get('analyzed.json', files['input.json']) != manifest['analyzed_sha256']):
         raise ValueError('inconsistent input provenance')
 
-    windows = selection(manifest)
-    for profile in profiles:
-        check_member(directory / f'balance-{profile}.json', manifest, windows, profile)
-    if projections:
-        check_member(directory / 'projections.json', manifest, windows)
+    reference = manifest['reference']
+    if reference is not None and (reference not in manifest['tunes'] or len(manifest['tunes']) < 2):
+        raise ValueError('a comparison needs at least two tunes and a known reference')
+    return manifest
+
+
+def read_member(path, manifest, profile=None):
+    """Load only the requested projection or balance, checking the bytes actually used."""
+    document = read(path, manifest['files'][path.name])
+    if manifest['schema'] == SCHEMA:
+        check_member(document, path, manifest, selection(manifest), profile)
+    return document
+
+
+def verify(directory, pin):
+    manifest = verified_manifest(directory, pin)
+    if manifest['schema'] != SCHEMA:
+        return manifest
+    for profile in manifest['profiles']:
+        balance = read_member(directory / f'balance-{profile}.json', manifest, profile)
+        for _ in validated_estimates(balance, manifest['reference']):
+            pass
+        del balance
+    if 'projections.json' in manifest['files']:
+        from pipeline.reduce.balance.projection_compare import validated_tables
+        projections = read_member(directory / 'projections.json', manifest)
+        for data in projections['tunes'].values():
+            validated_tables(projections, data)
     return manifest
 
 
@@ -359,24 +386,30 @@ def scan(args, windows, source, definition, work, product):
     return info, initial_pin, analyzed_pin
 
 
-def reduce_counts(args, windows, work, product, tunes, size):
+def reduce_counts(args, windows, work, product, record):
     """Use the common scanner output for independent projection and balance checks."""
     counts = work / 'counts.tsv'
     sidecar = work / 'projections.tsv'
-    count_pin = digest(counts)
-    projection_pin = None
+    tunes, size, files = record['tunes'], record['events_per_tune'], record['files']
+    record['counts_sha256'] = digest(counts)
+    record['projection_counts_sha256'] = None
     if not args.balance_only:
-        projection_pin = digest(sidecar)
+        from pipeline.reduce.balance.projection_compare import export
+        projection_pin = record['projection_counts_sha256'] = digest(sidecar)
         scan_counts = check_scan(counts, sidecar, windows)
         stage('projections', '--input', sidecar, '--sha256', projection_pin,
               '--output', product / 'projections.json',
               *(['--fixed-nch', *args.fixed_nch] if args.fixed_nch else []))
-        projections = json.loads((product/'projections.json').read_bytes())
-        check_windows(projections, windows)
-        if args.reference:
-            from pipeline.reduce.balance.projection_compare import export
-            destination = product / 'projection-comparisons.csv' if args.include_csv else None
-            export(projections, args.reference, destination)
+        path = product/'projections.json'
+        raw = path.read_bytes()
+        files[path.name] = hashlib.sha256(raw).hexdigest()
+        projections = json.loads(raw, object_pairs_hook=unique_mapping)
+        del raw
+        check_member(projections, path, record, windows)
+        destination = product / 'projection-comparisons.csv' if args.reference and args.include_csv else None
+        export(projections, args.reference, destination)
+        if destination:
+            files[destination.name] = digest(destination)
     for profile in args.profiles:
         parent = product / f'balance-{profile}.json'
         with counts.open(encoding='utf8',newline='') as stream:
@@ -386,20 +419,22 @@ def reduce_counts(args, windows, work, product, tunes, size):
                 if len(set(sample['block_events'])) != 1:
                     print(f'Warning: {name} has unequal blocks. Jackknife errors are withheld.',
                           file=sys.stderr)
-        check_windows(balance, windows, profile)
+        balance['counts_sha256'] = record['counts_sha256']
+        check_member(balance, parent, record, windows, profile)
         if not args.balance_only:
             cross_check(balance, projections, scan_counts)
-        balance['counts_sha256'] = count_pin
-        with parent.open('x') as stream:
-            json.dump(balance, stream, separators=(',', ':'), allow_nan=False)
+        raw = json.dumps(balance, separators=(',', ':'), allow_nan=False).encode()
+        files[parent.name] = hashlib.sha256(raw).hexdigest()
+        parent.write_bytes(raw)
+        del raw
         if args.include_csv:
-            write_csv(balance, digest(parent), parent.with_suffix('.csv'), args.reference)
+            destination = parent.with_suffix('.csv')
+            write_csv(balance, files[parent.name], destination, args.reference)
+            files[destination.name] = digest(destination)
         else:
-            # Keep domain and exposure checks even when deferring the export.
             for _ in validated_estimates(balance, args.reference):
                 pass
         del balance
-    return count_pin, projection_pin
 
 
 def run(args):
@@ -417,20 +452,23 @@ def run(args):
         product.mkdir()
         info, input_pin, analyzed_pin = scan(args, windows, source, definition, work, product)
         tunes, size = info['tunes'], info['expected_events_per_tune']
-        count_pin, projection_pin = reduce_counts(args, windows, work, product, tunes, size)
         record = dict(
-            schema=SCHEMA, software=software, files=inventory(product),
+            schema=SCHEMA, software=software, files={'input.json': input_pin},
             input_sha256=input_pin, analyzed_sha256=analyzed_pin,
-            counts_sha256=count_pin, projection_counts_sha256=projection_pin,
             tunes=tunes, events_per_tune=size, reference=args.reference,
             selection=windows.metadata(), profiles=args.profiles, fixed_nch=args.fixed_nch,
             block_rule=info.get('block_rule', 'fixed'), events_requested=args.events_per_tune,
             published=args.published, input_kind='raw' if args.raw else 'analyzed',
             include_csv=args.include_csv)
+        if args.raw:
+            record['files']['analyzed.json'] = analyzed_pin
+        reduce_counts(args, windows, work, product, record)
         target = product / 'manifest.json'
         target.write_text(json.dumps(record, indent=2, sort_keys=True))
         pin = digest(target)
-        record = verify(product, pin)
+        # The reductions above checked each table. Bind the exact validated
+        # bytes to the staged inventory without parsing the same tables again.
+        record = verified_manifest(product, pin)
         if provenance() != software:
             raise ValueError('study numerical dependencies changed during execution')
         product.rename(dest)
@@ -489,17 +527,19 @@ def main(argv=None, *, run_prog='hadronization study run'):
             from pipeline.plot.study import verify_figures
             receipt = verify_figures(args.directory, args.sha256, args.study_sha256)
             print('Verified figure pairs', len(receipt['image_pairs']), 'for study', receipt['study_sha256'])
+        elif args.command == 'contrasts':
+            from pipeline.reduce.balance.projection_compare import export
+            if args.directory.resolve() in args.output.resolve().parents:
+                raise ValueError('choose an output outside the verified study')
+            record = verified_manifest(args.directory, args.sha256)
+            if 'projections.json' not in record['files']:
+                raise ValueError('contrasts require projections. Run the study without --balance-only')
+            projections = read_member(args.directory/'projections.json', record)
+            export(projections, args.reference, args.output)
         else:
-            record = verify(args.directory, args.sha256)
-            if args.command == 'contrasts':
-                from pipeline.reduce.balance.projection_compare import export
-                if args.directory.resolve() in args.output.resolve().parents:
-                    raise ValueError('choose an output outside the verified study')
-                key = 'projections.json'
-                if key not in record['files']:
-                    raise ValueError('contrasts require projections. Run the study without --balance-only')
-                export(read(args.directory / key, record['files'][key]), args.reference, args.output)
-            elif args.command == 'inspect':
+            check = verified_manifest if args.command == 'plot' else verify
+            record = check(args.directory, args.sha256)
+            if args.command == 'inspect':
                 print(json.dumps(record, indent=2))
             elif args.command == 'plot':
                 if args.all_pages and (args.list or args.output.suffix.lower() != '.pdf'):

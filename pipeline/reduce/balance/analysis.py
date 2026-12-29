@@ -199,7 +199,7 @@ class _TriggerBalance:
     triggers: Series
 
 
-def _trigger_group(key, yields, counts, blocks, semantic_ids, triggers, display, catalog):
+def _trigger_group(key, yields, counts, blocks, semantic_ids, triggers, display, catalog, *, subsets=None):
     tune, cls, trigger = key
     if not display.issubset(yields):
         raise ValueError('display domain not in full group')
@@ -249,6 +249,11 @@ def _trigger_group(key, yields, counts, blocks, semantic_ids, triggers, display,
         'meson_fraction': share(kinds['meson']),
         'species': species,
     }
+    if subsets:
+        for name, pdgs in subsets.items():
+            if name in row:
+                raise ValueError(f'reserved group metric {name}')
+            row[name] = share(pdgs)
     return row, _TriggerBalance(yields, counts, fractions, support, total, total_counts, triggers)
 
 
@@ -300,7 +305,7 @@ def _trigger_comparisons(tune, cls, sector, baryon, meson):
 
 
 def _observables(groups, count_groups, raw_groups, semantic_ids, trigger_counts,
-                 display, bypdg, *, denominators=None, tune_order=None):
+                 display, bypdg, *, denominators=None, tune_order=None, subsets=None):
     """Evaluate the common balance observables for one acceptance profile."""
     out, balances = [], {}
     for key, group in sorted(groups.items()):
@@ -311,7 +316,8 @@ def _observables(groups, count_groups, raw_groups, semantic_ids, trigger_counts,
         else:
             triggers = denominators[key]
         row, balances[key] = _trigger_group(key, group, count_groups[key], raw_groups[key],
-                                            semantic_ids[key], triggers, display[trigger], bypdg)
+                                            semantic_ids[key], triggers, display[trigger], bypdg,
+                                            subsets=subsets[trigger] if subsets else None)
         out.append(row)
 
     available = dict.fromkeys(k[0] for k in groups)

@@ -1,5 +1,8 @@
 import gzip
+import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -7,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pipeline.plot import balance as workflow
-from pipeline.plot.balance import INPUT, PAPER_PAGES, ROLE, TABLES, digest
+from pipeline.plot.balance import INPUT, PAPER_PAGES, RENDER_PAGES, ROLE, TABLES, digest
 from pipeline.plot import run as plot
 from pipeline.reduce.balance import observables
 from pipeline.reduce.balance.estimator import Series, result
@@ -15,9 +18,74 @@ from pipeline.results import SavedResults
 
 
 class BalanceFigures(unittest.TestCase):
+    def test_current_pages_extend_the_fixed_archive(self):
+        additions = ('balancing.trigger-table-charm.pdf', 'balancing.trigger-table-beauty.pdf')
+        self.assertEqual(len(PAPER_PAGES), 20)
+        self.assertEqual(RENDER_PAGES, PAPER_PAGES + additions)
+        self.assertEqual(workflow.select_pages(), RENDER_PAGES)
+        with patch.object(workflow, 'PAGES', workflow.PAGES + ('balancing.future.pdf',)):
+            self.assertEqual(workflow.select_pages(), RENDER_PAGES)
+            self.assertEqual(workflow.select_pages(['balancing.future.pdf']), ('balancing.future.pdf',))
+        with patch.object(workflow, 'PAGES', PAPER_PAGES):
+            with self.assertRaisesRegex(ValueError, 'unknown'):
+                workflow.select_pages()
+
     def test_archived_page_list_needs_no_live_renderer(self):
         with patch.dict(sys.modules, {"pipeline.plot.balance": None}):
             self.assertEqual(SavedResults().roles()[ROLE], list(PAPER_PAGES))
+
+    @unittest.skipUnless(importlib.util.find_spec('matplotlib') and
+                         (workflow.ROOT/'data/results/manifest.json').is_file() and
+                         all(shutil.which(x) for x in ('gs', 'pdfinfo', 'pdffonts', 'pdftotext')),
+                         'requires shipped counts, Matplotlib and PDF tools')
+    def test_trigger_pdfs_match_signed_counts_and_reject_resealed_pairs(self):
+        from balance_oracle import Estimate, SECTORS, TUNES, pooled_and_deleted, quotient
+        source = SavedResults().file('figures/'+INPUT)
+        # Independently form signed fractions for the pooled sample and ten matched deletions.
+        fractions = {}
+        with gzip.open(source) as stream:
+            for group in json.load(stream)['observables']:
+                if group['class_id'] != 0:
+                    continue
+                net = {s['associate_pdg']: pooled_and_deleted([a-b for a, b, _ in s['blocks_os_ss_trigger']])
+                       for s in group['species']}
+                total = tuple(map(sum, zip(*net.values())))
+                fractions[group['tune'], group['trigger_pdg']] = {p: quotient(n, total) for p, n in net.items()}
+        channels = {'charm': (-421, -411, -431, -4122, -4112, -4212, -4222),
+                    'beauty': (-521, -511, -531, -541, 5122, 5112, 5212, 5222)}
+        pages = [f'balancing.trigger-table-{sector}.pdf' for sector in channels]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'figures'
+            workflow.build(source, digest(source), root, pages=pages)
+            for page, sector in zip(pages, channels):
+                text = subprocess.check_output(['pdftotext', '-layout', str(root/'pdfs'/page), '-'],
+                                               encoding='utf-8')
+                lines = [' '.join(line.split()) for line in text.splitlines() if line.count('±') == len(TUNES)]
+                self.assertEqual(len(lines), len(channels[sector]))
+                baryon, meson, sign, _ = SECTORS[sector]
+                for line, p in zip(lines, channels[sector]):
+                    cells = []
+                    for tune in TUNES:
+                        k = Estimate(quotient(fractions[tune, baryon][sign*p], fractions[tune, meson][p]), ())
+                        se = k.error
+                        places = 1 - int(format(se, '.1e').split('e')[1])
+                        cells.append(f'{float(k.values[0]):.{places}f} ± {se:.{places}f}')
+                    self.assertTrue(line.endswith(' '.join(cells)), line)
+
+            manifest = root/'manifest.json'
+            record = json.loads(manifest.read_bytes())
+            for mutation in ('swap', 'duplicate'):
+                for ext, sub in plot.IMAGE_LAYOUT.items():
+                    charm, beauty = (root/sub/Path(p).with_suffix('.'+ext) for p in pages)
+                    original = charm.read_bytes()
+                    charm.write_bytes(beauty.read_bytes())
+                    if mutation == 'swap':
+                        beauty.write_bytes(original)
+                record['files'] = {name: digest(root/name) for name in record['files']}
+                record['image_pairs'] = plot.image_pair_records(root)
+                manifest.write_text(json.dumps(record))
+                with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, 'Trigger table PDF'):
+                    workflow.verify(root, digest(manifest))
 
     def test_bound_companion_and_table_tampering(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -33,12 +101,14 @@ class BalanceFigures(unittest.TestCase):
             tables = {name:[dict(value=2)] for name in TABLES}
             for name in TABLES:
                 (root/'tables'/(name+'.csv')).write_bytes(workflow.encode(tables[name], name))
-            record = workflow.binding(root, source)
+            record = workflow.binding(root, source, PAPER_PAGES)
             with patch.object(workflow, 'table_rows', return_value=tables), \
                     patch.object(workflow, 'standardized', return_value=tables['standardized']):
                 workflow.verify_members(root, record, 'physical', 'numerical')
-                for pages in (record['pages'][1:], record['pages'][1:]+[record['pages'][1]],
-                              record['pages'][1:]+['balancing.new.pdf']):
+                archived = list(PAPER_PAGES)
+                workflow.verify_members(root, dict(record, pages=archived), 'physical', archived=True)
+                for pages in (list(RENDER_PAGES), archived[1:], archived[1:]+[archived[1]],
+                              archived[1:]+['balancing.new.pdf']):
                     with self.assertRaisesRegex(ValueError, 'binding differs'):
                         workflow.verify_members(root, dict(record, pages=pages), 'physical', archived=True)
                 with self.assertRaisesRegex(ValueError, 'collection pins differ'):
@@ -63,6 +133,9 @@ class BalanceFigures(unittest.TestCase):
         archived = saved.roles()[ROLE]
         self.assertEqual(archived, list(PAPER_PAGES))
         self.assertEqual(len(info['image_pairs']), 91)
+        live = saved.figure_roles(live=True, legacy=True)
+        self.assertEqual(live[ROLE], list(RENDER_PAGES))
+        self.assertEqual(sum(map(len, live.values())), 93)
         self.assertEqual(archived, info['balance']['pages'])
         self.assertNotIn('balance', saved.plot_inputs(['multiplicity.composite']))
         self.assertEqual(digest(saved.plot_inputs([ROLE])['balance']), info['balance']['sha256'])
@@ -70,8 +143,6 @@ class BalanceFigures(unittest.TestCase):
         metric = observables.GroupMetric('A', 'balancing.new', 'all', 'new')
         with patch.object(workflow, 'PAGES', (*workflow.PAGES, future)), \
                 patch.dict(observables.GROUPS, new=metric):
-            self.assertEqual(workflow.select_pages(), PAPER_PAGES)
-            self.assertEqual(workflow.select_pages([future]), (future,))
             self.assertIn('balancing.new', saved.figure_roles(live=True))
             self.assertNotIn('balancing.new', saved.figure_roles())
             self.assertEqual(sum(map(len, saved.roles().values())), 91)
@@ -142,6 +213,11 @@ class BalanceFigures(unittest.TestCase):
             data = json.load(stream)
         group = data['observables'][0]
         partner = next(s for s in group['species'] if s['yield']['standard_error'])
+        first, *rest = partner['blocks_os_ss_trigger']
+        os_count, ss_count, exposure = first
+        with patch.dict(partner, blocks_os_ss_trigger=[[os_count+1, ss_count+1, exposure], *rest]):
+            with self.assertRaisesRegex(ValueError, 'pooled OS, SS'):
+                workflow.table_rows(data)
         records = data['comparisons']
         row = next(r for r in records if r['K_corrected']['standard_error'])
         for owner, name in [(group, 'total'), (group, 'baryon_fraction'), (partner, 'yield'),

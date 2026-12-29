@@ -4,6 +4,12 @@ from pipeline.reduce.balance.tables import SCIENCE, epsilon_bounds, validate_sou
 
 
 class PresentationTest(unittest.TestCase):
+    def test_corrected_table_preserves_uncertainty_status(self):
+        from pipeline.plot.balance_views import corrected_value
+        for center, se, text in [(None, None, 'undefined'), (1., None, '1.0000 (no SE)'),
+                                 (1., 0., '1.0000 (zero spread)'), (1.1623, .0109, '1.162 ± 0.011')]:
+            self.assertEqual(corrected_value(dict(K_corrected=center, K_corrected_se=se)), text)
+
     def test_science_identity_admits_rebuilt_archives(self):
         data = {'schema': 'hadronization_epjc_balance_v1', 'mode': 'full_flavour',
                 'source': dict(SCIENCE, root_sha256='rebuilt', result_manifest_sha256='new')}
@@ -138,7 +144,7 @@ class PresentationTest(unittest.TestCase):
             import matplotlib.pyplot as plt
         except ImportError:
             self.skipTest('Matplotlib unavailable')
-        from pipeline.plot.balance_views import CHANNELS, PLOTS, PUBLICATION_STYLE, TUNE_STYLES
+        from pipeline.plot.balance_views import CHANNELS, PLOTS, PUBLICATION_STYLE, RATIO_TITLES, TUNE_STYLES
 
         ratios = [dict(os_meson_pdg=p, class_id=c, tune=t, displayed=True,
                        K_raw=1+c/100, K_raw_se=.002, K_corrected=1+c/200, K_corrected_se=.001)
@@ -154,20 +160,30 @@ class PresentationTest(unittest.TestCase):
                 self.addCleanup(plt.close, fig)
                 fig.canvas.draw()
                 renderer = fig.canvas.get_renderer()
-                header = fig.texts[0].get_window_extent(renderer)
-                first_panel = fig.axes[0].get_tightbbox(renderer)
-                self.assertLess(first_panel.ymax, header.ymin)
+                left, right = fig.axes[:2]
+                title, info = fig.texts[:2]
+                sector = 'charm' if 'charm' in name else 'beauty'
+                self.assertEqual(title.get_text(), RATIO_TITLES[sector])
+                header = title.get_window_extent(renderer)
+                self.assertLess(left.get_tightbbox(renderer).ymax, header.ymin)
+                self.assertAlmostEqual((header.x0+header.x1)/2, left.bbox.x1)
+                for ax, key in ((left, info), (right, fig.legends[0])):
+                    bounds = key.get_window_extent(renderer)
+                    self.assertFalse(bounds.overlaps(ax.texts[0].get_window_extent(renderer)))
+                    for corner in bounds.get_points():
+                        self.assertTrue(ax.bbox.fully_contains(*corner))
                 if name.startswith('trigger-'):
-                    self.assertEqual(len(fig.axes), 2)
-                    sector = name.rsplit('-', 1)[1]
-                    self.assertIn(r'\mathrm{c}' if sector == 'charm' else r'\mathrm{b}',
-                                  fig.axes[0].texts[0].get_text())
+                    self.assertEqual([ax.texts[0].get_text() for ax in fig.axes], ['a)', 'b)'])
                 self.assert_stacked(fig.axes[::2])
                 self.assert_stacked(fig.axes[1::2])
                 for left, right in zip(fig.axes[::2], fig.axes[1::2]):
                     self.assertAlmostEqual(left.get_position().x1, right.get_position().x0)
                     self.assertEqual(left.get_ylim(), right.get_ylim())
                 for ax in fig.axes:
+                    label = ax.yaxis.label.get_window_extent(renderer)
+                    self.assertAlmostEqual(label.y0+label.y1, ax.bbox.y0+ax.bbox.y1)
+                    spine = left.bbox.x0 if ax.yaxis.get_label_position() == 'left' else right.bbox.x1
+                    self.assertAlmostEqual(abs((label.x0+label.x1)/2 - spine) * 72/fig.dpi, 34)
                     self.assertFalse(ax.patches)  # No shaded percentile bands.
                     self.assertFalse(any(line.get_transform() is ax.get_xaxis_transform()
                                          for line in ax.lines))  # No vertical separators.

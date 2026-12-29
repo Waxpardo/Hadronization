@@ -74,6 +74,13 @@ Omit `--reference` for absolute results or a single tune. A reference requires
 at least two independent tunes. Names match the manifest exactly. Use
 `--reference=-shift` for a name beginning with a dash.
 
+For example, to compare a fourth tune with MONASH, use an analyzed manifest
+with `"tunes": ["MONASH", "JUNCTIONS", "CLOSEPACKING", "candidate"]`.
+Include the new shards and their hashes in `files`. Their `sources.tune`
+must be 3, with disjoint event IDs and the same exposure as each other tune.
+Use `--reference MONASH` and the windows supported by all four samples.
+Select `--tune MONASH --tune candidate` when rendering just that comparison.
+
 For a completed independent sample, use `--raw "$SAMPLE" --definition-sha "$PIN"`
 in place of a raw manifest. This verifies the generation receipt and preserves
 the original raw tune ordinals even for a subset of the registered tunes.
@@ -128,6 +135,10 @@ render above. Each export has its own manifest.
 ./hadronization plot verify "$WORK/comparison" --results "$OUT" \
   --sha256 "$STUDY_SHA" --figure-sha "$FIGURE_SHA"
 ```
+
+`study verify` checks every numerical profile. For faster iteration,
+`plot list` and `plot render` check the file hashes for the entire study
+and validate the numerical tables for the selected profiles.
 
 Use the same selectors for `plot list` and `plot render`. Repeat `--tune`
 to compare selected tunes and `--profile` to restrict output to balance

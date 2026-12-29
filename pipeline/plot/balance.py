@@ -4,13 +4,15 @@ import gzip
 import io
 import json
 from pathlib import Path
+import re
+import subprocess
 import tempfile
 
 from pipeline.files import ROOT, sha as digest, unique_mapping
-from pipeline.results import PAPER_PAGES
+from pipeline.results import PAPER_PAGES, RENDER_PAGES
 from pipeline.plot import run as plot
-from pipeline.plot.balance_views import BALANCE_PLOTS, write_plots
-from pipeline.reduce.balance.tables import table_rows
+from pipeline.plot.balance_views import BALANCE_PLOTS, CHANNELS, corrected_value, write_plots
+from pipeline.reduce.balance.tables import ALIASES, table_rows
 from pipeline.reduce.balance.standardize import rows as standardized
 
 ROLE = 'balancing.full_flavour'
@@ -22,8 +24,8 @@ SOURCES = ('tables', 'standardize', 'estimator', 'projection_compare', 'controls
 
 
 def select_pages(pages=None):
-    """Use the live catalogue only for a new render."""
-    requested = PAPER_PAGES if pages is None else tuple(pages)
+    """Check the fixed default or an explicit selection against the live recipes."""
+    requested = RENDER_PAGES if pages is None else tuple(pages)
     if not requested or len(set(requested)) != len(requested) or set(requested) - set(PAGES):
         raise ValueError('unknown, duplicate or empty balance page selection')
     return requested
@@ -77,6 +79,25 @@ def binding(folder, source, pages=None, *, archived_sources=None):
                 source_sha256=sources)
 
 
+def verify_trigger_table(pdf, sector, ratios):
+    """Compare the printed pooled values and errors in reading order, even after resealing."""
+    try:
+        text = subprocess.check_output(['pdftotext', '-layout', '-enc', 'UTF-8', str(pdf), '-'],
+                                       encoding='utf-8')
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f'Cannot read {pdf.name} with pdftotext') from error
+    # Poppler may split superscripts from the rest of a particle name.
+    header, _, body = ' '.join(text.split()).partition(' '.join(ALIASES.values()))
+    title = '/D0triggers' if sector == 'charm' else '/B+triggers'
+    number = r'-?\d+(?:\.\d+)?'
+    cells = re.findall(rf'(?<!\S)(?:undefined|{number} (?:± {number}|\(no SE\)|\(zero spread\)))(?!\S)', body)
+    rows = {(abs(r['os_meson_pdg']), r['tune']): r for r in ratios
+            if r['sector'] == sector and r['class_id'] == 0 and r['displayed']}
+    expected = [corrected_value(rows[pdg, tune]) for pdg in CHANNELS[sector] for tune in ALIASES.values()]
+    if title not in header.replace(' ', '') or cells != expected:
+        raise ValueError('Trigger table PDF differs from its numerical input: ' + pdf.name)
+
+
 def verify_members(folder, record, root_sha, numerical_sha=None, *, collection_sha=None, archived=False):
     """Recreate numerical tables from the bound counts, including ratio deletions."""
     _, source, tables = read(folder/INPUT, record['sha256'], root_sha)
@@ -96,6 +117,10 @@ def verify_members(folder, record, root_sha, numerical_sha=None, *, collection_s
     for page in pages:
         for ext, sub in plot.IMAGE_LAYOUT.items():
             plot.regular_file(folder/sub/(Path(page).stem+'.'+ext), 'full-flavour figure')
+    for sector in CHANNELS:
+        page = f'balancing.trigger-table-{sector}.pdf'
+        if page in pages:
+            verify_trigger_table(folder/'pdfs'/page, sector, tables['ratios'])
 
 
 def render(folder, path, pin, root_sha=None, pages=None):
